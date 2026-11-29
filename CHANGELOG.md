@@ -34,6 +34,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Faster token-mode chunking (~6x), scoring (allocation-free), and exact-only dedupe (~15x). `Pipeline.run` on the 2000-document benchmark: 2.8s to 0.8s with identical output.
 
 ### Fixed
+- The Criterion microbenchmarks (`cargo bench --bench primitives`) compile and are tracked in the repository; `criterion` was missing from the dev-dependencies.
 - `chunk_text` could exceed `chunk_size` when overlap carried into the next paragraph; overlap is now trimmed to fit.
 - Token-mode chunking could exceed `chunk_size` when a single word was longer than the token budget; such words are now split.
 

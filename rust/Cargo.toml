@@ -17,3 +17,8 @@ regex = "1"
 
 [dev-dependencies]
 proptest = "1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "primitives"
+harness = false

@@ -23,7 +23,6 @@ benchmarks/real_corpus/
 benchmarks/.corpus/
 
 # Dev-only tooling
-rust/benches/
 .github/instructions/
 .github/chatmodes/
 .github/prompts/
