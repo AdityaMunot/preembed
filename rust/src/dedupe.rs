@@ -52,13 +52,12 @@ impl Default for DedupeConfig {
 #[derive(Debug, Clone)]
 struct RetainedRecord {
     index: usize,
-    chunk: String,
     fingerprint: HashSet<u64>,
 }
 
 #[derive(Debug, Default)]
-struct LookupIndex {
-    exact: HashMap<String, usize>,
+struct LookupIndex<'a> {
+    exact: HashMap<&'a str, usize>,
     normalized: HashMap<String, usize>,
     // Fingerprint hash -> retained record indices containing it.
     fingerprint: HashMap<u64, Vec<usize>>,
@@ -67,8 +66,7 @@ struct LookupIndex {
 #[derive(Debug, Clone)]
 struct DuplicateMatch {
     retained_index: usize,
-    retained_chunk: String,
-    kind: String,
+    kind: &'static str,
     similarity: f64,
 }
 
@@ -94,8 +92,17 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
     let mut lookup = LookupIndex::default();
 
     for (index, chunk) in chunks.iter().enumerate() {
-        let normalized = normalize_for_dedupe(chunk);
-        let fingerprint = fingerprint(&normalized);
+        // Skip normalization/fingerprinting entirely when the modes that need them are off.
+        let normalized = if config.normalized || config.near_duplicates {
+            normalize_for_dedupe(chunk)
+        } else {
+            String::new()
+        };
+        let fingerprint = if config.near_duplicates {
+            fingerprint(&normalized)
+        } else {
+            HashSet::new()
+        };
 
         if let Some(duplicate) = find_duplicate_indexed(
             chunk,
@@ -110,8 +117,8 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
                 index,
                 chunk: chunk.clone(),
                 retained_index: duplicate.retained_index,
-                retained_chunk: duplicate.retained_chunk.clone(),
-                kind: duplicate.kind,
+                retained_chunk: chunks[duplicate.retained_index].clone(),
+                kind: duplicate.kind.to_string(),
                 similarity: duplicate.similarity,
             };
             add_duplicate_to_group(&mut duplicate_groups, &mut group_index, &metadata);
@@ -122,10 +129,10 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
         let record_index = retained_records.len();
 
         if config.exact {
-            lookup.exact.entry(chunk.clone()).or_insert(record_index);
+            lookup.exact.entry(chunk.as_str()).or_insert(record_index);
         }
         if config.normalized && !normalized.is_empty() {
-            lookup.normalized.entry(normalized.clone()).or_insert(record_index);
+            lookup.normalized.entry(normalized).or_insert(record_index);
         }
         if config.near_duplicates {
             for &hash in &fingerprint {
@@ -133,11 +140,7 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
             }
         }
 
-        retained_records.push(RetainedRecord {
-            index,
-            chunk: chunk.clone(),
-            fingerprint,
-        });
+        retained_records.push(RetainedRecord { index, fingerprint });
         retained_chunks.push(chunk.clone());
     }
 
@@ -188,7 +191,10 @@ fn fingerprint(normalized: &str) -> HashSet<u64> {
     }
 
     for window in words.windows(3) {
-        hashes.insert(stable_hash(&window.join(" ")));
+        // Hash the words directly; `str` hashing is length-delimited, so no joined String is needed.
+        let mut hasher = DefaultHasher::new();
+        window.hash(&mut hasher);
+        hashes.insert(hasher.finish());
     }
 
     hashes
@@ -266,11 +272,10 @@ fn find_duplicate_indexed(
     None
 }
 
-fn duplicate_match(record: &RetainedRecord, kind: &str, similarity: f64) -> DuplicateMatch {
+fn duplicate_match(record: &RetainedRecord, kind: &'static str, similarity: f64) -> DuplicateMatch {
     DuplicateMatch {
         retained_index: record.index,
-        retained_chunk: record.chunk.clone(),
-        kind: kind.to_string(),
+        kind,
         similarity,
     }
 }

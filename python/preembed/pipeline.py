@@ -322,7 +322,7 @@ def _chunk_metadata(
     source_document: str, source_text: str, chunks: list[str]
 ) -> list[ChunkMetadata]:
     metadata: list[ChunkMetadata] = []
-    source_words = _SourceWords(source_text)
+    source_words = _LazySourceWords(source_text)
     previous_start = -1
 
     for chunk_index, chunk in enumerate(chunks):
@@ -357,30 +357,46 @@ class _SourceWords:
         self.ends = [match.end() for match in matches]
 
 
+class _LazySourceWords:
+    """Builds the word index only if an exact-slice lookup ever fails."""
+
+    __slots__ = ("_text", "_words")
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._words: _SourceWords | None = None
+
+    def get(self) -> _SourceWords:
+        if self._words is None:
+            self._words = _SourceWords(self._text)
+        return self._words
+
+
 def _find_chunk_offsets(
     source_text: str,
     chunk: str,
     *,
-    source_words: _SourceWords,
+    source_words: _LazySourceWords,
     minimum_start: int,
 ) -> tuple[int, int]:
     chunk_words = chunk.split()
     if not chunk_words:
         return minimum_start, minimum_start
 
-    # Chunks are whole-word sequences, so start at the cursor instead of rescanning the text.
-    texts = source_words.texts
-    width = len(chunk_words)
-    first = chunk_words[0]
-    for index in range(bisect_left(source_words.starts, minimum_start), len(texts)):
-        if index + width > len(texts):
-            break
-        if texts[index] == first and texts[index : index + width] == chunk_words:
-            return source_words.starts[index], source_words.ends[index + width - 1]
-
+    # Chunks are exact slices of the source, so this normally hits right at the cursor.
     exact_start = source_text.find(chunk, minimum_start)
     if exact_start >= 0:
         return exact_start, exact_start + len(chunk)
+
+    words = source_words.get()
+    texts = words.texts
+    width = len(chunk_words)
+    first = chunk_words[0]
+    for index in range(bisect_left(words.starts, minimum_start), len(texts)):
+        if index + width > len(texts):
+            break
+        if texts[index] == first and texts[index : index + width] == chunk_words:
+            return words.starts[index], words.ends[index + width - 1]
 
     # Offset lookup failed; fall back to a zero-width marker at the search cursor.
     fallback = max(0, minimum_start)

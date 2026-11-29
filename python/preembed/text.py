@@ -249,6 +249,9 @@ class _TokenBudget:
     def count(self, words: list[_Span]) -> int:
         return _token_count(self.slice(words), self.tokenizer) if words else 0
 
+    def count_range(self, start: int, end: int) -> int:
+        return _token_count(self.text[start:end], self.tokenizer)
+
 
 def _chunk_text_by_tokens(
     text: str,
@@ -258,8 +261,12 @@ def _chunk_text_by_tokens(
     tokenizer: Tokenizer,
 ) -> list[str]:
     budget = _TokenBudget(text, tokenizer)
+    # Unit counts are added incrementally; exact re-tokenization happens only near the
+    # budget, and every emitted chunk is verified exactly before it is kept.
+    slack = max(4, chunk_size // 32)
     chunks: list[str] = []
     current: list[_Span] = []
+    current_count = 0
 
     for unit_start, unit_end in _split_structural_units(text, preserve_headings):
         unit_words = [
@@ -268,25 +275,54 @@ def _chunk_text_by_tokens(
         if not unit_words:
             continue
 
-        if budget.count(unit_words) > chunk_size:
-            _flush_words(chunks, budget, current)
-            current = []
+        unit_count = budget.count(unit_words)
+        if unit_count > chunk_size:
+            _emit_token_chunk(chunks, current, chunk_size, overlap, budget)
+            current, current_count = [], 0
             chunks.extend(
                 _split_words_by_token_count(unit_words, chunk_size, overlap, budget)
             )
             continue
 
-        if current and budget.count(current + unit_words) > chunk_size:
-            previous = current
-            _flush_words(chunks, budget, current)
-            current = _token_overlap_words(previous, overlap, budget)
-            while current and budget.count(current + unit_words) > chunk_size:
-                current.pop(0)
+        if not current:
+            current, current_count = list(unit_words), unit_count
+            continue
 
+        estimate = current_count + budget.count_range(current[-1][1], unit_end)
+        if estimate <= chunk_size - slack:
+            current.extend(unit_words)
+            current_count = estimate
+            continue
+
+        exact = budget.count(current + unit_words)
+        if exact <= chunk_size:
+            current.extend(unit_words)
+            current_count = exact
+            continue
+
+        _emit_token_chunk(chunks, current, chunk_size, overlap, budget)
+        tail = _trim_front(current, overlap, budget)
+        current = _trim_front(tail, chunk_size, budget, extra=unit_words)
         current.extend(unit_words)
+        current_count = budget.count(current)
 
-    _flush_words(chunks, budget, current)
+    _emit_token_chunk(chunks, current, chunk_size, overlap, budget)
     return chunks
+
+
+def _emit_token_chunk(
+    chunks: list[str],
+    words: list[_Span],
+    chunk_size: int,
+    overlap: int,
+    budget: _TokenBudget,
+) -> None:
+    if not words:
+        return
+    if budget.count(words) <= chunk_size:
+        chunks.append(budget.slice(words))
+    else:
+        chunks.extend(_split_words_by_token_count(words, chunk_size, overlap, budget))
 
 
 def _split_words_by_token_count(
@@ -295,34 +331,56 @@ def _split_words_by_token_count(
     overlap: int,
     budget: _TokenBudget,
 ) -> list[str]:
+    # Binary searches keep tokenizer calls near O(log n) per chunk instead of per word.
+    words = list(words)
     chunks: list[str] = []
-    current: list[_Span] = []
+    start = 0
 
-    for word in words:
-        if budget.count([word]) > chunk_size:
-            _flush_words(chunks, budget, current)
-            *full_pieces, last_piece = _split_oversized_word(word, chunk_size, budget)
-            chunks.extend(budget.slice([piece]) for piece in full_pieces)
-            current = [last_piece]
-            continue
+    while start < len(words):
+        if budget.count([words[start]]) > chunk_size:
+            words[start : start + 1] = _split_oversized_word(
+                words[start], chunk_size, budget
+            )
+        # A non-empty word is at least one token, so a chunk never spans more words
+        # than chunk_size; capping the window keeps each probe bounded.
+        low, high = start + 1, min(len(words), start + chunk_size)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if budget.count(words[start:middle]) <= chunk_size:
+                low = middle
+            else:
+                high = middle - 1
+        end = low
+        _flush_words(chunks, budget, words[start:end])
+        if end == len(words):
+            break
 
-        if not current:
-            current = [word]
-            continue
+        tail = _trim_front(words[start + 1 : end], overlap, budget)
+        fitted = _trim_front(tail, chunk_size, budget, extra=[words[end]])
+        start = end - len(fitted)
 
-        if budget.count(current + [word]) <= chunk_size:
-            current.append(word)
-            continue
-
-        previous = current
-        _flush_words(chunks, budget, current)
-        current = _token_overlap_words(previous, overlap, budget)
-        while current and budget.count(current + [word]) > chunk_size:
-            current.pop(0)
-        current.append(word)
-
-    _flush_words(chunks, budget, current)
     return chunks
+
+
+def _trim_front(
+    words: list[_Span],
+    limit: int,
+    budget: _TokenBudget,
+    *,
+    extra: list[_Span] | None = None,
+) -> list[_Span]:
+    """Longest suffix of ``words`` whose text, followed by ``extra``, fits in ``limit``."""
+    extra = extra or []
+    if limit == 0 and not extra:
+        return []
+    low, high = 0, len(words)
+    while low < high:
+        middle = (low + high) // 2
+        if budget.count(words[middle:] + extra) <= limit:
+            high = middle
+        else:
+            low = middle + 1
+    return words[low:]
 
 
 def _split_oversized_word(
@@ -347,20 +405,6 @@ def _split_oversized_word(
         pieces.append((start, low))
         start = low
     return pieces
-
-
-def _token_overlap_words(
-    words: list[_Span], overlap: int, budget: _TokenBudget
-) -> list[_Span]:
-    if overlap == 0:
-        return []
-
-    for start in range(len(words)):
-        suffix = words[start:]
-        if budget.count(suffix) <= overlap:
-            return suffix
-
-    return []
 
 
 def _token_count(text: str, tokenizer: Tokenizer) -> int:
