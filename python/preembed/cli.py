@@ -216,7 +216,7 @@ def _load_tokenizer(spec: str | None) -> Tokenizer | None:
             f"unsupported --tokenizer {spec!r}; expected tiktoken:<encoding>"
         )
     try:
-        import tiktoken  # type: ignore[import-not-found,unused-ignore]
+        import tiktoken
     except ImportError as exc:
         raise ValueError(
             "--tokenizer tiktoken:... requires `pip install tiktoken`"
