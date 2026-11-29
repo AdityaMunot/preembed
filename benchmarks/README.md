@@ -65,8 +65,8 @@ skipped and a note is printed. To inspect the corpus itself:
 
 Measured with `python benchmarks/run_benchmarks.py --docs 2000` (defaults
 otherwise) on an Apple M5 Pro (15 logical CPUs), macOS 26.6.2 arm64, CPython
-3.12.2. preembed 0.2.0 (release build), beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0,
-semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, datasketch 2.0.0. Corpus: 2000
+3.12.2. preembed 0.2.0 (release build), beautifulsoup4 4.14.3, langchain-text-splitters 1.1.2,
+semchunk 4.0.0, chonkie 1.6.4, tiktoken 0.12.0, datasketch 2.0.0. Corpus: 2000
 documents, 21.5 MB, 2.44M words after cleaning. Median of 3 runs after 1 warmup.
 
 ### Cleaning (21.5 MB, all documents)
