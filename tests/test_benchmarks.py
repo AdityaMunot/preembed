@@ -108,3 +108,46 @@ def test_run_benchmarks_accepts_source_folder(bench, tmp_path, capsys):
 
     assert exit_code == 0
     assert "quality skipped" in capsys.readouterr().out
+
+
+def test_run_benchmarks_refuses_to_delete_unrelated_corpus_dir(bench, tmp_path):
+    _, run_benchmarks = bench
+    precious = tmp_path / "notes.md"
+    precious.write_text("keep me", encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="refusing to overwrite"):
+        run_benchmarks.main(
+            ["--corpus-dir", str(tmp_path), "--docs", "5", "--skip-competitors"]
+        )
+
+    assert precious.read_text(encoding="utf-8") == "keep me"
+
+
+def test_run_benchmarks_validates_corpus_settings_before_touching_disk(bench, tmp_path):
+    _, run_benchmarks = bench
+    precious = tmp_path / "notes.md"
+    precious.write_text("keep me", encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="invalid corpus settings"):
+        run_benchmarks.main(["--corpus-dir", str(tmp_path), "--docs", "0"])
+
+    assert precious.exists()
+
+
+def test_token_benchmark_accepts_special_token_text(bench):
+    _, run_benchmarks = bench
+    comp = run_benchmarks.Competitors(enabled=True)
+    if comp.tiktoken is None:
+        pytest.skip("tiktoken not installed")
+
+    rows, _ = run_benchmarks.bench_token_chunking(
+        comp,
+        ["Data ends with <|endoftext|> here. " * 40],
+        chunk_size=32,
+        overlap=4,
+        repeats=1,
+        warmup=0,
+    )
+
+    assert rows
+    assert all(row["max_units"] <= 32 for row in rows)

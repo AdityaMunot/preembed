@@ -126,6 +126,14 @@ cmd = "{python} -m ruff format --check python tests examples tools"
 name = "mypy"
 cmd = "{python} -m mypy python"
 
+# Rebuild the native extension from this worktree before pytest; the module copied
+# from the main checkout (see [git].copy_from_repo) is stale once Rust code changes.
+# Uses a worktree-local cargo target and output dir so parallel tasks never collide.
+[[gates.steps]]
+name = "build-extension"
+cmd = "{python} {repo}/tools/agents/build_extension.py --python {python}"
+timeout = 1800
+
 [[gates.steps]]
 name = "pytest"
 cmd = "{python} -m pytest -q"
@@ -168,8 +176,8 @@ base_ref = "main"
 pr_base = "main"
 remote = "origin"
 commit_trailer = "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
-# Untracked build outputs copied into each worktree so pytest can import the
-# native extension without rebuilding it.
+# Untracked build outputs copied into each worktree so lint/type gates can import
+# the package immediately; the build-extension gate replaces them before pytest.
 copy_from_repo = ["python/preembed/*.so", "python/preembed/*.pyd"]
 
 [github]

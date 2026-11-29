@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Any, Literal
+from collections.abc import Collection, Sequence, Set
+from typing import TYPE_CHECKING, Any, Literal
 
 from ..types import Tokenizer
 from ._common import (
@@ -23,6 +23,9 @@ except ImportError as error:
     raise missing_dependency(
         "langchain-core and langchain-text-splitters", "langchain"
     ) from error
+
+if TYPE_CHECKING:
+    from typing_extensions import Self
 
 __all__ = ["PreembedDocumentTransformer", "PreembedTextSplitter"]
 
@@ -52,6 +55,51 @@ class PreembedTextSplitter(TextSplitter):
             chunk_overlap=chunk_overlap,
             length_function=self._length,
         )
+
+    @classmethod
+    def from_tiktoken_encoder(
+        cls,
+        encoding_name: str = "gpt2",
+        model_name: str | None = None,
+        allowed_special: Literal["all"] | Set[str] | None = None,
+        disallowed_special: Literal["all"] | Collection[str] = "all",
+        **kwargs: Any,
+    ) -> Self:
+        """Splitter whose ``chunk_size``/``chunk_overlap`` are tiktoken tokens.
+
+        Same signature and special-token defaults as LangChain's factory.
+        """
+        try:
+            import tiktoken
+        except ImportError as error:
+            raise ImportError(
+                "from_tiktoken_encoder requires tiktoken: pip install tiktoken"
+            ) from error
+
+        encoding = (
+            tiktoken.encoding_for_model(model_name)
+            if model_name is not None
+            else tiktoken.get_encoding(encoding_name)
+        )
+        allowed = set() if allowed_special is None else allowed_special
+
+        def encode(text: str) -> list[int]:
+            return encoding.encode(
+                text, allowed_special=allowed, disallowed_special=disallowed_special
+            )
+
+        return cls(mode="token", tokenizer=encode, **kwargs)
+
+    @classmethod
+    def from_huggingface_tokenizer(cls, tokenizer: Any, **kwargs: Any) -> Self:
+        """Splitter whose ``chunk_size``/``chunk_overlap`` are Hugging Face tokens."""
+        tokenize = getattr(tokenizer, "tokenize", None)
+        if not callable(tokenize):
+            raise TypeError(
+                "tokenizer must provide tokenize(text), e.g. a Hugging Face "
+                "PreTrainedTokenizerBase."
+            )
+        return cls(mode="token", tokenizer=tokenize, **kwargs)
 
     def _length(self, text: str) -> int:
         if self._mode == "token" and self._tokenizer is not None:

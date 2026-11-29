@@ -188,3 +188,49 @@ def test_splitter_and_transformer_chain():
     result = PreembedDocumentTransformer().transform_documents(chunks)
 
     assert [d.metadata["source"] for d in result] == ["a.html"]
+
+
+def test_from_tiktoken_encoder_budgets_chunks_in_tokens():
+    tiktoken = pytest.importorskip("tiktoken")
+    encoding = tiktoken.get_encoding("cl100k_base")
+    text = "Administrators rotate recovery tokens after confirming identity. " * 40
+
+    splitter = PreembedTextSplitter.from_tiktoken_encoder(
+        encoding_name="cl100k_base", chunk_size=32, chunk_overlap=4
+    )
+    chunks = splitter.split_text(text)
+
+    assert isinstance(splitter, PreembedTextSplitter)
+    assert len(chunks) > 1
+    assert all(len(encoding.encode(chunk)) <= 32 for chunk in chunks)
+
+
+def test_from_tiktoken_encoder_can_allow_special_token_text():
+    pytest.importorskip("tiktoken")
+    splitter = PreembedTextSplitter.from_tiktoken_encoder(
+        encoding_name="cl100k_base",
+        chunk_size=32,
+        chunk_overlap=4,
+        disallowed_special=(),
+    )
+
+    assert splitter.split_text("Training ends with <|endoftext|> here.")
+
+
+def test_from_huggingface_tokenizer_uses_tokenize():
+    class FakeHuggingFaceTokenizer:
+        def tokenize(self, text: str) -> list[str]:
+            return list(text)
+
+    splitter = PreembedTextSplitter.from_huggingface_tokenizer(
+        FakeHuggingFaceTokenizer(), chunk_size=20, chunk_overlap=0
+    )
+    chunks = splitter.split_text("alpha beta gamma delta epsilon zeta eta theta")
+
+    assert len(chunks) > 1
+    assert all(len(chunk) <= 20 for chunk in chunks)
+
+
+def test_from_huggingface_tokenizer_rejects_objects_without_tokenize():
+    with pytest.raises(TypeError, match="tokenize"):
+        PreembedTextSplitter.from_huggingface_tokenizer(object())

@@ -39,3 +39,4 @@ tools/agents/reports/
 tools/agents/runs/
 tools/agents/.worktrees/
 tools/agents/.pytest_tmp/
+.agent-build/

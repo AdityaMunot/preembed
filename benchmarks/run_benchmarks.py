@@ -386,6 +386,29 @@ def bench_chunking(
     return rows, notes
 
 
+def _ordinary_chonkie_tokenizer(chonkie: Any, encoding: Any) -> Any:
+    """Chonkie tokenizer over tiktoken that treats special-token text as plain text."""
+    base = chonkie.tokenizer.Tokenizer
+
+    class OrdinaryTiktoken(base):  # type: ignore[misc,valid-type]
+        def __repr__(self) -> str:
+            return f"OrdinaryTiktoken({encoding.name})"
+
+        def encode(self, text: str) -> list[int]:
+            return encoding.encode_ordinary(text)
+
+        def decode(self, tokens: list[int]) -> str:
+            return encoding.decode(tokens)
+
+        def tokenize(self, text: str) -> list[int]:
+            return encoding.encode_ordinary(text)
+
+        def count_tokens(self, text: str) -> int:
+            return len(encoding.encode_ordinary(text))
+
+    return OrdinaryTiktoken()
+
+
 def bench_token_chunking(
     comp: Competitors,
     texts: list[str],
@@ -404,8 +427,11 @@ def bench_token_chunking(
 
     total_bytes = sum(len(text.encode()) for text in texts)
 
+    # encode_ordinary treats special-token spellings such as "<|endoftext|>" as plain
+    # text, so documents containing them do not abort the run; competitors are
+    # configured the same way below.
     def token_count(text: str) -> int:
-        return len(encoding.encode(text))
+        return len(encoding.encode_ordinary(text))
 
     candidates: list[tuple[str, Callable[[], list[str]]]] = [
         (
@@ -414,7 +440,11 @@ def bench_token_chunking(
                 chunk
                 for text in texts
                 for chunk in chunk_text(
-                    text, chunk_size, overlap, mode="token", tokenizer=encoding.encode
+                    text,
+                    chunk_size,
+                    overlap,
+                    mode="token",
+                    tokenizer=encoding.encode_ordinary,
                 )
             ],
         )
@@ -432,6 +462,7 @@ def bench_token_chunking(
                     encoding_name="cl100k_base",
                     chunk_size=chunk_size,
                     chunk_overlap=overlap,
+                    disallowed_special=(),
                 )
             )
             return [chunk for text in texts for chunk in splitter.split_text(text)]
@@ -440,7 +471,7 @@ def bench_token_chunking(
     if comp.semchunk:
 
         def semchunk_chunks() -> list[str]:
-            chunker = comp.semchunk.chunkerify(encoding, chunk_size)
+            chunker = comp.semchunk.chunkerify(token_count, chunk_size)
             return [chunk for text in texts for chunk in chunker(text, overlap=overlap)]
 
         candidates.append(("semchunk (tiktoken)", semchunk_chunks))
@@ -448,7 +479,9 @@ def bench_token_chunking(
 
         def chonkie_chunks() -> list[str]:
             chunker = comp.chonkie.TokenChunker(
-                tokenizer=encoding, chunk_size=chunk_size, chunk_overlap=overlap
+                tokenizer=_ordinary_chonkie_tokenizer(comp.chonkie, encoding),
+                chunk_size=chunk_size,
+                chunk_overlap=overlap,
             )
             return [chunk.text for text in texts for chunk in chunker.chunk(text)]
 
@@ -789,11 +822,22 @@ def _prepare_source(args: argparse.Namespace) -> tuple[Path, str, list[dict] | N
         / ".corpus"
         / f"docs{args.docs}_seed{args.seed}_dup{args.duplicate_rate}"
     )
+    # Generate first so invalid arguments fail before anything on disk is touched.
+    try:
+        documents = generate_corpus(
+            args.docs, seed=args.seed, duplicate_rate=args.duplicate_rate
+        )
+    except ValueError as error:
+        raise SystemExit(f"invalid corpus settings: {error}") from error
     if corpus_dir.exists():
+        # Only ever replace a corpus this tool generated (it carries the manifest).
+        if any(corpus_dir.iterdir()) and not (corpus_dir / MANIFEST_NAME).is_file():
+            raise SystemExit(
+                f"refusing to overwrite {corpus_dir}: it is not a generated benchmark "
+                "corpus. Pick an empty or new --corpus-dir, or use --source to "
+                "benchmark existing documents."
+            )
         shutil.rmtree(corpus_dir)
-    documents = generate_corpus(
-        args.docs, seed=args.seed, duplicate_rate=args.duplicate_rate
-    )
     write_corpus(documents, corpus_dir)
     manifest = json.loads((corpus_dir / MANIFEST_NAME).read_text())
     description = f"synthetic (seed={args.seed}, duplicate_rate={args.duplicate_rate})"

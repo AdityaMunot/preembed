@@ -72,6 +72,21 @@ Refunds are issued within 14 days of a return being received at our warehouse.
 
 The copy from `policy.txt` is dropped as a near-duplicate of the `faq.html` chunk.
 
+### Token budgets with LangChain's factory methods
+
+LangChain's tokenizer factories work and switch the splitter to token mode, so
+`chunk_size`/`chunk_overlap` are counted in that tokenizer's tokens:
+
+```python
+splitter = PreembedTextSplitter.from_tiktoken_encoder(
+    encoding_name="cl100k_base", chunk_size=512, chunk_overlap=64
+)
+splitter = PreembedTextSplitter.from_huggingface_tokenizer(hf_tokenizer, chunk_size=512)
+```
+
+`from_tiktoken_encoder` keeps LangChain's special-token defaults; pass
+`disallowed_special=()` to treat text like `<|endoftext|>` as plain text.
+
 ## LlamaIndex
 
 `preembed.integrations.llamaindex` provides:

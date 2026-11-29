@@ -73,47 +73,47 @@ documents, 21.5 MB, 2.44M words after cleaning. Median of 3 runs after 1 warmup.
 
 | implementation | median (s) | MB/s |
 |---|---:|---:|
-| preembed `clean_text` | 0.055 | 394 |
+| preembed `clean_text` | 0.052 | 412 |
 | preembed `clean_text(preserve_structure=True)` | 0.063 | 344 |
-| stdlib regex (script/style + tags) | 0.326 | 66 |
-| BeautifulSoup (`html.parser`) `get_text` | 0.500 | 43 |
+| stdlib regex (script/style + tags) | 0.301 | 72 |
+| BeautifulSoup (`html.parser`) `get_text` | 0.487 | 44 |
 
 ### Chunking, word units (256 words, overlap 32)
 
 | implementation | unit | median (s) | MB/s | chunks | mean words | max words |
 |---|---|---:|---:|---:|---:|---:|
-| preembed `chunk_text` | 256 words | 0.040 | 516 | 12530 | 222 | 256 |
-| LangChain `RecursiveCharacterTextSplitter` | 2163 chars | 0.053 | 390 | 11717 | 220 | 314 |
-| semchunk (word counter) | 256 words | 0.724 | 29 | 16352 | 169 | 249 |
-| chonkie `TokenChunker(word)` | 256 words | 0.339 | 61 | 10981 | 251 | 294 |
-| chonkie `RecursiveChunker(word)`, no overlap | 256 words | 0.168 | 123 | 11253 | 217 | 265 |
+| preembed `chunk_text` | 256 words | 0.039 | 527 | 12530 | 222 | 256 |
+| LangChain `RecursiveCharacterTextSplitter` | 2163 chars | 0.051 | 408 | 11717 | 220 | 314 |
+| semchunk (word counter) | 256 words | 0.667 | 31 | 16352 | 169 | 249 |
+| chonkie `TokenChunker(word)` | 256 words | 0.311 | 66 | 10981 | 251 | 294 |
+| chonkie `RecursiveChunker(word)`, no overlap | 256 words | 0.161 | 128 | 11253 | 217 | 265 |
 
 ### Chunking, token units (cl100k_base, 256 tokens, overlap 32, first 100 documents)
 
 | implementation | median (s) | MB/s | chunks | mean tokens | max tokens |
 |---|---:|---:|---:|---:|---:|
-| preembed `chunk_text(mode="token")` | 0.638 | 1.7 | 1288 | 234 | 256 |
-| LangChain recursive (tiktoken) | 0.174 | 6.3 | 1223 | 222 | 255 |
-| semchunk (tiktoken) | 0.225 | 4.9 | 1834 | 165 | 211 |
-| chonkie `TokenChunker` (tiktoken) | 0.128 | 8.6 | 1228 | 246 | 256 |
+| preembed `chunk_text(mode="token")` | 0.586 | 1.9 | 1288 | 234 | 256 |
+| LangChain recursive (tiktoken) | 0.152 | 7.2 | 1223 | 222 | 255 |
+| semchunk (tiktoken) | 0.058 | 18.9 | 1834 | 165 | 211 |
+| chonkie `TokenChunker` (tiktoken) | 0.059 | 18.7 | 1228 | 246 | 256 |
 
 ### Dedupe (12530 preembed chunks)
 
 | implementation | median (s) | removed |
 |---|---:|---:|
-| preembed `dedupe_chunks` (exact + normalized + near @ 0.9) | 0.251 | 1886 |
+| preembed `dedupe_chunks` (exact + normalized + near @ 0.9) | 0.247 | 1886 |
 | preembed `dedupe_chunks` (exact only) | 0.025 | 1414 |
 | Python `dict.fromkeys` (exact) | 0.0005 | 1414 |
-| Python set, casefold + whitespace normalized | 0.103 | 1414 |
-| datasketch `MinHashLSH` (3-gram, 128 perm, 0.9) | 3.353 | 1813 |
+| Python set, casefold + whitespace normalized | 0.102 | 1414 |
+| datasketch `MinHashLSH` (3-gram, 128 perm, 0.9) | 3.141 | 1813 |
 
 ### End-to-end (2000 files from disk)
 
 | pipeline | median (s) | MB/s | docs/s | output chunks |
 |---|---:|---:|---:|---:|
-| preembed `Pipeline.run` (clean + chunk + dedupe + score) | 0.802 | 26.9 | 2494 | 10644 |
-| bs4 + LangChain + exact dedupe | 0.635 | 33.9 | 3150 | 10849 |
-| bs4 (also drops nav/footer) + LangChain + exact dedupe | 0.665 | 32.4 | 3007 | 10825 |
+| preembed `Pipeline.run` (clean + chunk + dedupe + score) | 0.779 | 27.6 | 2566 | 10644 |
+| bs4 + LangChain + exact dedupe | 0.605 | 35.6 | 3304 | 10849 |
+| bs4 (also drops nav/footer) + LangChain + exact dedupe | 0.616 | 35.0 | 3248 | 10825 |
 
 ### Quality (synthetic ground truth; 100 exact, 100 reformatted, 100 near duplicates injected)
 
@@ -139,9 +139,11 @@ No pipeline leaked `<script>` or `<style>` content.
   size.
 - **Exact dedupe** in plain Python is effectively free; preembed's exact-only
   mode pays for the Python/Rust boundary and the duplicate metadata it returns.
-- preembed **token mode is still slower** (~4-5x) than the alternatives. It runs
-  in Python and keeps every chunk an exact source slice within the budget, which
-  costs several tokenizer calls per chunk; the others encode each text once.
+- preembed **token mode is still the slowest** (~4x LangChain, ~10x semchunk and
+  chonkie). It runs in Python and keeps every chunk an exact source slice within
+  the budget, which costs several tokenizer calls per chunk; the others encode
+  each text once. All token rows treat special-token text such as
+  `<|endoftext|>` as plain text (`encode_ordinary` or the equivalent setting).
 - **End-to-end, preembed was ~1.3x the time** of a minimal bs4 + LangChain +
   exact-set recipe while also removing near duplicates and scoring every chunk.
   It removed nearly all injected reformatted/near duplicates (the baselines kept
