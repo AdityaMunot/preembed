@@ -78,5 +78,12 @@ fn bench_normalize(c: &mut Criterion) {
     });
 }
 
-criterion_group!(benches, bench_clean, bench_chunk, bench_dedupe, bench_score, bench_normalize);
+criterion_group!(
+    benches,
+    bench_clean,
+    bench_chunk,
+    bench_dedupe,
+    bench_score,
+    bench_normalize
+);
 criterion_main!(benches);

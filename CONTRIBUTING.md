@@ -26,6 +26,8 @@ Add or update tests for every behavior change.
 ```bash
 ruff check python tests examples benchmarks tools
 ruff format python tests examples benchmarks tools
+cargo fmt --manifest-path rust/Cargo.toml
+cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 ```
 
 - Public Python API docstrings: one concise line.
