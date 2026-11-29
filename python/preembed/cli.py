@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .pipeline import Pipeline
+from .pipeline import Pipeline, _is_supported_text_file
 from .types import Chunk, PipelineResult
 
 EXIT_OK = 0
@@ -245,10 +245,10 @@ def _summarize(result: PipelineResult, *, min_score: float) -> dict[str, Any]:
         "source": None,
         "documents": stats.total_documents,
         "chunks": stats.total_chunks,
-        "average_chunk_size": round(stats.average_chunk_size, 2),
-        "duplicate_ratio": round(stats.duplicate_ratio, 4),
+        "average_chunk_size": stats.average_chunk_size,
+        "duplicate_ratio": stats.duplicate_ratio,
         "low_quality_count": low_quality,
-        "low_quality_ratio": round(low_quality_ratio, 4),
+        "low_quality_ratio": low_quality_ratio,
         "warning_counts": dict(warning_counts.most_common(_TOP_WARNING_COUNT)),
         "pipeline_warnings": list(result.warnings),
         "worst_chunks": [_chunk_summary(chunk) for chunk in worst],
@@ -337,6 +337,11 @@ def _print_text_summary(summary: dict[str, Any]) -> None:
 
 def _run_export(args: argparse.Namespace, pipeline: Pipeline) -> int:
     output = Path(args.output)
+    if _aliases_input(output, Path(args.source)):
+        return _usage_error(
+            f"--output {output} would overwrite an input document; "
+            "write it outside SOURCE or use a non-document suffix such as .jsonl"
+        )
     output.parent.mkdir(parents=True, exist_ok=True)
     written = 0
     with output.open("w", encoding="utf-8") as handle:
@@ -353,6 +358,16 @@ def _run_export(args: argparse.Namespace, pipeline: Pipeline) -> int:
                 written += 1
     print(f"wrote {written} chunks to {output}", file=sys.stderr)
     return EXIT_OK
+
+
+def _aliases_input(output: Path, source: Path) -> bool:
+    resolved_output = output.resolve()
+    resolved_source = source.resolve()
+    if resolved_source.is_file():
+        return resolved_output == resolved_source
+    return resolved_output.is_relative_to(resolved_source) and _is_supported_text_file(
+        resolved_output
+    )
 
 
 def _chunk_record(chunk: Chunk) -> dict[str, Any]:

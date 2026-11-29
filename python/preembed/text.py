@@ -253,7 +253,13 @@ def _split_oversized_word(
                 low = middle
             else:
                 high = middle - 1
-        pieces.append(rest[:low])
+        piece = rest[:low]
+        if _token_count(piece, tokenizer) > chunk_size:
+            raise ValueError(
+                f"chunk_size={chunk_size} is smaller than the token count of a single "
+                f"character ({piece!r}); increase chunk_size."
+            )
+        pieces.append(piece)
         rest = rest[low:]
     return pieces
 

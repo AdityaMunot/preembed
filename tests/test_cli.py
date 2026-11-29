@@ -193,3 +193,46 @@ def test_module_version_subprocess():
 
     assert completed.returncode == 0
     assert __version__ in completed.stdout
+
+
+def test_export_refuses_to_overwrite_source_file(tmp_path: Path) -> None:
+    doc = tmp_path / "doc.txt"
+    doc.write_text("important content " * 50, encoding="utf-8")
+    original = doc.read_text(encoding="utf-8")
+
+    assert main(["export", str(doc), "-o", str(doc)]) == 2
+    assert doc.read_text(encoding="utf-8") == original
+
+
+def test_export_refuses_to_overwrite_document_inside_source_folder(
+    tmp_path: Path,
+) -> None:
+    doc = tmp_path / "notes.md"
+    doc.write_text("important content " * 50, encoding="utf-8")
+    original = doc.read_text(encoding="utf-8")
+
+    assert main(["export", str(tmp_path), "-o", str(doc)]) == 2
+    assert doc.read_text(encoding="utf-8") == original
+
+
+def test_export_allows_jsonl_inside_source_folder(tmp_path: Path) -> None:
+    (tmp_path / "doc.txt").write_text("useful content here " * 50, encoding="utf-8")
+    output = tmp_path / "chunks.jsonl"
+
+    assert main(["export", str(tmp_path), "-o", str(output)]) == 0
+    assert output.read_text(encoding="utf-8").strip()
+
+
+def test_check_compares_unrounded_duplicate_ratio(tmp_path: Path) -> None:
+    alpha = "alpha bravo charlie delta echo foxtrot golf hotel india juliet " * 5
+    (tmp_path / "a.txt").write_text(alpha, encoding="utf-8")
+    (tmp_path / "b.txt").write_text(
+        "kilo lima mike november oscar papa quebec romeo sierra tango " * 5,
+        encoding="utf-8",
+    )
+    (tmp_path / "c.txt").write_text(alpha, encoding="utf-8")
+    args = ["check", str(tmp_path), "--max-low-quality-ratio", "1"]
+
+    # The duplicate ratio is exactly 1/3, which is above 0.3333.
+    assert main([*args, "--max-duplicate-ratio", "0.3333"]) == 1
+    assert main([*args, "--max-duplicate-ratio", "0.34"]) == 0

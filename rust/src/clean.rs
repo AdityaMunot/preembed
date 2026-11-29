@@ -129,11 +129,45 @@ fn noise_block_name(tag: &str) -> Option<&'static str> {
 }
 
 fn find_block_end(text: &str, start: usize, tag: &str) -> Option<usize> {
-    let close_prefix = format!("</{}", tag);
-    let close_start = find_ascii_case_insensitive(text, start, &close_prefix)?;
-    let close_end_offset = text[close_start..].find('>')?;
+    if SCRIPT_TAGS.contains(&tag) {
+        // Raw-text elements end at the first closing tag; their content is not parsed as markup.
+        let close_prefix = format!("</{}", tag);
+        let close_start = find_ascii_case_insensitive(text, start, &close_prefix)?;
+        let close_end_offset = text[close_start..].find('>')?;
+        return Some(close_start + close_end_offset + 1);
+    }
 
-    Some(close_start + close_end_offset + 1)
+    let mut depth = 1usize;
+    let mut position = start;
+    while let Some(open_offset) = text[position..].find('<') {
+        let tag_start = position + open_offset;
+        let tag_end = tag_start + text[tag_start..].find('>')?;
+        let inner = &text[tag_start + 1..tag_end];
+
+        if is_closing_tag(inner, tag) {
+            depth -= 1;
+            if depth == 0 {
+                return Some(tag_end + 1);
+            }
+        } else if is_opening_tag(inner, tag) && !inner.trim_end().ends_with('/') {
+            depth += 1;
+        }
+        position = tag_end + 1;
+    }
+
+    None
+}
+
+fn is_closing_tag(tag: &str, expected: &str) -> bool {
+    let Some(rest) = tag.trim_start().strip_prefix('/') else {
+        return false;
+    };
+    let name = rest
+        .split(|character: char| character.is_whitespace() || character == '>')
+        .next()
+        .unwrap_or("");
+
+    name.eq_ignore_ascii_case(expected)
 }
 
 fn is_opening_tag(tag: &str, expected: &str) -> bool {
@@ -211,6 +245,22 @@ mod tests {
     #[test]
     fn unclosed_script_still_hides_trailing_code() {
         assert_eq!(clean_text("<p>Body</p><script>track()"), "Body");
+    }
+
+    #[test]
+    fn nested_noise_blocks_are_fully_removed() {
+        let source = "<template>hidden<template>nested</template>still hidden</template><p>Body</p>";
+
+        assert_eq!(clean_text(source), "Body");
+        assert_eq!(
+            clean_text("<svg><svg><path/></svg>inner</svg><nav><nav>a</nav>b</nav>Text"),
+            "Text"
+        );
+    }
+
+    #[test]
+    fn script_ends_at_first_close_even_with_nested_looking_markup() {
+        assert_eq!(clean_text("<script>var s = '<script>';</script><p>Body</p>"), "Body");
     }
 
     #[test]

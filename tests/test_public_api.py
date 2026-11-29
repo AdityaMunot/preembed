@@ -494,3 +494,17 @@ def test_pipeline_offsets_slice_structured_text_across_paragraphs():
     for chunk, metadata in zip(result.chunks, result.chunk_metadata, strict=True):
         span = prepared[metadata.start_offset : metadata.end_offset]
         assert span.split() == chunk.split()
+
+
+def test_chunk_text_token_mode_rejects_budget_below_one_character():
+    def utf8_byte_tokenizer(text: str) -> list[int]:
+        return list(text.encode("utf-8"))
+
+    with pytest.raises(ValueError, match="chunk_size"):
+        chunk_text(
+            "\U0001f600",
+            chunk_size=1,
+            overlap=0,
+            mode="token",
+            tokenizer=utf8_byte_tokenizer,
+        )
