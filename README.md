@@ -8,7 +8,7 @@
 
 > Clean, chunk, deduplicate, and score documents before embedding.
 
-**preembed** is a high-performance toolkit that sits between your raw documents and your vector database. It turns messy HTML, markdown, logs, and exports into high-quality, LLM-ready chunks — so your RAG pipeline retrieves better context and hallucinates less.
+**preembed** is a Rust-powered toolkit that sits between your raw documents and your vector database. It turns messy HTML, markdown, logs, and exports into high-quality, LLM-ready chunks — so your RAG pipeline retrieves better context and hallucinates less.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)](https://www.python.org)
@@ -199,6 +199,15 @@ preembed export SOURCE -o OUT.jsonl [--chunk-size N] [--overlap N] [--no-clean]
 
 Chunk offsets (`start_offset`/`end_offset`) index into `clean_text(document, preserve_structure=True)`, or the raw document when `clean=False`.
 
+## Benchmarks
+
+A reproducible benchmark against BeautifulSoup, LangChain, semchunk, chonkie, and datasketch, with speed and quality (duplicate removal, boilerplate leakage) results, lives in [benchmarks/](benchmarks/README.md). In short: cleaning and word chunking are the fastest tested, near-duplicate removal is far more thorough than exact-match baselines, and end-to-end runs are slower than a minimal bs4 + LangChain recipe because of that extra dedupe work.
+
+```bash
+pip install -e ".[bench]"
+python benchmarks/run_benchmarks.py --docs 2000        # or --source path/to/your/docs
+```
+
 ## Development
 
 ```bash
@@ -206,8 +215,10 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,lint]"
 pytest
 cargo test --manifest-path rust/Cargo.toml
-ruff check python tests examples && mypy python
+ruff check python tests examples benchmarks tools && mypy python
 ```
+
+Maintainer automation (orchestrator, research, code, and review agents driving an external coding-agent CLI in isolated worktrees) lives in [tools/agents/](tools/agents/README.md).
 
 ## License
 

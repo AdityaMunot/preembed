@@ -11,6 +11,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `register_cleaner` / `clear_cleaners`: regex cleaning rules compiled once and run in Rust inside `clean_text` and `Pipeline`.
 - `register_score_rule` / `clear_score_rules`: regex score adjustments with optional warning labels, matched in one pass with a Rust `RegexSet`.
 - `tokenizer=` on `score_chunks` and `Pipeline` for real token counts and token-based chunk budgets; CLI `--tokenizer tiktoken:<encoding>`.
+- Reproducible benchmark suite (`benchmarks/`, `bench` extra) comparing speed and duplicate/boilerplate quality against BeautifulSoup, LangChain, semchunk, chonkie, and datasketch.
+- `tools/agents/`: stdlib orchestrator for research/code/review agents with per-task model routing, isolated worktrees, validation gates, and no pushing by default.
 - LangChain (`PreembedTextSplitter`, `PreembedDocumentTransformer`) and LlamaIndex (`PreembedNodeParser`, `PreembedFilter`) integrations under `preembed.integrations`, with `langchain` and `llamaindex` extras.
 - `preembed` CLI: `preembed check` validates a corpus against score/duplicate thresholds with CI-friendly exit codes (0 pass, 1 threshold failure, 2 bad input), text or JSON output, and optional reports; `preembed export` streams chunks to JSONL. Also available as `python -m preembed`.
 - `clean_text(..., preserve_structure=True)` keeps line and paragraph boundaries (HTML block tags become paragraph breaks).
@@ -26,6 +28,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `clean_text` decodes HTML entities after stripping tags, so escaped markup such as `&lt;div&gt;` is kept as text instead of being removed.
 - Custom scorer weights summing above 1 are scaled proportionally instead of being clamped.
 - macOS Intel wheels are cross-compiled on Apple Silicon runners.
+- Faster token-mode chunking (~6x), chunk offset lookup, and exact-only dedupe (~15x).
 
 ### Fixed
 - `chunk_text` could exceed `chunk_size` when overlap carried into the next paragraph; overlap is now trimmed to fit.
