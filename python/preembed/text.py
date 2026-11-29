@@ -21,7 +21,33 @@ def _native_call(fn, *args, context: str = ""):
         raise PreembedError(f"{context}: {e}") from e
 
 
-# --- Custom scorer registry ---
+# --- Custom regex cleaners (executed in Rust) ---
+
+_clean_rules: list[tuple[str, str]] = []  # (pattern, replacement)
+
+
+def register_cleaner(pattern: str, replacement: str = "") -> None:
+    """Register a regex cleaning rule. Runs in Rust after built-in cleaning.
+
+    Args:
+        pattern: Regex pattern to match.
+        replacement: Replacement string (default: remove matched text).
+    """
+    _native_call(
+        _core.apply_clean_rules,
+        "",
+        [(pattern, replacement)],
+        context="register_cleaner",
+    )
+    _clean_rules.append((pattern, replacement))
+
+
+def clear_cleaners() -> None:
+    """Remove all registered custom cleaning rules."""
+    _clean_rules.clear()
+
+
+# --- Custom scorers (Python functions) ---
 
 _custom_scorers: list[tuple[str, float, object]] = []  # (name, weight, fn)
 
@@ -63,7 +89,14 @@ def clean_text(text: str, *, preserve_structure: bool = False) -> str:
 
     normalized = _unescape_if_needed(unicodedata.normalize("NFKC", text))
     native = _core.clean_text_structured if preserve_structure else _core.clean_text
-    return _native_call(native, normalized, context="clean_text")
+    result = _native_call(native, normalized, context="clean_text")
+
+    if _clean_rules:
+        result = _native_call(
+            _core.apply_clean_rules, result, _clean_rules, context="apply_clean_rules"
+        )
+
+    return result
 
 
 def _unescape_if_needed(text: str) -> str:

@@ -12,8 +12,10 @@ __all__ = [
     "Tokenizer",
     "clean_text",
     "chunk_text",
+    "clear_cleaners",
     "clear_scorers",
     "dedupe_chunks",
+    "register_cleaner",
     "register_scorer",
     "score_chunks",
 ]
@@ -23,8 +25,10 @@ from .text import (
     PreembedError,
     chunk_text,
     clean_text,
+    clear_cleaners,
     clear_scorers,
     dedupe_chunks,
+    register_cleaner,
     register_scorer,
     score_chunks,
 )

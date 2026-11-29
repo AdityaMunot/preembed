@@ -2,6 +2,7 @@ pub mod clean;
 pub mod chunk;
 pub mod dedupe;
 pub mod error;
+pub mod rules;
 pub mod score;
 
 use error::PreembedError;
@@ -132,6 +133,46 @@ fn score_chunks(py: Python<'_>, chunks: Vec<String>) -> PyResult<PyObject> {
     Ok(output.into())
 }
 
+#[pyfunction]
+fn apply_clean_rules(text: &str, patterns: Vec<(String, String)>) -> PyResult<String> {
+    let compiled: Vec<rules::CleanRule> = patterns
+        .iter()
+        .map(|(pattern, replacement)| {
+            let regex = rules::compile_pattern(pattern)
+                .map_err(|e| error::PreembedError::InvalidConfig {
+                    field: "pattern".into(),
+                    message: e,
+                })?;
+            Ok(rules::CleanRule {
+                pattern: regex,
+                replacement: replacement.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, error::PreembedError>>()?;
+
+    Ok(rules::apply_clean_rules(text, &compiled))
+}
+
+#[pyfunction]
+fn apply_score_rules(text: &str, patterns: Vec<(String, f64)>) -> PyResult<f64> {
+    let compiled: Vec<rules::ScoreRule> = patterns
+        .iter()
+        .map(|(pattern, weight)| {
+            let regex = rules::compile_pattern(pattern)
+                .map_err(|e| error::PreembedError::InvalidConfig {
+                    field: "pattern".into(),
+                    message: e,
+                })?;
+            Ok(rules::ScoreRule {
+                pattern: regex,
+                weight: *weight,
+            })
+        })
+        .collect::<Result<Vec<_>, error::PreembedError>>()?;
+
+    Ok(rules::apply_score_rules(text, &compiled))
+}
+
 #[pymodule]
 fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(normalize_whitespace, module)?)?;
@@ -140,6 +181,8 @@ fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(chunk_text, module)?)?;
     module.add_function(wrap_pyfunction!(dedupe_chunks, module)?)?;
     module.add_function(wrap_pyfunction!(score_chunks, module)?)?;
+    module.add_function(wrap_pyfunction!(apply_clean_rules, module)?)?;
+    module.add_function(wrap_pyfunction!(apply_score_rules, module)?)?;
     Ok(())
 }
 
