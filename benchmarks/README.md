@@ -1,0 +1,168 @@
+# preembed benchmarks
+
+A reproducible benchmark of preembed's cleaning, chunking, dedupe, and
+end-to-end pipeline against common Python alternatives, plus quality checks on
+a synthetic corpus whose ground truth is known.
+
+## How to run
+
+```bash
+pip install -e ".[bench]"        # builds the Rust extension + optional competitors
+python benchmarks/run_benchmarks.py --docs 2000
+```
+
+The markdown report is printed to stdout and the full results (every repeat,
+machine info, library versions) are written to `benchmarks/results/<timestamp>.json`.
+
+Useful options:
+
+| option | meaning |
+|---|---|
+| `--docs N` | number of synthetic documents (default 500) |
+| `--seed`, `--duplicate-rate` | corpus seed (default 1337) and injected duplicate share (default 0.15) |
+| `--source PATH` | benchmark your own file or folder instead (quality section is skipped) |
+| `--repeats`, `--warmup` | timed runs (default 3) and untimed warmup runs (default 1) |
+| `--chunk-size`, `--overlap` | target chunk size / overlap in words (default 256 / 32) |
+| `--token-docs` | documents used for the slower token-mode comparison (default 100) |
+| `--skip-competitors` | only preembed and stdlib baselines |
+
+Every competitor is optional: if a library is not installed, its rows are
+skipped and a note is printed. To inspect the corpus itself:
+`python benchmarks/corpus.py --docs 200 --out some/dir`.
+
+## Methodology
+
+- **Corpus** (`corpus.py`): stdlib `random.Random(seed)`, so the same arguments
+  always produce byte-identical documents. ~40% markdown (headings, lists, code
+  fences), ~40% HTML pages wrapped in `<script>`, `<style>`, `<nav>`, `<footer>`
+  and a cookie-banner `<div>`, ~20% noisy logs (timestamps, request ids,
+  repeated health checks, tracebacks). A configurable share of documents are
+  injected duplicates, split evenly between *exact* copies, *reformatted* copies
+  (CRLF line endings + trailing whitespace) and *near* copies (~1% of words
+  substituted in place). Each boilerplate region contains a unique marker string
+  so leakage can be counted. Ground truth is stored in a hidden `.manifest.json`.
+- **Timing**: `time.perf_counter`, one process, warmup run(s) then the median of
+  N repeats. Inputs are loaded into memory first except for the end-to-end rows,
+  which read files from disk.
+- **Cleaning**: every document goes through `preembed.clean_text`,
+  `BeautifulSoup(html.parser)` (script/style removed, `get_text`), and a stdlib
+  regex baseline (strip script/style blocks and tags, unescape, collapse spaces).
+- **Chunking**: all chunkers get the same preembed-cleaned text. preembed,
+  semchunk (with a `str.split` word counter) and chonkie (`tokenizer="word"`)
+  target 256 words with 32 overlap; LangChain's `RecursiveCharacterTextSplitter`
+  is character-based, so it gets `256 x chars-per-word` characters, measured on
+  the corpus. All rows report `mean_words`/`max_words` via `str.split` so sizes
+  can be compared. A separate token-unit table uses tiktoken `cl100k_base`.
+- **Dedupe**: all rows get the same list of preembed chunks for the whole
+  corpus. Reports time and number removed.
+- **Quality**: preembed `Pipeline.run` vs `bs4 + LangChain + exact set dedupe`
+  (the common recipe) and a tuned variant that also drops `nav`/`footer`. For
+  each, the share of chunks from injected duplicate documents that were removed,
+  chunks removed from original documents, and the share of output chunks that
+  contain a boilerplate marker.
+
+## Results
+
+Measured with `python benchmarks/run_benchmarks.py --docs 2000` (defaults
+otherwise) on an Apple M5 Pro (15 logical CPUs), macOS 26.6.2 arm64, CPython
+3.12.2. preembed 0.1.1, beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0,
+semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, datasketch 2.0.0. Corpus: 2000
+documents, 21.5 MB, 2.44M words after cleaning. Median of 3 runs after 1 warmup.
+
+### Cleaning (21.5 MB, all documents)
+
+| implementation | median (s) | MB/s |
+|---|---:|---:|
+| preembed `clean_text` | 0.051 | 419 |
+| preembed `clean_text(preserve_structure=True)` | 0.059 | 363 |
+| stdlib regex (script/style + tags) | 0.282 | 76 |
+| BeautifulSoup (`html.parser`) `get_text` | 0.471 | 46 |
+
+### Chunking, word units (256 words, overlap 32)
+
+| implementation | unit | median (s) | MB/s | chunks | mean words | max words |
+|---|---|---:|---:|---:|---:|---:|
+| preembed `chunk_text` | 256 words | 0.058 | 357 | 12530 | 222 | 256 |
+| LangChain `RecursiveCharacterTextSplitter` | 2163 chars | 0.050 | 412 | 11717 | 220 | 314 |
+| semchunk (word counter) | 256 words | 0.509 | 41 | 16352 | 169 | 249 |
+| chonkie `TokenChunker(word)` | 256 words | 0.285 | 73 | 10981 | 251 | 294 |
+| chonkie `RecursiveChunker(word)`, no overlap | 256 words | 0.142 | 146 | 11253 | 217 | 265 |
+
+### Chunking, token units (cl100k_base, 256 tokens, overlap 32, first 100 documents)
+
+| implementation | median (s) | MB/s | chunks | mean tokens | max tokens |
+|---|---:|---:|---:|---:|---:|
+| preembed `chunk_text(mode="token")` | 3.421 | 0.32 | 1282 | 234 | 256 |
+| LangChain recursive (tiktoken) | 0.122 | 9.0 | 1223 | 222 | 255 |
+| semchunk (tiktoken) | 0.160 | 6.9 | 1834 | 165 | 211 |
+| chonkie `TokenChunker` (tiktoken) | 0.109 | 10.1 | 1228 | 246 | 256 |
+
+### Dedupe (12530 preembed chunks)
+
+| implementation | median (s) | removed |
+|---|---:|---:|
+| preembed `dedupe_chunks` (exact + normalized + near @ 0.9) | 1.678 | 1886 |
+| preembed `dedupe_chunks` (exact only) | 0.363 | 1414 |
+| Python `dict.fromkeys` (exact) | 0.0006 | 1414 |
+| Python set, casefold + whitespace normalized | 0.094 | 1414 |
+| datasketch `MinHashLSH` (3-gram, 128 perm, 0.9) | 2.909 | 1813 |
+
+### End-to-end (2000 files from disk)
+
+| pipeline | median (s) | MB/s | docs/s | output chunks |
+|---|---:|---:|---:|---:|
+| preembed `Pipeline.run` (clean + chunk + dedupe + score) | 3.112 | 6.9 | 643 | 10644 |
+| bs4 + LangChain + exact dedupe | 0.563 | 38.2 | 3551 | 10849 |
+| bs4 (also drops nav/footer) + LangChain + exact dedupe | 0.583 | 37.0 | 3433 | 10825 |
+
+### Quality (synthetic ground truth; 100 exact, 100 reformatted, 100 near duplicates injected)
+
+| pipeline | exact dup chunks removed | reformatted removed | near removed | original chunks removed | chunks with nav/footer marker | chunks with cookie-banner marker |
+|---|---:|---:|---:|---:|---:|---:|
+| preembed `Pipeline.run` | 100% | 100% | 96.8% | 0 | 0% | 6.6% |
+| bs4 + LangChain + exact dedupe | 100% | 28.8% | 32.8% | 17 | 6.6% / 6.5% | 6.6% |
+| bs4 (also drops nav/footer) + LangChain + exact dedupe | 100% | 28.5% | 32.7% | 0 | 0% / 0% | 6.7% |
+
+No pipeline leaked `<script>` or `<style>` content.
+
+### Reading the numbers
+
+- preembed is clearly faster at **cleaning** (~5x the regex baseline, ~9x
+  BeautifulSoup here) and its word chunker is on par with LangChain's character
+  splitter (LangChain was slightly faster in this run) and faster than semchunk
+  and chonkie at word units.
+- preembed **token mode is much slower** (~30x) than the alternatives: it runs
+  in Python and re-tokenizes candidate chunks with the supplied tokenizer.
+- **Exact dedupe** in plain Python is effectively free; preembed's exact-only
+  mode is far slower because of the Python/Rust boundary and the duplicate
+  metadata it builds. preembed's value is near-duplicate detection: it removed
+  more than exact matching and ran faster than datasketch MinHashLSH here.
+- **End-to-end, preembed was ~5.5x slower** than a bs4 + LangChain + exact-set
+  recipe on this corpus. A cProfile of `Pipeline.run` on this corpus puts
+  roughly 45-50% of the time in near-duplicate dedupe (Rust), about a third in
+  Python code that computes per-chunk source offsets, and ~10% in scoring;
+  cleaning and chunking are a small share. In exchange it removed
+  nearly all injected reformatted/near duplicates (the baselines kept ~70%) and
+  dropped nav/footer text; a bs4 baseline that also decomposes `nav`/`footer`
+  matches preembed on leakage.
+- Neither preembed nor the baselines remove cookie banners rendered as plain
+  `<div>`s.
+
+## Caveats
+
+- **Synthetic data.** Vocabulary, layout and duplicate patterns are generated;
+  real corpora differ. Use `--source PATH` to measure your own documents (the
+  quality section needs ground truth and is skipped there).
+- **Single machine, single process.** Numbers come from one laptop run; expect
+  different absolute values elsewhere. Nothing is parallelized.
+- **Units differ between chunkers.** LangChain's splitter counts characters;
+  semchunk and chonkie count words with their own word definitions; preembed
+  counts whitespace-separated words. Chunk counts and sizes differ accordingly.
+  chonkie `TokenChunker` ignores document structure and chonkie
+  `RecursiveChunker` has no overlap.
+- **Different feature sets.** preembed's cleaner also drops nav/footer and
+  normalizes unicode; `Pipeline.run` also scores chunks and tracks offsets. The
+  regex/bs4 baselines do less work.
+- Python caches `str` hashes, so after the warmup the `dict`/`set` dedupe
+  timings are a lower bound. datasketch LSH is approximate (candidates are not
+  verified).
