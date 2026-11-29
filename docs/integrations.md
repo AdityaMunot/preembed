@@ -65,7 +65,9 @@ for doc in quality.transform_documents(chunks):
 Output (scores may vary between releases):
 
 ```text
-faq.html 0.642 Refunds Refunds are issued within 14 days of a return being received at our warehouse.
+faq.html 0.642 Refunds
+
+Refunds are issued within 14 days of a return being received at our warehouse.
 ```
 
 The copy from `policy.txt` is dropped as a near-duplicate of the `faq.html` chunk.
