@@ -260,3 +260,13 @@ def test_tiktoken_bound_method_uses_offsets_and_respects_budget():
     assert chunks
     assert all(chunk in text for chunk in chunks)
     assert max(len(encoding.encode_ordinary(chunk)) for chunk in chunks) <= 48
+
+
+def test_tiktoken_fast_path_falls_back_on_lone_surrogates():
+    tiktoken = pytest.importorskip("tiktoken")
+    encode = tiktoken.get_encoding("cl100k_base").encode
+    text = "hello world \ud800 more words here and there"
+
+    fast = chunk_text(text, 5, 0, mode="token", tokenizer=encode)
+
+    assert fast == chunk_text(text, 5, 0, mode="token", tokenizer=lambda s: encode(s))

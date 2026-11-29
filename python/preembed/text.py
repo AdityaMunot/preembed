@@ -340,6 +340,11 @@ def _tiktoken_spans(text: str, tokenizer: Tokenizer) -> list[tuple[int, int]] | 
     encoding = getattr(tokenizer, "__self__", None)
     if encoding is None or not type(encoding).__module__.startswith("tiktoken"):
         return None
+    try:
+        text_bytes = len(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        # Lone surrogates: tiktoken replaces them, so byte offsets would not line up.
+        return None
     tokens: list[Any] = list(tokenizer(text))
     if not tokens:
         return None
@@ -351,7 +356,7 @@ def _tiktoken_spans(text: str, tokenizer: Tokenizer) -> list[tuple[int, int]] | 
     except (IndexError, TypeError):
         token_lengths = list(map(len, encoding.decode_tokens_bytes(tokens)))
     byte_starts = [0, *accumulate(token_lengths)]
-    if byte_starts[-1] != len(text.encode("utf-8")):
+    if byte_starts[-1] != text_bytes:
         return None
     if text.isascii():
         starts = byte_starts[:-1]
