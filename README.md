@@ -122,12 +122,46 @@ def domain_scorer(chunk: str) -> float:
 
 Blends with the built-in scoring engine. Errors default to neutral (0.5) — won't crash your pipeline.
 
+### Regex rules (compiled once, run in Rust)
+
+```python
+from preembed import register_cleaner, register_score_rule
+
+register_cleaner(r"Page \d+ of \d+")                        # remove page footers
+register_cleaner(r"(\w+)@example\.com", "$1@redacted")       # Rust regex replacement syntax
+register_score_rule(r"(?i)impressum|datenschutz", -0.3, warning="boilerplate")
+```
+
+Cleaners run inside `clean_text` (and therefore `Pipeline`). Score rules add their weight to matching chunks and can label them, which is how to cover boilerplate the built-in English heuristics miss.
+
+### Real token budgets
+
+```python
+import tiktoken
+from preembed import Pipeline
+
+encode = tiktoken.get_encoding("cl100k_base").encode
+result = Pipeline(chunk_size=512, overlap=64, tokenizer=encode).run("docs/")
+# chunk_size/overlap are now tokens, and Chunk.tokens is the real token count
+```
+
+Without a tokenizer, sizes and `Chunk.tokens` are whitespace word counts.
+
+### LangChain and LlamaIndex
+
+```python
+from preembed.integrations.langchain import PreembedTextSplitter, PreembedDocumentTransformer
+from preembed.integrations.llamaindex import PreembedNodeParser, PreembedFilter
+```
+
+Drop-in splitters plus a dedupe/score filter for both frameworks (`pip install "preembed[langchain]"` or `"preembed[llamaindex]"`). See [docs/integrations.md](docs/integrations.md).
+
 ## How it works
 
 | Stage | What it does |
 |---|---|
 | **Clean** | Strip HTML tags plus `script`, `style`, `nav`, `footer`, `noscript`, `template`, and `svg` blocks. Normalize whitespace and unicode. In the pipeline, paragraph and block boundaries are kept for chunking. |
-| **Chunk** | Structure-aware splitting on headings, code fences, and paragraphs. Never exceeds `chunk_size` words (or tokens in token mode). Configurable overlap. |
+| **Chunk** | Structure-aware splitting on headings, code fences, and paragraphs. Never exceeds `chunk_size` words (or tokens with a tokenizer). Each chunk is an exact slice of the cleaned text, so line breaks and code indentation are kept. Configurable overlap. |
 | **Dedupe** | Exact, normalized, and near-duplicate removal via fingerprint similarity. |
 | **Score** | Quality score (0–1) based on length, density, structure, duplicates. Warning labels for boilerplate, too-short/long, low-density. |
 | **Report** | JSON, Markdown, or HTML diagnostics with per-chunk scores and recommendations. |
@@ -139,16 +173,18 @@ Blends with the built-in scoring engine. Errors default to neutral (0.5) — won
 clean_text(text: str, *, preserve_structure=False) -> str
 chunk_text(text: str, chunk_size=512, overlap=64, mode="word", tokenizer=None) -> list[str]
 dedupe_chunks(chunks, return_stats=False, near_duplicate_threshold=0.9) -> list[str] | DedupeResult
-score_chunks(chunks) -> list[Chunk]
+score_chunks(chunks, tokenizer=None) -> list[Chunk]
 
 # Pipeline
-Pipeline(chunk_size=512, overlap=64, dedupe=True, score=True)
+Pipeline(chunk_size=512, overlap=64, clean=True, dedupe=True, score=True, tokenizer=None)
 Pipeline.run(source, progress=None) -> PipelineResult
 Pipeline.stream(source, batch_size=50, progress=None) -> Iterator[PipelineResult]
 
 # Extensibility
 register_scorer(name, weight=0.1)(fn)
-clear_scorers()
+register_cleaner(pattern, replacement="")
+register_score_rule(pattern, weight, warning=None)
+clear_scorers(); clear_cleaners(); clear_score_rules()
 ```
 
 ### CLI
@@ -156,9 +192,9 @@ clear_scorers()
 ```text
 preembed check SOURCE [--chunk-size N] [--overlap N] [--no-clean] [--no-dedupe]
                       [--min-score F] [--max-low-quality-ratio F] [--max-duplicate-ratio F]
-                      [--report PATH] [--format text|json]
+                      [--report PATH] [--format text|json] [--tokenizer tiktoken:ENCODING]
 preembed export SOURCE -o OUT.jsonl [--chunk-size N] [--overlap N] [--no-clean]
-                      [--no-dedupe] [--min-score F]
+                      [--no-dedupe] [--min-score F] [--tokenizer tiktoken:ENCODING]
 ```
 
 Chunk offsets (`start_offset`/`end_offset`) index into `clean_text(document, preserve_structure=True)`, or the raw document when `clean=False`.

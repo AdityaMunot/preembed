@@ -4,7 +4,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
 ### Added
+- Python 3.13 and 3.14 support (PyO3 0.30); wheels for CPython 3.10-3.14 on Linux x86_64/aarch64, macOS arm64/x86_64, and Windows.
+- `register_cleaner` / `clear_cleaners`: regex cleaning rules compiled once and run in Rust inside `clean_text` and `Pipeline`.
+- `register_score_rule` / `clear_score_rules`: regex score adjustments with optional warning labels, matched in one pass with a Rust `RegexSet`.
+- `tokenizer=` on `score_chunks` and `Pipeline` for real token counts and token-based chunk budgets; CLI `--tokenizer tiktoken:<encoding>`.
+- LangChain (`PreembedTextSplitter`, `PreembedDocumentTransformer`) and LlamaIndex (`PreembedNodeParser`, `PreembedFilter`) integrations under `preembed.integrations`, with `langchain` and `llamaindex` extras.
 - `preembed` CLI: `preembed check` validates a corpus against score/duplicate thresholds with CI-friendly exit codes (0 pass, 1 threshold failure, 2 bad input), text or JSON output, and optional reports; `preembed export` streams chunks to JSONL. Also available as `python -m preembed`.
 - `clean_text(..., preserve_structure=True)` keeps line and paragraph boundaries (HTML block tags become paragraph breaks).
 - `examples/` sample corpus and quickstart script, exercised by the CI wheel smoke test.
@@ -15,6 +22,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - HTML cleaning also drops `nav`, `footer`, `noscript`, `template`, and `svg` blocks. Self-closing and unclosed layout tags no longer hide following content.
 - `Pipeline.stream()` `duplicate_ratio` now includes cross-batch removals, and batches whose chunks were all duplicates are yielded (empty, with warning `all_chunks_duplicate`) so document counts add up.
 - CI: ruff pinned to 0.15.12, mypy is now a required check, examples are linted.
+- Chunks are exact slices of the (cleaned) source text, so line breaks and code indentation are preserved instead of being joined with single spaces. Token budgets apply to the emitted text.
+- `clean_text` decodes HTML entities after stripping tags, so escaped markup such as `&lt;div&gt;` is kept as text instead of being removed.
+- Custom scorer weights summing above 1 are scaled proportionally instead of being clamped.
+- macOS Intel wheels are cross-compiled on Apple Silicon runners.
 
 ### Fixed
 - `chunk_text` could exceed `chunk_size` when overlap carried into the next paragraph; overlap is now trimmed to fit.
