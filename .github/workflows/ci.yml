@@ -57,6 +57,28 @@ jobs:
       - name: Run Python tests
         run: python -m pytest -q --tb=short --cov=preembed --cov-report=term-missing
 
+  integration-tests:
+    name: Integration Tests (LangChain, LlamaIndex)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install and build
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev,langchain,llamaindex]"
+
+      - name: Run integration tests
+        run: python -m pytest tests/test_integrations_*.py -q
+
   smoke-test:
     name: Smoke Test (wheel install)
     runs-on: ubuntu-latest
