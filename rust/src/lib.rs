@@ -20,6 +20,11 @@ fn clean_text(text: &str) -> String {
 }
 
 #[pyfunction]
+fn normalize_structure(text: &str) -> String {
+    clean::normalize_structure(text)
+}
+
+#[pyfunction]
 fn clean_text_structured(text: &str) -> String {
     clean::clean_text_structured(text)
 }
@@ -178,6 +183,7 @@ fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(normalize_whitespace, module)?)?;
     module.add_function(wrap_pyfunction!(clean_text, module)?)?;
     module.add_function(wrap_pyfunction!(clean_text_structured, module)?)?;
+    module.add_function(wrap_pyfunction!(normalize_structure, module)?)?;
     module.add_function(wrap_pyfunction!(chunk_text, module)?)?;
     module.add_function(wrap_pyfunction!(dedupe_chunks, module)?)?;
     module.add_function(wrap_pyfunction!(score_chunks, module)?)?;
@@ -316,6 +322,18 @@ mod proptest_fuzz {
             for c in &chunks {
                 let words: Vec<&str> = c.split_whitespace().collect();
                 prop_assert!(words.len() <= chunk_size, "chunk has {} words, max {}", words.len(), chunk_size);
+            }
+        }
+
+        #[test]
+        fn chunks_are_source_slices(
+            s in "(([a-z]{1,8}[ \t]{1,3}){1,20}\n{1,3}){1,15}",
+            chunk_size in 1usize..40,
+            overlap in 0usize..39,
+        ) {
+            prop_assume!(overlap < chunk_size);
+            for c in chunk::chunk_text(&s, chunk_size, overlap, true) {
+                prop_assert!(s.contains(&c), "chunk {:?} is not a slice of the source", c);
             }
         }
 

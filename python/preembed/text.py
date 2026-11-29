@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 import unicodedata
 from collections.abc import Iterable
 
@@ -87,9 +88,19 @@ def clean_text(text: str, *, preserve_structure: bool = False) -> str:
     if not isinstance(preserve_structure, bool):
         raise TypeError("preserve_structure must be a boolean.")
 
-    normalized = _unescape_if_needed(unicodedata.normalize("NFKC", text))
     native = _core.clean_text_structured if preserve_structure else _core.clean_text
-    result = _native_call(native, normalized, context="clean_text")
+    result = _native_call(
+        native, unicodedata.normalize("NFKC", text), context="clean_text"
+    )
+    # Decode entities only after tags are stripped so escaped markup survives as text.
+    unescaped = _unescape_if_needed(result)
+    if unescaped != result:
+        renormalize = (
+            _core.normalize_structure
+            if preserve_structure
+            else _core.normalize_whitespace
+        )
+        result = renormalize(unicodedata.normalize("NFKC", unescaped))
 
     if _clean_rules:
         result = _native_call(
@@ -145,46 +156,68 @@ def _validate_chunk_config(text: str, chunk_size: int, overlap: int) -> None:
 
 
 # --- Token-mode chunking (Python, uses caller's tokenizer) ---
+#
+# Mirrors the Rust word chunker: words are (start, end) character spans into the source and
+# every chunk is an exact slice of it, so token budgets apply to the text actually emitted.
+
+_Span = tuple[int, int]
+_WORD = re.compile(r"\S+")
 
 
-def _split_structural_units(text: str, preserve_headings: bool) -> list[str]:
-    units: list[str] = []
-    current: list[str] = []
+def _split_structural_units(text: str, preserve_headings: bool) -> list[_Span]:
+    units: list[_Span] = []
+    current: _Span | None = None
     in_code_block = False
+    line_start = 0
 
-    for line in text.splitlines():
-        stripped = line.strip()
+    for raw_line in text.split("\n"):
+        line = (line_start, line_start + len(raw_line.rstrip("\r")))
+        stripped = raw_line.strip()
+        line_start += len(raw_line) + 1
 
         if stripped.startswith("```"):
-            current.append(line)
+            current = line if current is None else (current[0], line[1])
             in_code_block = not in_code_block
             if not in_code_block:
-                units.append("\n".join(current).strip())
-                current = []
+                units.append(current)
+                current = None
             continue
 
         if in_code_block:
-            current.append(line)
+            current = line if current is None else (current[0], line[1])
             continue
 
         if not stripped:
-            if current:
-                units.append("\n".join(current).strip())
-                current = []
+            if current is not None:
+                units.append(current)
+                current = None
             continue
 
-        if preserve_headings and stripped.startswith("#"):
-            if current:
-                units.append("\n".join(current).strip())
-            current = [line]
-            continue
+        if preserve_headings and stripped.startswith("#") and current is not None:
+            units.append(current)
+            current = None
 
-        current.append(line)
+        current = line if current is None else (current[0], line[1])
 
-    if current:
-        units.append("\n".join(current).strip())
-
+    if current is not None:
+        units.append(current)
     return units
+
+
+class _TokenBudget:
+    """Counts tokens for spans of one source text with a caller-supplied tokenizer."""
+
+    __slots__ = ("text", "tokenizer")
+
+    def __init__(self, text: str, tokenizer: Tokenizer) -> None:
+        self.text = text
+        self.tokenizer = tokenizer
+
+    def slice(self, words: list[_Span]) -> str:
+        return self.text[words[0][0] : words[-1][1]] if words else ""
+
+    def count(self, words: list[_Span]) -> int:
+        return _token_count(self.slice(words), self.tokenizer) if words else 0
 
 
 def _chunk_text_by_tokens(
@@ -194,127 +227,110 @@ def _chunk_text_by_tokens(
     preserve_headings: bool,
     tokenizer: Tokenizer,
 ) -> list[str]:
-    units = _split_structural_units(text, preserve_headings=preserve_headings)
+    budget = _TokenBudget(text, tokenizer)
     chunks: list[str] = []
-    current_words: list[str] = []
+    current: list[_Span] = []
 
-    for unit in units:
-        unit_words = unit.split()
+    for unit_start, unit_end in _split_structural_units(text, preserve_headings):
+        unit_words = [
+            match.span() for match in _WORD.finditer(text, unit_start, unit_end)
+        ]
         if not unit_words:
             continue
 
-        if _token_count_words(unit_words, tokenizer) > chunk_size:
-            _flush_words(chunks, current_words)
-            current_words = []
+        if budget.count(unit_words) > chunk_size:
+            _flush_words(chunks, budget, current)
+            current = []
             chunks.extend(
-                _split_words_by_token_count(unit_words, chunk_size, overlap, tokenizer)
+                _split_words_by_token_count(unit_words, chunk_size, overlap, budget)
             )
             continue
 
-        if (
-            current_words
-            and _token_count_words(current_words + unit_words, tokenizer) > chunk_size
-        ):
-            previous = current_words[:]
-            _flush_words(chunks, current_words)
-            current_words = _token_overlap_words(previous, overlap, tokenizer)
-            while (
-                current_words
-                and _token_count_words(current_words + unit_words, tokenizer)
-                > chunk_size
-            ):
-                current_words.pop(0)
+        if current and budget.count(current + unit_words) > chunk_size:
+            previous = current
+            _flush_words(chunks, budget, current)
+            current = _token_overlap_words(previous, overlap, budget)
+            while current and budget.count(current + unit_words) > chunk_size:
+                current.pop(0)
 
-        current_words.extend(unit_words)
+        current.extend(unit_words)
 
-    _flush_words(chunks, current_words)
+    _flush_words(chunks, budget, current)
     return chunks
 
 
 def _split_words_by_token_count(
-    words: list[str],
+    words: list[_Span],
     chunk_size: int,
     overlap: int,
-    tokenizer: Tokenizer,
+    budget: _TokenBudget,
 ) -> list[str]:
     chunks: list[str] = []
-    current_words: list[str] = []
+    current: list[_Span] = []
 
     for word in words:
-        if _token_count(word, tokenizer) > chunk_size:
-            _flush_words(chunks, current_words)
-            *full_pieces, last_piece = _split_oversized_word(
-                word, chunk_size, tokenizer
-            )
-            chunks.extend(full_pieces)
-            current_words = [last_piece]
+        if budget.count([word]) > chunk_size:
+            _flush_words(chunks, budget, current)
+            *full_pieces, last_piece = _split_oversized_word(word, chunk_size, budget)
+            chunks.extend(budget.slice([piece]) for piece in full_pieces)
+            current = [last_piece]
             continue
 
-        if not current_words:
-            current_words = [word]
+        if not current:
+            current = [word]
             continue
 
-        if _token_count_words(current_words + [word], tokenizer) <= chunk_size:
-            current_words.append(word)
+        if budget.count(current + [word]) <= chunk_size:
+            current.append(word)
             continue
 
-        previous = current_words[:]
-        _flush_words(chunks, current_words)
-        current_words = _token_overlap_words(previous, overlap, tokenizer)
-        while (
-            current_words
-            and _token_count_words(current_words + [word], tokenizer) > chunk_size
-        ):
-            current_words.pop(0)
-        current_words.append(word)
+        previous = current
+        _flush_words(chunks, budget, current)
+        current = _token_overlap_words(previous, overlap, budget)
+        while current and budget.count(current + [word]) > chunk_size:
+            current.pop(0)
+        current.append(word)
 
-    _flush_words(chunks, current_words)
+    _flush_words(chunks, budget, current)
     return chunks
 
 
 def _split_oversized_word(
-    word: str, chunk_size: int, tokenizer: Tokenizer
-) -> list[str]:
+    word: _Span, chunk_size: int, budget: _TokenBudget
+) -> list[_Span]:
     # Binary-search the longest prefix that fits; a single character is the minimum piece.
-    pieces: list[str] = []
-    rest = word
-    while rest:
-        low, high = 1, len(rest)
+    pieces: list[_Span] = []
+    start, end = word
+    while start < end:
+        low, high = start + 1, end
         while low < high:
             middle = (low + high + 1) // 2
-            if _token_count(rest[:middle], tokenizer) <= chunk_size:
+            if budget.count([(start, middle)]) <= chunk_size:
                 low = middle
             else:
                 high = middle - 1
-        piece = rest[:low]
-        if _token_count(piece, tokenizer) > chunk_size:
+        if budget.count([(start, low)]) > chunk_size:
             raise ValueError(
                 f"chunk_size={chunk_size} is smaller than the token count of a single "
-                f"character ({piece!r}); increase chunk_size."
+                f"character ({budget.text[start:low]!r}); increase chunk_size."
             )
-        pieces.append(piece)
-        rest = rest[low:]
+        pieces.append((start, low))
+        start = low
     return pieces
 
 
 def _token_overlap_words(
-    words: list[str],
-    overlap: int,
-    tokenizer: Tokenizer,
-) -> list[str]:
+    words: list[_Span], overlap: int, budget: _TokenBudget
+) -> list[_Span]:
     if overlap == 0:
         return []
 
     for start in range(len(words)):
         suffix = words[start:]
-        if _token_count_words(suffix, tokenizer) <= overlap:
+        if budget.count(suffix) <= overlap:
             return suffix
 
     return []
-
-
-def _token_count_words(words: list[str], tokenizer: Tokenizer) -> int:
-    return _token_count(" ".join(words), tokenizer)
 
 
 def _token_count(text: str, tokenizer: Tokenizer) -> int:
@@ -324,9 +340,9 @@ def _token_count(text: str, tokenizer: Tokenizer) -> int:
         raise TypeError("tokenizer must return an iterable of tokens.") from error
 
 
-def _flush_words(chunks: list[str], words: list[str]) -> None:
+def _flush_words(chunks: list[str], budget: _TokenBudget, words: list[_Span]) -> None:
     if words:
-        chunks.append(" ".join(words))
+        chunks.append(budget.slice(words))
 
 
 # --- Dedupe ---
