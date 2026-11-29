@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         target: [x86_64, aarch64]
 
     steps:
@@ -47,20 +47,13 @@ jobs:
 
   build-macos-wheels:
     name: Build macOS ${{ matrix.target }} wheels (Python ${{ matrix.python-version }})
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-            python-version: "3.10"
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-            python-version: "3.11"
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-            python-version: "3.12"
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        # Intel wheels are cross-compiled on Apple Silicon runners; macos-13 runners were unreliable.
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
 
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +69,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
           command: build
-          args: --release --out dist
+          args: --release --out dist -i python${{ matrix.python-version }}
 
       - uses: actions/upload-artifact@v4
         with:
@@ -90,7 +83,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12"]
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
 
     steps:
       - uses: actions/checkout@v4

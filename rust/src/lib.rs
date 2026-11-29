@@ -2,6 +2,8 @@ pub mod clean;
 pub mod chunk;
 pub mod dedupe;
 pub mod error;
+mod fasthash;
+pub mod rules;
 pub mod score;
 
 use error::PreembedError;
@@ -19,12 +21,16 @@ fn clean_text(text: &str) -> String {
 }
 
 #[pyfunction]
+fn normalize_structure(text: &str) -> String {
+    clean::normalize_structure(text)
+}
+
+#[pyfunction]
 fn clean_text_structured(text: &str) -> String {
     clean::clean_text_structured(text)
 }
 
-#[pyfunction]
-fn chunk_text(text: &str, chunk_size: usize, overlap: usize, preserve_headings: bool) -> PyResult<Vec<String>> {
+fn validate_chunk_config(chunk_size: usize, overlap: usize) -> PyResult<()> {
     if chunk_size == 0 {
         return Err(PreembedError::InvalidConfig {
             field: "chunk_size".into(),
@@ -37,7 +43,37 @@ fn chunk_text(text: &str, chunk_size: usize, overlap: usize, preserve_headings: 
             message: format!("overlap ({overlap}) must be smaller than chunk_size ({chunk_size})"),
         }.into());
     }
+    Ok(())
+}
+
+#[pyfunction]
+fn chunk_text(text: &str, chunk_size: usize, overlap: usize, preserve_headings: bool) -> PyResult<Vec<String>> {
+    validate_chunk_config(chunk_size, overlap)?;
     Ok(chunk::chunk_text(text, chunk_size, overlap, preserve_headings))
+}
+
+/// Chunk boundaries as Python (code point) offsets into `text`.
+#[pyfunction]
+fn chunk_text_spans(text: &str, chunk_size: usize, overlap: usize, preserve_headings: bool) -> PyResult<Vec<(usize, usize)>> {
+    validate_chunk_config(chunk_size, overlap)?;
+    let spans = chunk::chunk_spans(text, chunk_size, overlap, preserve_headings);
+    if text.is_ascii() {
+        return Ok(spans);
+    }
+    // Map byte offsets to code point offsets in one forward pass; span starts and ends
+    // are both non-decreasing.
+    let mut boundaries: Vec<usize> = spans.iter().flat_map(|&(start, end)| [start, end]).collect();
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut code_points = std::collections::HashMap::with_capacity(boundaries.len());
+    let mut next = boundaries.iter().peekable();
+    for (count, (byte, _)) in text.char_indices().chain(std::iter::once((text.len(), ' '))).enumerate() {
+        while next.peek().is_some_and(|&&b| b == byte) {
+            code_points.insert(byte, count);
+            next.next();
+        }
+    }
+    Ok(spans.into_iter().map(|(start, end)| (code_points[&start], code_points[&end])).collect())
 }
 
 #[pyfunction]
@@ -48,7 +84,7 @@ fn dedupe_chunks(
     exact: bool,
     normalized: bool,
     near_duplicates: bool,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     if !(0.0..=1.0).contains(&near_duplicate_threshold) {
         return Err(PreembedError::InvalidConfig {
             field: "near_duplicate_threshold".into(),
@@ -64,9 +100,10 @@ fn dedupe_chunks(
             near_duplicates,
         },
     );
-    let output = PyDict::new_bound(py);
+    let output = PyDict::new(py);
 
     output.set_item("retained_chunks", result.retained_chunks)?;
+    output.set_item("retained_indices", result.retained_indices)?;
     output.set_item("removed_chunks", result.removed_chunks)?;
     output.set_item("duplicate_count", result.duplicate_count)?;
     output.set_item("duplicate_ratio", result.duplicate_ratio)?;
@@ -79,31 +116,31 @@ fn dedupe_chunks(
         duplicate_metadata_to_py(py, result.duplicate_metadata)?,
     )?;
 
-    Ok(output.into())
+    Ok(output.into_any().unbind())
 }
 
-fn duplicate_groups_to_py(py: Python<'_>, groups: Vec<dedupe::DuplicateGroup>) -> PyResult<PyObject> {
-    let output = PyList::empty_bound(py);
+fn duplicate_groups_to_py(py: Python<'_>, groups: Vec<dedupe::DuplicateGroup>) -> PyResult<Py<PyAny>> {
+    let output = PyList::empty(py);
 
     for group in groups {
-        let item = PyDict::new_bound(py);
+        let item = PyDict::new(py);
         item.set_item("retained_index", group.retained_index)?;
         item.set_item("retained_chunk", group.retained_chunk)?;
         item.set_item("duplicates", duplicate_metadata_to_py(py, group.duplicates)?)?;
         output.append(item)?;
     }
 
-    Ok(output.into())
+    Ok(output.into_any().unbind())
 }
 
 fn duplicate_metadata_to_py(
     py: Python<'_>,
     metadata: Vec<dedupe::DuplicateMetadata>,
-) -> PyResult<PyObject> {
-    let output = PyList::empty_bound(py);
+) -> PyResult<Py<PyAny>> {
+    let output = PyList::empty(py);
 
     for duplicate in metadata {
-        let item = PyDict::new_bound(py);
+        let item = PyDict::new(py);
         item.set_item("index", duplicate.index)?;
         item.set_item("chunk", duplicate.chunk)?;
         item.set_item("retained_index", duplicate.retained_index)?;
@@ -113,15 +150,15 @@ fn duplicate_metadata_to_py(
         output.append(item)?;
     }
 
-    Ok(output.into())
+    Ok(output.into_any().unbind())
 }
 
 #[pyfunction]
-fn score_chunks(py: Python<'_>, chunks: Vec<String>) -> PyResult<PyObject> {
-    let output = PyList::empty_bound(py);
+fn score_chunks(py: Python<'_>, chunks: Vec<String>) -> PyResult<Py<PyAny>> {
+    let output = PyList::empty(py);
 
     for scored in score::score_chunks(&chunks) {
-        let item = PyDict::new_bound(py);
+        let item = PyDict::new(py);
         item.set_item("text", scored.text)?;
         item.set_item("tokens", scored.tokens)?;
         item.set_item("score", scored.score)?;
@@ -129,7 +166,64 @@ fn score_chunks(py: Python<'_>, chunks: Vec<String>) -> PyResult<PyObject> {
         output.append(item)?;
     }
 
-    Ok(output.into())
+    Ok(output.into_any().unbind())
+}
+
+fn invalid_pattern(message: String) -> PyErr {
+    PreembedError::InvalidConfig {
+        field: "pattern".into(),
+        message,
+    }
+    .into()
+}
+
+/// Compiled regex cleaning rules, applied in registration order.
+#[pyclass(frozen, module = "preembed.preembed_core")]
+struct CleanRuleSet {
+    rules: Vec<rules::CleanRule>,
+}
+
+#[pymethods]
+impl CleanRuleSet {
+    #[new]
+    fn new(patterns: Vec<(String, String)>) -> PyResult<Self> {
+        let rules = patterns
+            .into_iter()
+            .map(|(pattern, replacement)| {
+                Ok(rules::CleanRule {
+                    pattern: rules::compile_pattern(&pattern).map_err(invalid_pattern)?,
+                    replacement,
+                })
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(Self { rules })
+    }
+
+    fn apply(&self, text: &str) -> String {
+        rules::apply_clean_rules(text, &self.rules)
+    }
+}
+
+/// Compiled regex set that reports which patterns match each text.
+#[pyclass(frozen, module = "preembed.preembed_core")]
+struct PatternSet {
+    set: regex::RegexSet,
+}
+
+#[pymethods]
+impl PatternSet {
+    #[new]
+    fn new(patterns: Vec<String>) -> PyResult<Self> {
+        let set = rules::compile_pattern_set(&patterns).map_err(invalid_pattern)?;
+        Ok(Self { set })
+    }
+
+    fn matches(&self, texts: Vec<String>) -> Vec<Vec<usize>> {
+        texts
+            .iter()
+            .map(|text| rules::matching_rules(text, &self.set))
+            .collect()
+    }
 }
 
 #[pymodule]
@@ -137,9 +231,13 @@ fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(normalize_whitespace, module)?)?;
     module.add_function(wrap_pyfunction!(clean_text, module)?)?;
     module.add_function(wrap_pyfunction!(clean_text_structured, module)?)?;
+    module.add_function(wrap_pyfunction!(normalize_structure, module)?)?;
     module.add_function(wrap_pyfunction!(chunk_text, module)?)?;
+    module.add_function(wrap_pyfunction!(chunk_text_spans, module)?)?;
     module.add_function(wrap_pyfunction!(dedupe_chunks, module)?)?;
     module.add_function(wrap_pyfunction!(score_chunks, module)?)?;
+    module.add_class::<CleanRuleSet>()?;
+    module.add_class::<PatternSet>()?;
     Ok(())
 }
 
@@ -273,6 +371,18 @@ mod proptest_fuzz {
             for c in &chunks {
                 let words: Vec<&str> = c.split_whitespace().collect();
                 prop_assert!(words.len() <= chunk_size, "chunk has {} words, max {}", words.len(), chunk_size);
+            }
+        }
+
+        #[test]
+        fn chunks_are_source_slices(
+            s in "(([a-z]{1,8}[ \t]{1,3}){1,20}\n{1,3}){1,15}",
+            chunk_size in 1usize..40,
+            overlap in 0usize..39,
+        ) {
+            prop_assume!(overlap < chunk_size);
+            for c in chunk::chunk_text(&s, chunk_size, overlap, true) {
+                prop_assert!(s.contains(&c), "chunk {:?} is not a slice of the source", c);
             }
         }
 

@@ -1,11 +1,11 @@
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
-use std::collections::HashSet;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasherDefault, Hasher};
 
 #[derive(Debug, Clone)]
 pub struct DedupeOutput {
     pub retained_chunks: Vec<String>,
+    /// Input positions of `retained_chunks`.
+    pub retained_indices: Vec<usize>,
     pub removed_chunks: Vec<String>,
     pub duplicate_count: usize,
     pub duplicate_ratio: f64,
@@ -49,27 +49,173 @@ impl Default for DedupeConfig {
     }
 }
 
-#[derive(Debug, Clone)]
-struct RetainedRecord {
-    index: usize,
-    chunk: String,
-    fingerprint: HashSet<u64>,
+/// Hasher for keys that are already well-mixed 64-bit hashes.
+#[derive(Default)]
+struct PassThroughHasher(u64);
+
+impl Hasher for PassThroughHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0 << 8) | u64::from(byte);
+        }
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = value;
+    }
 }
 
+type ShingleMap<V> = HashMap<u64, V, BuildHasherDefault<PassThroughHasher>>;
+
 #[derive(Debug, Default)]
-struct LookupIndex {
-    exact: HashMap<String, usize>,
+struct LookupIndex<'a> {
+    exact: HashMap<&'a str, usize>,
     normalized: HashMap<String, usize>,
-    // Fingerprint hash -> retained record indices containing it.
-    fingerprint: HashMap<u64, Vec<usize>>,
 }
 
 #[derive(Debug, Clone)]
 struct DuplicateMatch {
     retained_index: usize,
-    retained_chunk: String,
-    kind: String,
+    kind: &'static str,
     similarity: f64,
+}
+
+/// Exact near-duplicate search using prefix filtering (Bayardo et al., "Scaling Up All Pairs
+/// Similarity Search", 2007).
+///
+/// Shingles are ordered rarest-first by corpus frequency. Two sets whose Jaccard similarity
+/// is at least `t` must share a shingle within their first `|s| - ceil(t * |s|) + 1`
+/// shingles, so only those prefixes are indexed. Common shingles therefore never produce large candidate
+/// lists, and every candidate is verified with the exact Jaccard similarity.
+struct NearDuplicateIndex {
+    threshold: f64,
+    /// Shingle hashes per chunk, sorted ascending for merge-based intersection.
+    shingles: Vec<Vec<u64>>,
+    /// Shingle hashes per chunk, rarest first, truncated to the prefix length.
+    prefixes: Vec<Vec<u64>>,
+    postings: ShingleMap<Vec<u32>>,
+    /// Per-record stamp of the last query that visited it, to skip repeat candidates.
+    visited: Vec<u32>,
+}
+
+impl NearDuplicateIndex {
+    fn new(normalized: &[String], threshold: f64) -> Self {
+        let shingles: Vec<Vec<u64>> = normalized.iter().map(|text| shingle_set(text)).collect();
+        let mut frequency: ShingleMap<u32> = ShingleMap::default();
+        for set in &shingles {
+            for &hash in set {
+                *frequency.entry(hash).or_insert(0) += 1;
+            }
+        }
+
+        let prefixes = shingles
+            .iter()
+            .map(|set| {
+                let mut ranked: Vec<(u32, u64)> = set.iter().map(|hash| (frequency[hash], *hash)).collect();
+                let length = prefix_length(ranked.len(), threshold);
+                if length < ranked.len() {
+                    ranked.select_nth_unstable(length);
+                    ranked.truncate(length);
+                }
+                ranked.into_iter().map(|(_, hash)| hash).collect()
+            })
+            .collect();
+
+        Self {
+            threshold,
+            visited: vec![u32::MAX; shingles.len()],
+            shingles,
+            prefixes,
+            postings: ShingleMap::default(),
+        }
+    }
+
+    /// Best retained match for chunk `index` with similarity >= threshold.
+    /// Ties resolve to the earliest retained chunk.
+    fn find(&mut self, index: usize) -> Option<(usize, f64)> {
+        let query = &self.shingles[index];
+        if query.is_empty() {
+            return None;
+        }
+
+        let mut best: Option<(usize, f64)> = None;
+        let stamp = index as u32;
+        for hash in &self.prefixes[index] {
+            let Some(records) = self.postings.get(hash) else {
+                continue;
+            };
+            for &record in records {
+                let record = record as usize;
+                if self.visited[record] == stamp {
+                    continue;
+                }
+                self.visited[record] = stamp;
+
+                let candidate = &self.shingles[record];
+                let (shorter, longer) = if query.len() < candidate.len() {
+                    (query.len(), candidate.len())
+                } else {
+                    (candidate.len(), query.len())
+                };
+                // Length filter: Jaccard <= shorter / longer. The epsilon keeps it conservative.
+                if (shorter as f64) < self.threshold * longer as f64 - 1e-9 {
+                    continue;
+                }
+
+                let similarity = jaccard(query, candidate);
+                if similarity < self.threshold {
+                    continue;
+                }
+                let better = match best {
+                    None => true,
+                    Some((best_record, best_similarity)) => {
+                        similarity > best_similarity || (similarity == best_similarity && record < best_record)
+                    }
+                };
+                if better {
+                    best = Some((record, similarity));
+                }
+            }
+        }
+
+        best
+    }
+
+    fn insert(&mut self, index: usize) {
+        for &hash in &self.prefixes[index] {
+            self.postings.entry(hash).or_default().push(index as u32);
+        }
+    }
+}
+
+fn prefix_length(set_size: usize, threshold: f64) -> usize {
+    // Round the required overlap down (never up) so the prefix can only be longer than needed.
+    let required = ((threshold * set_size as f64) - 1e-9).ceil().max(0.0) as usize;
+    (set_size - required.min(set_size) + 1).min(set_size)
+}
+
+fn jaccard(left: &[u64], right: &[u64]) -> f64 {
+    let (mut i, mut j, mut intersection) = (0, 0, 0usize);
+    while i < left.len() && j < right.len() {
+        match left[i].cmp(&right[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                intersection += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    let union = left.len() + right.len() - intersection;
+    if union == 0 {
+        return 0.0;
+    }
+    intersection as f64 / union as f64
 }
 
 #[allow(dead_code)]
@@ -85,33 +231,41 @@ pub fn dedupe_chunks(chunks: &[String], near_duplicate_threshold: f64) -> Dedupe
 
 pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> DedupeOutput {
     let mut retained_chunks = Vec::new();
+    let mut retained_indices = Vec::new();
     let mut removed_chunks = Vec::new();
-    let mut retained_records: Vec<RetainedRecord> = Vec::new();
     let mut duplicate_metadata: Vec<DuplicateMetadata> = Vec::new();
     let mut duplicate_groups: Vec<DuplicateGroup> = Vec::new();
-    let mut group_index: HashMap<usize, usize> = HashMap::new(); // retained_index → groups vec index
-
+    let mut group_index: HashMap<usize, usize> = HashMap::new(); // retained_index -> groups vec index
     let mut lookup = LookupIndex::default();
 
-    for (index, chunk) in chunks.iter().enumerate() {
-        let normalized = normalize_for_dedupe(chunk);
-        let fingerprint = fingerprint(&normalized);
+    // Normalization and shingling are skipped entirely when the modes that need them are off.
+    let normalized: Vec<String> = if config.normalized || config.near_duplicates {
+        chunks.iter().map(|chunk| normalize_for_dedupe(chunk)).collect()
+    } else {
+        Vec::new()
+    };
+    let mut near_index = config
+        .near_duplicates
+        .then(|| NearDuplicateIndex::new(&normalized, config.near_duplicate_threshold));
 
-        if let Some(duplicate) = find_duplicate_indexed(
-            chunk,
-            &normalized,
-            &fingerprint,
-            &retained_records,
-            &lookup,
-            &config,
-        ) {
+    for (index, chunk) in chunks.iter().enumerate() {
+        let duplicate = find_exact_or_normalized(chunk, normalized.get(index), &lookup, &config)
+            .or_else(|| {
+                near_index.as_mut()?.find(index).map(|(retained_index, similarity)| DuplicateMatch {
+                    retained_index,
+                    kind: "near_duplicate",
+                    similarity: round_similarity(similarity),
+                })
+            });
+
+        if let Some(duplicate) = duplicate {
             removed_chunks.push(chunk.clone());
             let metadata = DuplicateMetadata {
                 index,
                 chunk: chunk.clone(),
                 retained_index: duplicate.retained_index,
-                retained_chunk: duplicate.retained_chunk.clone(),
-                kind: duplicate.kind,
+                retained_chunk: chunks[duplicate.retained_index].clone(),
+                kind: duplicate.kind.to_string(),
                 similarity: duplicate.similarity,
             };
             add_duplicate_to_group(&mut duplicate_groups, &mut group_index, &metadata);
@@ -119,25 +273,16 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
             continue;
         }
 
-        let record_index = retained_records.len();
-
         if config.exact {
-            lookup.exact.entry(chunk.clone()).or_insert(record_index);
+            lookup.exact.entry(chunk.as_str()).or_insert(index);
         }
-        if config.normalized && !normalized.is_empty() {
-            lookup.normalized.entry(normalized.clone()).or_insert(record_index);
+        if config.normalized && !normalized[index].is_empty() {
+            lookup.normalized.entry(normalized[index].clone()).or_insert(index);
         }
-        if config.near_duplicates {
-            for &hash in &fingerprint {
-                lookup.fingerprint.entry(hash).or_default().push(record_index);
-            }
+        if let Some(near_index) = near_index.as_mut() {
+            near_index.insert(index);
         }
-
-        retained_records.push(RetainedRecord {
-            index,
-            chunk: chunk.clone(),
-            fingerprint,
-        });
+        retained_indices.push(index);
         retained_chunks.push(chunk.clone());
     }
 
@@ -151,6 +296,7 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
 
     DedupeOutput {
         retained_chunks,
+        retained_indices,
         removed_chunks,
         duplicate_count,
         duplicate_ratio,
@@ -159,7 +305,32 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
     }
 }
 
+fn find_exact_or_normalized(
+    chunk: &str,
+    normalized: Option<&String>,
+    lookup: &LookupIndex,
+    config: &DedupeConfig,
+) -> Option<DuplicateMatch> {
+    if config.exact {
+        if let Some(&retained_index) = lookup.exact.get(chunk) {
+            return Some(DuplicateMatch { retained_index, kind: "exact", similarity: 1.0 });
+        }
+    }
+    if config.normalized {
+        if let Some(normalized) = normalized.filter(|text| !text.is_empty()) {
+            if let Some(&retained_index) = lookup.normalized.get(normalized.as_str()) {
+                return Some(DuplicateMatch { retained_index, kind: "normalized", similarity: 1.0 });
+            }
+        }
+    }
+    None
+}
+
 pub fn normalize_for_dedupe(chunk: &str) -> String {
+    if chunk.is_ascii() {
+        return normalize_ascii(chunk);
+    }
+
     let mut output = String::with_capacity(chunk.len());
     let mut previous_was_space = true;
 
@@ -176,103 +347,59 @@ pub fn normalize_for_dedupe(chunk: &str) -> String {
     output.trim().to_string()
 }
 
-fn fingerprint(normalized: &str) -> HashSet<u64> {
-    let words: Vec<&str> = normalized.split_whitespace().collect();
-    let mut hashes = HashSet::new();
+/// Sorted, de-duplicated 3-word shingle hashes; texts shorter than 3 words hash as a whole.
+/// Byte-level equivalent of `normalize_for_dedupe` for ASCII input.
+fn normalize_ascii(chunk: &str) -> String {
+    let mut output = String::with_capacity(chunk.len());
+    let mut previous_was_space = true;
 
-    if words.len() < 3 {
-        if !normalized.is_empty() {
-            hashes.insert(stable_hash(normalized));
+    for byte in chunk.bytes() {
+        if byte.is_ascii_alphanumeric() || byte == b'_' {
+            output.push(char::from(byte.to_ascii_lowercase()));
+            previous_was_space = false;
+        } else if !previous_was_space {
+            output.push(' ');
+            previous_was_space = true;
         }
-        return hashes;
     }
 
-    for window in words.windows(3) {
-        hashes.insert(stable_hash(&window.join(" ")));
+    if output.ends_with(' ') {
+        output.pop();
     }
+    output
+}
 
+fn shingle_set(normalized: &str) -> Vec<u64> {
+    let words: Vec<&str> = normalized.split_whitespace().collect();
+    let mut hashes: Vec<u64> = if words.len() < 3 {
+        if normalized.is_empty() {
+            Vec::new()
+        } else {
+            vec![hash_words(&[normalized])]
+        }
+    } else {
+        words.windows(3).map(hash_words).collect()
+    };
+    hashes.sort_unstable();
+    hashes.dedup();
     hashes
 }
 
-fn stable_hash(value: &str) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    value.hash(&mut hasher);
-    hasher.finish()
-}
-
-fn find_duplicate_indexed(
-    chunk: &str,
-    normalized: &str,
-    fingerprint: &HashSet<u64>,
-    retained_records: &[RetainedRecord],
-    lookup: &LookupIndex,
-    config: &DedupeConfig,
-) -> Option<DuplicateMatch> {
-    // O(1) exact lookup.
-    if config.exact {
-        if let Some(&record_idx) = lookup.exact.get(chunk) {
-            return Some(duplicate_match(&retained_records[record_idx], "exact", 1.0));
+/// Fast, deterministic 64-bit hash of a word sequence (FNV-1a with a word separator and a
+/// murmur3 finalizer so pass-through hash maps get well-distributed buckets).
+fn hash_words(words: &[&str]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for word in words {
+        for &byte in word.as_bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
         }
+        hash = (hash ^ 0xff).wrapping_mul(0x0000_0100_0000_01b3);
     }
-
-    // O(1) normalized lookup.
-    if config.normalized && !normalized.is_empty() {
-        if let Some(&record_idx) = lookup.normalized.get(normalized) {
-            return Some(duplicate_match(&retained_records[record_idx], "normalized", 1.0));
-        }
-    }
-
-    if !config.near_duplicates || fingerprint.is_empty() {
-        return None;
-    }
-
-    // Inverted index: collect candidate records that share at least one fingerprint hash.
-    let mut candidate_hits: HashMap<usize, usize> = HashMap::new();
-    for hash in fingerprint {
-        if let Some(record_indices) = lookup.fingerprint.get(hash) {
-            for &record_idx in record_indices {
-                *candidate_hits.entry(record_idx).or_insert(0) += 1;
-            }
-        }
-    }
-
-    // Only compute full Jaccard similarity for candidates with enough shared hashes.
-    let mut best_match: Option<&RetainedRecord> = None;
-    let mut best_similarity = 0.0;
-
-    for (&record_idx, &shared_count) in &candidate_hits {
-        let record = &retained_records[record_idx];
-        // Upper bound prune: if shared hashes can't possibly meet the threshold, skip.
-        let max_possible_intersection = shared_count;
-        let min_possible_union = fingerprint.len().max(record.fingerprint.len());
-        if min_possible_union > 0
-            && (max_possible_intersection as f64 / min_possible_union as f64) < config.near_duplicate_threshold
-        {
-            continue;
-        }
-
-        let similarity = fingerprint_similarity(fingerprint, &record.fingerprint);
-        if similarity > best_similarity {
-            best_similarity = similarity;
-            best_match = Some(record);
-        }
-    }
-
-    if best_similarity >= config.near_duplicate_threshold {
-        return best_match
-            .map(|record| duplicate_match(record, "near_duplicate", round_similarity(best_similarity)));
-    }
-
-    None
-}
-
-fn duplicate_match(record: &RetainedRecord, kind: &str, similarity: f64) -> DuplicateMatch {
-    DuplicateMatch {
-        retained_index: record.index,
-        retained_chunk: record.chunk.clone(),
-        kind: kind.to_string(),
-        similarity,
-    }
+    hash ^= hash >> 33;
+    hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    hash ^= hash >> 33;
+    hash = hash.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    hash ^ (hash >> 33)
 }
 
 fn add_duplicate_to_group(groups: &mut Vec<DuplicateGroup>, group_index: &mut HashMap<usize, usize>, metadata: &DuplicateMetadata) {
@@ -289,16 +416,124 @@ fn add_duplicate_to_group(groups: &mut Vec<DuplicateGroup>, group_index: &mut Ha
     }
 }
 
-fn fingerprint_similarity(fingerprint: &HashSet<u64>, existing: &HashSet<u64>) -> f64 {
-    let union = fingerprint.union(existing).count();
-    if union == 0 {
-        return 0.0;
-    }
-
-    let intersection = fingerprint.intersection(existing).count();
-    intersection as f64 / union as f64
-}
-
 fn round_similarity(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Brute-force reference: compares each chunk with every retained chunk.
+    fn reference(chunks: &[String], config: &DedupeConfig) -> Vec<(usize, usize, String, f64)> {
+        let normalized: Vec<String> = chunks.iter().map(|c| normalize_for_dedupe(c)).collect();
+        let shingles: Vec<Vec<u64>> = normalized.iter().map(|n| shingle_set(n)).collect();
+        let mut retained: Vec<usize> = Vec::new();
+        let mut removed = Vec::new();
+
+        for index in 0..chunks.len() {
+            let exact = config.exact.then(|| retained.iter().find(|&&r| chunks[r] == chunks[index])).flatten();
+            let normal = (config.normalized && !normalized[index].is_empty())
+                .then(|| retained.iter().find(|&&r| normalized[r] == normalized[index]))
+                .flatten();
+            let found = if let Some(&r) = exact {
+                Some((r, "exact".to_string(), 1.0))
+            } else if let Some(&r) = normal {
+                Some((r, "normalized".to_string(), 1.0))
+            } else if config.near_duplicates && !shingles[index].is_empty() {
+                let mut best: Option<(usize, f64)> = None;
+                for &r in &retained {
+                    let similarity = jaccard(&shingles[index], &shingles[r]);
+                    // Only chunks sharing at least one shingle can match (also at threshold 0).
+                    if similarity > 0.0 && similarity >= config.near_duplicate_threshold
+                        && best.is_none_or(|(_, b)| similarity > b)
+                    {
+                        best = Some((r, similarity));
+                    }
+                }
+                best.map(|(r, sim)| (r, "near_duplicate".to_string(), round_similarity(sim)))
+            } else {
+                None
+            };
+
+            match found {
+                Some((r, kind, sim)) => removed.push((index, r, kind, sim)),
+                None => retained.push(index),
+            }
+        }
+        removed
+    }
+
+    fn summary(output: &DedupeOutput) -> Vec<(usize, usize, String, f64)> {
+        output
+            .duplicate_metadata
+            .iter()
+            .map(|m| (m.index, m.retained_index, m.kind.clone(), m.similarity))
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(300))]
+
+        #[test]
+        fn prefix_filtered_dedupe_matches_brute_force(
+            docs in proptest::collection::vec(
+                proptest::collection::vec(prop::sample::select(vec!["alpha", "Beta", "gamma", "delta", "eps", "zeta", "eta"]), 0..12),
+                0..25,
+            ),
+            threshold in 0.0f64..=1.0,
+            exact in any::<bool>(),
+            normalized in any::<bool>(),
+        ) {
+            let chunks: Vec<String> = docs.iter().map(|words| words.join(" ")).collect();
+            let config = DedupeConfig { near_duplicate_threshold: threshold, exact, normalized, near_duplicates: true };
+
+            let output = dedupe_chunks_with_config(&chunks, config.clone());
+
+            prop_assert_eq!(summary(&output), reference(&chunks, &config));
+            let expected: Vec<String> = output.retained_indices.iter().map(|&i| chunks[i].clone()).collect();
+            prop_assert_eq!(output.retained_chunks, expected);
+        }
+
+        #[test]
+        fn ascii_normalization_matches_unicode_path(text in "[ -~\\t\\n]{0,200}") {
+            let mut unicode = String::new();
+            let mut previous_was_space = true;
+            for character in text.chars().flat_map(char::to_lowercase) {
+                if character.is_alphanumeric() || character == '_' {
+                    unicode.push(character);
+                    previous_was_space = false;
+                } else if !previous_was_space {
+                    unicode.push(' ');
+                    previous_was_space = true;
+                }
+            }
+            prop_assert_eq!(normalize_ascii(&text), unicode.trim());
+        }
+    }
+
+    #[test]
+    fn prefix_length_stays_within_set() {
+        for size in 1..300 {
+            for step in 0..=100 {
+                let length = prefix_length(size, step as f64 / 100.0);
+                assert!((1..=size).contains(&length), "size={size} step={step} length={length}");
+            }
+        }
+    }
+
+    #[test]
+    fn ties_resolve_to_earliest_retained_chunk() {
+        let chunks = vec![
+            "a b c d e f g h i j".to_string(),
+            "a b c d e f g h i k".to_string(),
+            "a b c d e f g h i j".replace('j', "x"),
+        ];
+        let config = DedupeConfig { near_duplicate_threshold: 0.5, exact: false, normalized: false, near_duplicates: true };
+
+        let output = dedupe_chunks_with_config(&chunks, config);
+
+        assert!(output.duplicate_metadata.iter().all(|m| m.retained_index == 0));
+    }
 }

@@ -113,3 +113,48 @@ def test_score_always_in_range(chunks: list[str]):
         assert 0.0 <= chunk.score <= 1.0
         assert chunk.tokens >= 0
         assert isinstance(chunk.warnings, list)
+
+
+_STRUCTURED_TEXT = st.lists(
+    st.text(
+        alphabet=st.sampled_from("abc xyz\t#`\n"),
+        min_size=1,
+        max_size=40,
+    ),
+    min_size=1,
+    max_size=15,
+).map("\n".join)
+
+
+@given(
+    text=_STRUCTURED_TEXT,
+    chunk_size=st.integers(min_value=1, max_value=30),
+    overlap=st.integers(min_value=0, max_value=29),
+)
+@settings(max_examples=200)
+def test_word_chunks_are_source_slices(text: str, chunk_size: int, overlap: int):
+    assume(overlap < chunk_size)
+
+    for chunk in chunk_text(text, chunk_size=chunk_size, overlap=overlap):
+        assert chunk in text
+        assert len(chunk.split()) <= chunk_size
+
+
+@given(
+    text=_STRUCTURED_TEXT,
+    chunk_size=st.integers(min_value=2, max_value=60),
+    overlap=st.integers(min_value=0, max_value=59),
+)
+@settings(max_examples=200)
+def test_token_chunks_are_source_slices_within_budget(
+    text: str, chunk_size: int, overlap: int
+):
+    assume(overlap < chunk_size)
+
+    chunks = chunk_text(
+        text, chunk_size=chunk_size, overlap=overlap, mode="token", tokenizer=list
+    )
+
+    for chunk in chunks:
+        assert chunk in text
+        assert len(chunk) <= chunk_size

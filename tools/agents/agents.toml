@@ -1,0 +1,186 @@
+# Configuration for tools/agents/orchestrator.py.
+#
+# Paths below are relative to this file (prompts) or to the repository root
+# ([paths], [gates].python). Command templates support the placeholders
+# {prompt_file} {prompt} {model} {workdir} {repo}. Each argument is substituted
+# in a single pass and passed to the process directly (no shell).
+
+# --------------------------------------------------------------------------- #
+# Runtime presets: the coding-agent CLIs that do the actual work.
+# `command` is used for writable roles, `readonly_command` (if set) for
+# read-only roles (research, review, orchestrator planning).
+# --------------------------------------------------------------------------- #
+
+# GitHub Copilot CLI (flags verified with `copilot --help`, v1.0.88).
+[runtime.copilot]
+command = [
+  "copilot", "-p", "{prompt}", "--model", "{model}", "--silent", "--no-ask-user",
+  "--allow-all-tools",
+  "--deny-tool=shell(git push)", "--deny-tool=shell(gh pr)", "--deny-tool=shell(gh release)",
+]
+readonly_command = [
+  "copilot", "-p", "{prompt}", "--model", "{model}", "--silent", "--no-ask-user",
+  "--allow-all-tools", "--deny-tool=write",
+  "--deny-tool=shell(git push)", "--deny-tool=shell(git commit)", "--deny-tool=shell(gh pr)",
+  "--deny-tool=shell(rm)",
+]
+
+# Claude Code (flags verified with `claude --help`; tool-pattern semantics unverified).
+[runtime.claude]
+command = [
+  "claude", "-p", "{prompt}", "--model", "{model}", "--permission-mode", "acceptEdits",
+  "--allowedTools", "Read Edit Write Grep Glob Bash(python *) Bash(ruff *) Bash(cargo *) Bash(git status*) Bash(git diff*)",
+  "--disallowedTools", "Bash(git push*) Bash(gh pr*)",
+]
+readonly_command = [
+  "claude", "-p", "{prompt}", "--model", "{model}", "--permission-mode", "plan",
+  "--disallowedTools", "Edit Write Bash(git push*) Bash(git commit*)",
+]
+
+# OpenAI Codex CLI: installed locally but its binary is broken, so these flags
+# could NOT be verified -- verify flags with `codex exec --help` before enabling.
+# [runtime.codex]
+# command = ["codex", "exec", "--model", "{model}", "--sandbox", "workspace-write", "--cd", "{workdir}", "{prompt}"]
+# readonly_command = ["codex", "exec", "--model", "{model}", "--sandbox", "read-only", "--cd", "{workdir}", "{prompt}"]
+
+# OpenHands headless (not installed here) -- verify flags.
+# [runtime.openhands]
+# command = ["openhands", "--headless", "--file", "{prompt_file}"]
+# env = { LLM_MODEL = "{model}" }
+
+# --------------------------------------------------------------------------- #
+# Roles. The reviewer must stay read-only (enforced at load time); the
+# orchestrator additionally detects and reverts any change a read-only role makes.
+# --------------------------------------------------------------------------- #
+
+[roles.orchestrator]
+runtime = "copilot"
+model = "claude-sonnet-5"
+writable = false
+prompt = "prompts/orchestrator.md"
+timeout = 900
+
+[roles.research]
+runtime = "copilot"
+model = "gpt-5.6-sol"
+writable = false
+prompt = "prompts/research.md"
+timeout = 1800
+
+[roles.code]
+runtime = "copilot"
+model = "claude-sonnet-5"
+writable = true
+prompt = "prompts/code.md"
+timeout = 2400
+
+[roles.review]
+# Deliberately a different model family from the code agent.
+runtime = "copilot"
+model = "gpt-5.3-codex"
+writable = false
+prompt = "prompts/review.md"
+timeout = 1200
+
+# --------------------------------------------------------------------------- #
+# Model routing: first matching rule wins; `tasks add --model` beats rules.
+# Model IDs are Copilot CLI names checked on 2026-11-30 (claude-sonnet-5,
+# gpt-5.6-sol, gpt-5.3-codex, gpt-6-astra, claude-haiku-4.5 were available;
+# claude-opus-* were not). Availability depends on your plan.
+# A rule matches when every set field matches (role, any of labels, title_regex).
+# --------------------------------------------------------------------------- #
+
+[[routing.rules]]
+role = "code"
+labels = ["rust", "performance"]
+model = "gpt-6-astra"
+
+[[routing.rules]]
+role = "code"
+title_regex = "\\b(rust|pyo3|cargo)\\b"
+model = "gpt-6-astra"
+
+[[routing.rules]]
+role = "code"
+labels = ["docs", "good first issue"]
+model = "claude-haiku-4.5"
+
+# --------------------------------------------------------------------------- #
+# Validation gates, run in order inside the task worktree; first failure stops.
+# Placeholders: {python} {repo} {workdir}.
+# --------------------------------------------------------------------------- #
+
+[gates]
+python = ".venv/bin/python"  # relative to the repo root; falls back to sys.executable
+timeout = 900
+
+[[gates.steps]]
+name = "ruff-check"
+cmd = "{python} -m ruff check python tests examples tools"
+
+[[gates.steps]]
+name = "ruff-format"
+cmd = "{python} -m ruff format --check python tests examples tools"
+
+[[gates.steps]]
+name = "mypy"
+cmd = "{python} -m mypy python"
+
+# Rebuild the native extension from this worktree before pytest; the module copied
+# from the main checkout (see [git].copy_from_repo) is stale once Rust code changes.
+# Uses a worktree-local cargo target and output dir so parallel tasks never collide.
+[[gates.steps]]
+name = "build-extension"
+cmd = "{python} {repo}/tools/agents/build_extension.py --python {python}"
+timeout = 1800
+
+[[gates.steps]]
+name = "pytest"
+cmd = "{python} -m pytest -q"
+
+[[gates.steps]]
+name = "cargo-test"
+cmd = "cargo test --manifest-path rust/Cargo.toml"
+timeout = 1800
+
+[[gates.steps]]
+name = "cargo-clippy"
+cmd = "cargo clippy --manifest-path rust/Cargo.toml --lib --tests -- -D warnings"
+timeout = 1800
+
+# Extra environment for gates. A shared target dir avoids a full Rust build per
+# worktree (cargo serialises access with a lock).
+[gates.env]
+CARGO_TARGET_DIR = "{repo}/rust/target"
+
+# --------------------------------------------------------------------------- #
+
+[limits]
+max_parallel = 2
+max_attempts = 3          # code-agent attempts per task (gate/review feedback loops)
+budget_seconds = 7200     # wall-clock budget per task across all agent calls
+max_agent_calls = 8       # code + review + research calls per task
+diff_limit = 60000        # characters of `git diff` given to the reviewer
+feedback_limit = 6000     # characters of gate output fed back to the code agent
+# Changes to these paths always stop at needs_human.
+protected_paths = [".github/workflows/*", "tools/agents/*", "pyproject.toml", "LICENSE"]
+
+[paths]
+state = "tools/agents/state.sqlite"
+reports = "tools/agents/reports"
+runs = "tools/agents/runs"
+worktrees = "../{repo_name}-agent-worktrees"
+
+[git]
+base_ref = "main"
+pr_base = "main"
+remote = "origin"
+commit_trailer = "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+# Untracked build outputs copied into each worktree so lint/type gates can import
+# the package immediately; the build-extension gate replaces them before pytest.
+copy_from_repo = ["python/preembed/*.so", "python/preembed/*.pyd"]
+
+[github]
+gh = "gh"
+# issue_label = "agent"   # default label filter for `tasks import-issues`
+research_labels = ["research", "question"]

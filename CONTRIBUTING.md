@@ -15,6 +15,8 @@ Rust toolchain (`cargo`, `rustc`) must be on `PATH`. Install via [rustup](https:
 ```bash
 .venv/bin/python -m pytest
 cargo test --manifest-path rust/Cargo.toml
+.venv/bin/python -m pytest tools/agents/tests   # agent harness
+cargo bench --manifest-path rust/Cargo.toml --bench primitives   # Rust microbenchmarks
 ```
 
 Add or update tests for every behavior change.
@@ -22,8 +24,8 @@ Add or update tests for every behavior change.
 ## Style
 
 ```bash
-ruff check python tests benchmarks examples
-ruff format python tests benchmarks examples
+ruff check python tests examples benchmarks tools
+ruff format python tests examples benchmarks tools
 ```
 
 - Public Python API docstrings: one concise line.

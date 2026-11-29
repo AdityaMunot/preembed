@@ -20,10 +20,9 @@ build/
 benchmarks/results/*
 !benchmarks/results/README.md
 benchmarks/real_corpus/
+benchmarks/.corpus/
 
 # Dev-only tooling
-benchmarks/
-rust/benches/
 .github/instructions/
 .github/chatmodes/
 .github/prompts/
@@ -31,3 +30,12 @@ rust/benches/
 .env.*
 !.env.example
 .github/research/
+
+# Agent harness runtime state (tools/agents)
+tools/agents/state.sqlite
+tools/agents/state.lock
+tools/agents/reports/
+tools/agents/runs/
+tools/agents/.worktrees/
+tools/agents/.pytest_tmp/
+.agent-build/

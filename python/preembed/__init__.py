@@ -10,10 +10,15 @@ __all__ = [
     "PreembedError",
     "Scorer",
     "Tokenizer",
-    "clean_text",
+    "chunk_spans",
     "chunk_text",
+    "clean_text",
+    "clear_cleaners",
+    "clear_score_rules",
     "clear_scorers",
     "dedupe_chunks",
+    "register_cleaner",
+    "register_score_rule",
     "register_scorer",
     "score_chunks",
 ]
@@ -21,10 +26,15 @@ __all__ = [
 from .pipeline import Pipeline
 from .text import (
     PreembedError,
+    chunk_spans,
     chunk_text,
     clean_text,
+    clear_cleaners,
+    clear_score_rules,
     clear_scorers,
     dedupe_chunks,
+    register_cleaner,
+    register_score_rule,
     register_scorer,
     score_chunks,
 )

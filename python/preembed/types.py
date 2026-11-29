@@ -58,6 +58,8 @@ class DedupeResult:
     duplicate_ratio: float
     duplicate_groups: list[dict[str, Any]] = field(default_factory=list)
     duplicate_metadata: list[dict[str, Any]] = field(default_factory=list)
+    # Input positions of retained_chunks, in order.
+    retained_indices: list[int] = field(default_factory=list)
 
 
 @dataclass(slots=True)

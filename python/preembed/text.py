@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import html
+import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from . import preembed_core as _core
 from .types import Chunk, DedupeResult, Tokenizer
@@ -21,9 +22,67 @@ def _native_call(fn, *args, context: str = ""):
         raise PreembedError(f"{context}: {e}") from e
 
 
-# --- Custom scorer registry ---
+# --- Regex rules (compiled and executed in Rust) ---
 
-_custom_scorers: list[tuple[str, float, object]] = []  # (name, weight, fn)
+_clean_rules: list[tuple[str, str]] = []
+_clean_rule_set: _core.CleanRuleSet | None = None
+_score_rules: list[tuple[str, float, str | None]] = []
+_score_pattern_set: _core.PatternSet | None = None
+
+
+def register_cleaner(pattern: str, replacement: str = "") -> None:
+    """Register a regex rule applied by ``clean_text`` after built-in cleaning.
+
+    ``replacement`` uses Rust regex syntax: ``$1``/``${name}`` insert groups, ``$$`` is a
+    literal dollar. Raises ``ValueError`` for an invalid pattern.
+    """
+    global _clean_rule_set
+    if not isinstance(pattern, str) or not isinstance(replacement, str):
+        raise TypeError("pattern and replacement must be strings.")
+    rules = [*_clean_rules, (pattern, replacement)]
+    _clean_rule_set = _core.CleanRuleSet(rules)
+    _clean_rules.append((pattern, replacement))
+
+
+def clear_cleaners() -> None:
+    """Remove all registered regex cleaning rules."""
+    global _clean_rule_set
+    _clean_rules.clear()
+    _clean_rule_set = None
+
+
+def register_score_rule(
+    pattern: str, weight: float, *, warning: str | None = None
+) -> None:
+    """Adjust the score of chunks matching ``pattern`` by ``weight`` (in [-1, 1]).
+
+    Use a negative weight to penalize boilerplate the built-in scorer misses (for example
+    non-English navigation text) and ``warning`` to label matching chunks.
+    """
+    global _score_pattern_set
+    if not isinstance(pattern, str):
+        raise TypeError("pattern must be a string.")
+    if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+        raise TypeError("weight must be a number.")
+    if not -1 <= weight <= 1 or weight == 0:
+        raise ValueError("weight must be non-zero and between -1 and 1.")
+    if warning is not None and not isinstance(warning, str):
+        raise TypeError("warning must be a string or None.")
+    patterns = [rule[0] for rule in _score_rules] + [pattern]
+    _score_pattern_set = _core.PatternSet(patterns)
+    _score_rules.append((pattern, float(weight), warning))
+
+
+def clear_score_rules() -> None:
+    """Remove all registered regex score rules."""
+    global _score_pattern_set
+    _score_rules.clear()
+    _score_pattern_set = None
+
+
+# --- Custom scorers (Python functions) ---
+
+_custom_scorers: list[tuple[str, float, Callable[[str], float]]] = []
 
 
 def register_scorer(name: str, *, weight: float = 0.1):
@@ -61,9 +120,24 @@ def clean_text(text: str, *, preserve_structure: bool = False) -> str:
     if not isinstance(preserve_structure, bool):
         raise TypeError("preserve_structure must be a boolean.")
 
-    normalized = _unescape_if_needed(unicodedata.normalize("NFKC", text))
     native = _core.clean_text_structured if preserve_structure else _core.clean_text
-    return _native_call(native, normalized, context="clean_text")
+    result = _native_call(
+        native, unicodedata.normalize("NFKC", text), context="clean_text"
+    )
+    # Decode entities only after tags are stripped so escaped markup survives as text.
+    unescaped = _unescape_if_needed(result)
+    if unescaped != result:
+        renormalize = (
+            _core.normalize_structure
+            if preserve_structure
+            else _core.normalize_whitespace
+        )
+        result = renormalize(unicodedata.normalize("NFKC", unescaped))
+
+    if _clean_rule_set is not None:
+        result = _clean_rule_set.apply(result)
+
+    return result
 
 
 def _unescape_if_needed(text: str) -> str:
@@ -80,18 +154,34 @@ def chunk_text(
     tokenizer: Tokenizer | None = None,
 ) -> list[str]:
     """Split text into LLM-ready chunks."""
+    spans = chunk_spans(
+        text, chunk_size, overlap, preserve_headings, mode=mode, tokenizer=tokenizer
+    )
+    return [text[start:end] for start, end in spans]
+
+
+def chunk_spans(
+    text: str,
+    chunk_size: int = 512,
+    overlap: int = 64,
+    preserve_headings: bool = True,
+    *,
+    mode: str = "word",
+    tokenizer: Tokenizer | None = None,
+) -> list[tuple[int, int]]:
+    """Return ``(start, end)`` offsets of the chunks ``chunk_text`` produces."""
     _validate_chunk_config(text, chunk_size, overlap)
     if mode not in {"word", "token"}:
         raise ValueError("mode must be 'word' or 'token'.")
     if mode == "token":
         if tokenizer is None or not callable(tokenizer):
             raise TypeError("token mode requires a callable tokenizer.")
-        return _chunk_text_by_tokens(
+        return _chunk_spans_by_tokens(
             text, chunk_size, overlap, preserve_headings, tokenizer
         )
 
     return _native_call(
-        _core.chunk_text,
+        _core.chunk_text_spans,
         text,
         chunk_size,
         overlap,
@@ -112,176 +202,225 @@ def _validate_chunk_config(text: str, chunk_size: int, overlap: int) -> None:
 
 
 # --- Token-mode chunking (Python, uses caller's tokenizer) ---
+#
+# Mirrors the Rust word chunker: words are (start, end) character spans into the source and
+# every chunk is an exact slice of it, so token budgets apply to the text actually emitted.
+
+_Span = tuple[int, int]
+_WORD = re.compile(r"\S+")
 
 
-def _split_structural_units(text: str, preserve_headings: bool) -> list[str]:
-    units: list[str] = []
-    current: list[str] = []
+def _split_structural_units(text: str, preserve_headings: bool) -> list[_Span]:
+    units: list[_Span] = []
+    current: _Span | None = None
     in_code_block = False
+    line_start = 0
 
-    for line in text.splitlines():
-        stripped = line.strip()
+    for raw_line in text.split("\n"):
+        line = (line_start, line_start + len(raw_line.rstrip("\r")))
+        stripped = raw_line.strip()
+        line_start += len(raw_line) + 1
 
         if stripped.startswith("```"):
-            current.append(line)
+            current = line if current is None else (current[0], line[1])
             in_code_block = not in_code_block
             if not in_code_block:
-                units.append("\n".join(current).strip())
-                current = []
+                units.append(current)
+                current = None
             continue
 
         if in_code_block:
-            current.append(line)
+            current = line if current is None else (current[0], line[1])
             continue
 
         if not stripped:
-            if current:
-                units.append("\n".join(current).strip())
-                current = []
+            if current is not None:
+                units.append(current)
+                current = None
             continue
 
-        if preserve_headings and stripped.startswith("#"):
-            if current:
-                units.append("\n".join(current).strip())
-            current = [line]
-            continue
+        if preserve_headings and stripped.startswith("#") and current is not None:
+            units.append(current)
+            current = None
 
-        current.append(line)
+        current = line if current is None else (current[0], line[1])
 
-    if current:
-        units.append("\n".join(current).strip())
-
+    if current is not None:
+        units.append(current)
     return units
 
 
-def _chunk_text_by_tokens(
+class _TokenBudget:
+    """Counts tokens for spans of one source text with a caller-supplied tokenizer."""
+
+    __slots__ = ("text", "tokenizer")
+
+    def __init__(self, text: str, tokenizer: Tokenizer) -> None:
+        self.text = text
+        self.tokenizer = tokenizer
+
+    def slice(self, words: list[_Span]) -> str:
+        return self.text[words[0][0] : words[-1][1]] if words else ""
+
+    def count(self, words: list[_Span]) -> int:
+        return _token_count(self.slice(words), self.tokenizer) if words else 0
+
+    def count_range(self, start: int, end: int) -> int:
+        return _token_count(self.text[start:end], self.tokenizer)
+
+
+def _chunk_spans_by_tokens(
     text: str,
     chunk_size: int,
     overlap: int,
     preserve_headings: bool,
     tokenizer: Tokenizer,
-) -> list[str]:
-    units = _split_structural_units(text, preserve_headings=preserve_headings)
-    chunks: list[str] = []
-    current_words: list[str] = []
+) -> list[_Span]:
+    budget = _TokenBudget(text, tokenizer)
+    # Unit counts are added incrementally; exact re-tokenization happens only near the
+    # budget, and every emitted chunk is verified exactly before it is kept.
+    slack = max(4, chunk_size // 32)
+    chunks: list[_Span] = []
+    current: list[_Span] = []
+    current_count = 0
 
-    for unit in units:
-        unit_words = unit.split()
+    for unit_start, unit_end in _split_structural_units(text, preserve_headings):
+        unit_words = [
+            match.span() for match in _WORD.finditer(text, unit_start, unit_end)
+        ]
         if not unit_words:
             continue
 
-        if _token_count_words(unit_words, tokenizer) > chunk_size:
-            _flush_words(chunks, current_words)
-            current_words = []
+        unit_count = budget.count(unit_words)
+        if unit_count > chunk_size:
+            _emit_token_chunk(chunks, current, chunk_size, overlap, budget)
+            current, current_count = [], 0
             chunks.extend(
-                _split_words_by_token_count(unit_words, chunk_size, overlap, tokenizer)
+                _split_words_by_token_count(unit_words, chunk_size, overlap, budget)
             )
             continue
 
-        if (
-            current_words
-            and _token_count_words(current_words + unit_words, tokenizer) > chunk_size
-        ):
-            previous = current_words[:]
-            _flush_words(chunks, current_words)
-            current_words = _token_overlap_words(previous, overlap, tokenizer)
-            while (
-                current_words
-                and _token_count_words(current_words + unit_words, tokenizer)
-                > chunk_size
-            ):
-                current_words.pop(0)
+        if not current:
+            current, current_count = list(unit_words), unit_count
+            continue
 
-        current_words.extend(unit_words)
+        estimate = current_count + budget.count_range(current[-1][1], unit_end)
+        if estimate <= chunk_size - slack:
+            current.extend(unit_words)
+            current_count = estimate
+            continue
 
-    _flush_words(chunks, current_words)
+        exact = budget.count(current + unit_words)
+        if exact <= chunk_size:
+            current.extend(unit_words)
+            current_count = exact
+            continue
+
+        _emit_token_chunk(chunks, current, chunk_size, overlap, budget)
+        tail = _trim_front(current, overlap, budget)
+        current = _trim_front(tail, chunk_size, budget, extra=unit_words)
+        current.extend(unit_words)
+        current_count = budget.count(current)
+
+    _emit_token_chunk(chunks, current, chunk_size, overlap, budget)
     return chunks
+
+
+def _emit_token_chunk(
+    chunks: list[_Span],
+    words: list[_Span],
+    chunk_size: int,
+    overlap: int,
+    budget: _TokenBudget,
+) -> None:
+    if not words:
+        return
+    if budget.count(words) <= chunk_size:
+        chunks.append((words[0][0], words[-1][1]))
+    else:
+        chunks.extend(_split_words_by_token_count(words, chunk_size, overlap, budget))
 
 
 def _split_words_by_token_count(
-    words: list[str],
+    words: list[_Span],
     chunk_size: int,
     overlap: int,
-    tokenizer: Tokenizer,
-) -> list[str]:
-    chunks: list[str] = []
-    current_words: list[str] = []
+    budget: _TokenBudget,
+) -> list[_Span]:
+    # Binary searches keep tokenizer calls near O(log n) per chunk instead of per word.
+    words = list(words)
+    chunks: list[_Span] = []
+    start = 0
 
-    for word in words:
-        if _token_count(word, tokenizer) > chunk_size:
-            _flush_words(chunks, current_words)
-            *full_pieces, last_piece = _split_oversized_word(
-                word, chunk_size, tokenizer
+    while start < len(words):
+        if budget.count([words[start]]) > chunk_size:
+            words[start : start + 1] = _split_oversized_word(
+                words[start], chunk_size, budget
             )
-            chunks.extend(full_pieces)
-            current_words = [last_piece]
-            continue
-
-        if not current_words:
-            current_words = [word]
-            continue
-
-        if _token_count_words(current_words + [word], tokenizer) <= chunk_size:
-            current_words.append(word)
-            continue
-
-        previous = current_words[:]
-        _flush_words(chunks, current_words)
-        current_words = _token_overlap_words(previous, overlap, tokenizer)
-        while (
-            current_words
-            and _token_count_words(current_words + [word], tokenizer) > chunk_size
-        ):
-            current_words.pop(0)
-        current_words.append(word)
-
-    _flush_words(chunks, current_words)
-    return chunks
-
-
-def _split_oversized_word(
-    word: str, chunk_size: int, tokenizer: Tokenizer
-) -> list[str]:
-    # Binary-search the longest prefix that fits; a single character is the minimum piece.
-    pieces: list[str] = []
-    rest = word
-    while rest:
-        low, high = 1, len(rest)
+        # A non-empty word is at least one token, so a chunk never spans more words
+        # than chunk_size; capping the window keeps each probe bounded.
+        low, high = start + 1, min(len(words), start + chunk_size)
         while low < high:
             middle = (low + high + 1) // 2
-            if _token_count(rest[:middle], tokenizer) <= chunk_size:
+            if budget.count(words[start:middle]) <= chunk_size:
                 low = middle
             else:
                 high = middle - 1
-        piece = rest[:low]
-        if _token_count(piece, tokenizer) > chunk_size:
+        end = low
+        chunks.append((words[start][0], words[end - 1][1]))
+        if end == len(words):
+            break
+
+        tail = _trim_front(words[start + 1 : end], overlap, budget)
+        fitted = _trim_front(tail, chunk_size, budget, extra=[words[end]])
+        start = end - len(fitted)
+
+    return chunks
+
+
+def _trim_front(
+    words: list[_Span],
+    limit: int,
+    budget: _TokenBudget,
+    *,
+    extra: list[_Span] | None = None,
+) -> list[_Span]:
+    """Longest suffix of ``words`` whose text, followed by ``extra``, fits in ``limit``."""
+    extra = extra or []
+    if limit == 0 and not extra:
+        return []
+    low, high = 0, len(words)
+    while low < high:
+        middle = (low + high) // 2
+        if budget.count(words[middle:] + extra) <= limit:
+            high = middle
+        else:
+            low = middle + 1
+    return words[low:]
+
+
+def _split_oversized_word(
+    word: _Span, chunk_size: int, budget: _TokenBudget
+) -> list[_Span]:
+    # Binary-search the longest prefix that fits; a single character is the minimum piece.
+    pieces: list[_Span] = []
+    start, end = word
+    while start < end:
+        low, high = start + 1, end
+        while low < high:
+            middle = (low + high + 1) // 2
+            if budget.count([(start, middle)]) <= chunk_size:
+                low = middle
+            else:
+                high = middle - 1
+        if budget.count([(start, low)]) > chunk_size:
             raise ValueError(
                 f"chunk_size={chunk_size} is smaller than the token count of a single "
-                f"character ({piece!r}); increase chunk_size."
+                f"character ({budget.text[start:low]!r}); increase chunk_size."
             )
-        pieces.append(piece)
-        rest = rest[low:]
+        pieces.append((start, low))
+        start = low
     return pieces
-
-
-def _token_overlap_words(
-    words: list[str],
-    overlap: int,
-    tokenizer: Tokenizer,
-) -> list[str]:
-    if overlap == 0:
-        return []
-
-    for start in range(len(words)):
-        suffix = words[start:]
-        if _token_count_words(suffix, tokenizer) <= overlap:
-            return suffix
-
-    return []
-
-
-def _token_count_words(words: list[str], tokenizer: Tokenizer) -> int:
-    return _token_count(" ".join(words), tokenizer)
 
 
 def _token_count(text: str, tokenizer: Tokenizer) -> int:
@@ -289,11 +428,6 @@ def _token_count(text: str, tokenizer: Tokenizer) -> int:
         return len(list(tokenizer(text)))
     except TypeError as error:
         raise TypeError("tokenizer must return an iterable of tokens.") from error
-
-
-def _flush_words(chunks: list[str], words: list[str]) -> None:
-    if words:
-        chunks.append(" ".join(words))
 
 
 # --- Dedupe ---
@@ -340,6 +474,7 @@ def dedupe_chunks(
         duplicate_ratio=result["duplicate_ratio"],
         duplicate_groups=result.get("duplicate_groups", []),
         duplicate_metadata=result.get("duplicate_metadata", []),
+        retained_indices=result["retained_indices"],
     )
 
 
@@ -358,9 +493,17 @@ def _validate_chunk_iterable(chunks, function_name: str) -> list[str]:
 # --- Score ---
 
 
-def score_chunks(chunks):
-    """Score chunk quality and attach warning labels."""
+def score_chunks(
+    chunks: Iterable[str], *, tokenizer: Tokenizer | None = None
+) -> list[Chunk]:
+    """Score chunk quality and attach warning labels.
+
+    ``Chunk.tokens`` is a whitespace word count unless ``tokenizer`` is given, in which
+    case it is the tokenizer's token count.
+    """
     chunk_texts = _validate_chunk_iterable(chunks, "score_chunks")
+    if tokenizer is not None and not callable(tokenizer):
+        raise TypeError("tokenizer must be callable.")
 
     scored = [
         Chunk(
@@ -374,25 +517,42 @@ def score_chunks(chunks):
         )
     ]
 
-    if not _custom_scorers:
-        return scored
+    if tokenizer is not None:
+        for chunk in scored:
+            chunk.tokens = _token_count(chunk.text, tokenizer)
+    if _custom_scorers:
+        _blend_custom_scorers(scored)
+    if _score_pattern_set is not None and scored:
+        _apply_score_rules(scored, _score_pattern_set.matches(chunk_texts))
 
-    # Blend custom scorers with the Rust base score.
-    total_custom_weight = sum(w for _, w, _ in _custom_scorers)
-    if total_custom_weight > 1:
-        total_custom_weight = 1.0
-    base_weight = max(0.0, 1.0 - total_custom_weight)
+    return scored
+
+
+def _blend_custom_scorers(scored: list[Chunk]) -> None:
+    # Weights above 1 in total are scaled down proportionally so each scorer keeps its share.
+    total_custom_weight = sum(weight for _, weight, _ in _custom_scorers)
+    scale = 1.0 / total_custom_weight if total_custom_weight > 1 else 1.0
+    base_weight = max(0.0, 1.0 - total_custom_weight * scale)
 
     for chunk in scored:
         custom_total = 0.0
-        for scorer_name, weight, fn in _custom_scorers:
+        for _, weight, fn in _custom_scorers:
             try:
-                value = float(fn(chunk.text))
-                value = max(0.0, min(1.0, value))
+                value = max(0.0, min(1.0, float(fn(chunk.text))))
             except Exception:
                 value = 0.5  # neutral on error
-            custom_total += weight * value
+            custom_total += weight * scale * value
         blended = base_weight * (chunk.score or 0.0) + custom_total
         chunk.score = round(max(0.0, min(1.0, blended)), 3)
 
-    return scored
+
+def _apply_score_rules(scored: list[Chunk], matches: list[list[int]]) -> None:
+    for chunk, matched in zip(scored, matches, strict=True):
+        if not matched:
+            continue
+        adjustment = sum(_score_rules[index][1] for index in matched)
+        chunk.score = round(max(0.0, min(1.0, (chunk.score or 0.0) + adjustment)), 3)
+        for index in matched:
+            warning = _score_rules[index][2]
+            if warning and warning not in chunk.warnings:
+                chunk.warnings.append(warning)

@@ -3,7 +3,14 @@ import re
 
 import pytest
 
-from preembed import Pipeline, chunk_text, clean_text, dedupe_chunks, score_chunks
+from preembed import (
+    Pipeline,
+    chunk_spans,
+    chunk_text,
+    clean_text,
+    dedupe_chunks,
+    score_chunks,
+)
 
 
 def test_pipeline_placeholder_exists():
@@ -26,6 +33,16 @@ def test_clean_text_strips_simple_html():
 
 def test_clean_text_unescapes_html_entities():
     assert clean_text("<p>Tom &amp; Jerry</p>") == "Tom & Jerry"
+
+
+def test_clean_text_keeps_escaped_markup_as_text():
+    source = "<p>Use the &lt;div&gt; element &amp; avoid&nbsp;&nbsp;tables.</p>"
+
+    assert clean_text(source) == "Use the <div> element & avoid tables."
+    assert (
+        clean_text("<p>a &lt;b&gt;</p><p>c</p>", preserve_structure=True)
+        == "a <b>\n\nc"
+    )
 
 
 def test_clean_text_removes_script_and_style_blocks():
@@ -79,7 +96,7 @@ def test_chunk_text_word_mode_is_default_behavior():
 def test_chunk_text_preserves_fourth_positional_argument():
     source = "# Heading\n\nbody text"
 
-    assert chunk_text(source, 10, 0, False) == ["# Heading body text"]
+    assert chunk_text(source, 10, 0, False) == ["# Heading\n\nbody text"]
 
 
 def test_chunk_text_token_mode_uses_tokenizer_budget():
@@ -116,9 +133,13 @@ def test_chunk_text_token_mode_requires_tokenizer():
 def test_chunk_text_preserves_code_block_as_unit_when_possible():
     source = "Intro\n\n```python\nprint('hello')\n```\n\nOutro"
 
-    assert chunk_text(source, chunk_size=10, overlap=0) == [
-        "Intro ```python print('hello') ``` Outro",
-    ]
+    assert chunk_text(source, chunk_size=10, overlap=0) == [source]
+
+
+def test_chunk_text_keeps_code_indentation():
+    source = "```python\ndef f(x):\n    if x:\n        return x\n```"
+
+    assert chunk_text(source, chunk_size=50, overlap=0) == [source]
 
 
 def test_chunk_text_validates_config():
@@ -306,7 +327,7 @@ def test_pipeline_runs_on_file(tmp_path):
     result = Pipeline(chunk_size=10, overlap=0).run(str(source))
 
     assert result.stats.total_documents == 1
-    assert result.chunks == ["# Title Hello world"]
+    assert result.chunks == ["# Title\n\nHello world"]
     assert result.chunk_metadata[0].source_document == "doc.md"
     assert result.chunk_metadata[0].chunk_index == 0
     assert result.chunk_metadata[0].start_offset == 0
@@ -339,7 +360,7 @@ def test_pipeline_offsets_reference_cleaned_text():
     result = Pipeline(chunk_size=10, overlap=0).run(source)
 
     assert cleaned == "Title\n\nAlpha & Beta"
-    assert result.chunks == ["Title Alpha & Beta"]
+    assert result.chunks == [cleaned]
     assert result.chunk_metadata[0].source_document == "<text>"
     assert result.chunk_metadata[0].start_offset == 0
     assert result.chunk_metadata[0].end_offset == len(cleaned)
@@ -371,7 +392,7 @@ def test_pipeline_chunks_split_on_structure_from_html():
 def test_chunk_text_never_exceeds_chunk_size_across_paragraphs():
     chunks = chunk_text("one two three four\n\nfive six seven eight", 5, 4)
 
-    assert chunks == ["one two three four", "four five six seven eight"]
+    assert chunks == ["one two three four", "four\n\nfive six seven eight"]
     assert all(len(chunk.split()) <= 5 for chunk in chunks)
 
 
@@ -398,7 +419,7 @@ def test_pipeline_offsets_reference_raw_text_when_cleaning_disabled():
         clean=False, chunk_size=3, overlap=1, dedupe=False, score=False
     ).run(source)
 
-    assert result.chunks == ["one two three", "three four five"]
+    assert result.chunks == ["one two\nthree", "three four five"]
     for chunk, metadata in zip(result.chunks, result.chunk_metadata, strict=True):
         assert (
             source[metadata.start_offset : metadata.end_offset].split() == chunk.split()
@@ -508,3 +529,39 @@ def test_chunk_text_token_mode_rejects_budget_below_one_character():
             mode="token",
             tokenizer=utf8_byte_tokenizer,
         )
+
+
+def test_pipeline_offsets_do_not_land_mid_word():
+    result = Pipeline(chunk_size=1, overlap=0, dedupe=False, score=False).run("bat at")
+
+    assert result.chunks == ["bat", "at"]
+    assert [(m.start_offset, m.end_offset) for m in result.chunk_metadata] == [
+        (0, 3),
+        (4, 6),
+    ]
+
+
+def test_pipeline_offsets_for_split_oversized_word_pieces():
+    source = "abcdefgh ij"
+
+    result = Pipeline(
+        chunk_size=3, overlap=0, dedupe=False, score=False, tokenizer=list
+    ).run(source)
+
+    assert len(result.chunks) > 2
+    for chunk, metadata in zip(result.chunks, result.chunk_metadata, strict=True):
+        assert source[metadata.start_offset : metadata.end_offset] == chunk
+
+
+def test_chunk_spans_match_chunk_text_with_unicode():
+    source = "héllo wörld\n\nñandú 🚀 cohete\n\n# Título\nmás texto aquí"
+
+    spans = chunk_spans(source, chunk_size=3, overlap=1)
+
+    assert [source[start:end] for start, end in spans] == chunk_text(source, 3, 1)
+
+
+def test_dedupe_chunks_reports_retained_indices():
+    result = dedupe_chunks(["a b c", "x y z", "A  b c"], return_stats=True)
+
+    assert result.retained_indices == [0, 1]
