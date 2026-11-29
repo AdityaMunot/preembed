@@ -49,7 +49,7 @@ fn dedupe_chunks(
     exact: bool,
     normalized: bool,
     near_duplicates: bool,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
     if !(0.0..=1.0).contains(&near_duplicate_threshold) {
         return Err(PreembedError::InvalidConfig {
             field: "near_duplicate_threshold".into(),
@@ -65,7 +65,7 @@ fn dedupe_chunks(
             near_duplicates,
         },
     );
-    let output = PyDict::new_bound(py);
+    let output = PyDict::new(py);
 
     output.set_item("retained_chunks", result.retained_chunks)?;
     output.set_item("removed_chunks", result.removed_chunks)?;
@@ -80,31 +80,31 @@ fn dedupe_chunks(
         duplicate_metadata_to_py(py, result.duplicate_metadata)?,
     )?;
 
-    Ok(output.into())
+    Ok(output.into_any().unbind())
 }
 
-fn duplicate_groups_to_py(py: Python<'_>, groups: Vec<dedupe::DuplicateGroup>) -> PyResult<PyObject> {
-    let output = PyList::empty_bound(py);
+fn duplicate_groups_to_py(py: Python<'_>, groups: Vec<dedupe::DuplicateGroup>) -> PyResult<Py<PyAny>> {
+    let output = PyList::empty(py);
 
     for group in groups {
-        let item = PyDict::new_bound(py);
+        let item = PyDict::new(py);
         item.set_item("retained_index", group.retained_index)?;
         item.set_item("retained_chunk", group.retained_chunk)?;
         item.set_item("duplicates", duplicate_metadata_to_py(py, group.duplicates)?)?;
         output.append(item)?;
     }
 
-    Ok(output.into())
+    Ok(output.into_any().unbind())
 }
 
 fn duplicate_metadata_to_py(
     py: Python<'_>,
     metadata: Vec<dedupe::DuplicateMetadata>,
-) -> PyResult<PyObject> {
-    let output = PyList::empty_bound(py);
+) -> PyResult<Py<PyAny>> {
+    let output = PyList::empty(py);
 
     for duplicate in metadata {
-        let item = PyDict::new_bound(py);
+        let item = PyDict::new(py);
         item.set_item("index", duplicate.index)?;
         item.set_item("chunk", duplicate.chunk)?;
         item.set_item("retained_index", duplicate.retained_index)?;
@@ -114,15 +114,15 @@ fn duplicate_metadata_to_py(
         output.append(item)?;
     }
 
-    Ok(output.into())
+    Ok(output.into_any().unbind())
 }
 
 #[pyfunction]
-fn score_chunks(py: Python<'_>, chunks: Vec<String>) -> PyResult<PyObject> {
-    let output = PyList::empty_bound(py);
+fn score_chunks(py: Python<'_>, chunks: Vec<String>) -> PyResult<Py<PyAny>> {
+    let output = PyList::empty(py);
 
     for scored in score::score_chunks(&chunks) {
-        let item = PyDict::new_bound(py);
+        let item = PyDict::new(py);
         item.set_item("text", scored.text)?;
         item.set_item("tokens", scored.tokens)?;
         item.set_item("score", scored.score)?;
@@ -130,7 +130,7 @@ fn score_chunks(py: Python<'_>, chunks: Vec<String>) -> PyResult<PyObject> {
         output.append(item)?;
     }
 
-    Ok(output.into())
+    Ok(output.into_any().unbind())
 }
 
 #[pyfunction]

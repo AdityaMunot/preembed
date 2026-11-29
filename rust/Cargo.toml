@@ -12,7 +12,7 @@ name = "preembed_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-pyo3 = "0.21"
+pyo3 = "0.30"
 regex = "1"
 
 [dev-dependencies]
