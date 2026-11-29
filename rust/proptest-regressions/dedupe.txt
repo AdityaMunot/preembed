@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 23aff29c4792e8d3deb9a643198f650131e7cbd4ba213bcaf265349d69efedfb # shrinks to docs = [["alpha", "eta", "gamma"], ["alpha", "eta", "gamma", "alpha"]], threshold = 0.12467469353705464, exact = false, normalized = false

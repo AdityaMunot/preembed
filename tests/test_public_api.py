@@ -3,7 +3,14 @@ import re
 
 import pytest
 
-from preembed import Pipeline, chunk_text, clean_text, dedupe_chunks, score_chunks
+from preembed import (
+    Pipeline,
+    chunk_spans,
+    chunk_text,
+    clean_text,
+    dedupe_chunks,
+    score_chunks,
+)
 
 
 def test_pipeline_placeholder_exists():
@@ -544,3 +551,17 @@ def test_pipeline_offsets_for_split_oversized_word_pieces():
     assert len(result.chunks) > 2
     for chunk, metadata in zip(result.chunks, result.chunk_metadata, strict=True):
         assert source[metadata.start_offset : metadata.end_offset] == chunk
+
+
+def test_chunk_spans_match_chunk_text_with_unicode():
+    source = "héllo wörld\n\nñandú 🚀 cohete\n\n# Título\nmás texto aquí"
+
+    spans = chunk_spans(source, chunk_size=3, overlap=1)
+
+    assert [source[start:end] for start, end in spans] == chunk_text(source, 3, 1)
+
+
+def test_dedupe_chunks_reports_retained_indices():
+    result = dedupe_chunks(["a b c", "x y z", "A  b c"], return_stats=True)
+
+    assert result.retained_indices == [0, 1]

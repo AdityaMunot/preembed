@@ -2,6 +2,7 @@ pub mod clean;
 pub mod chunk;
 pub mod dedupe;
 pub mod error;
+mod fasthash;
 pub mod rules;
 pub mod score;
 
@@ -29,8 +30,7 @@ fn clean_text_structured(text: &str) -> String {
     clean::clean_text_structured(text)
 }
 
-#[pyfunction]
-fn chunk_text(text: &str, chunk_size: usize, overlap: usize, preserve_headings: bool) -> PyResult<Vec<String>> {
+fn validate_chunk_config(chunk_size: usize, overlap: usize) -> PyResult<()> {
     if chunk_size == 0 {
         return Err(PreembedError::InvalidConfig {
             field: "chunk_size".into(),
@@ -43,7 +43,37 @@ fn chunk_text(text: &str, chunk_size: usize, overlap: usize, preserve_headings: 
             message: format!("overlap ({overlap}) must be smaller than chunk_size ({chunk_size})"),
         }.into());
     }
+    Ok(())
+}
+
+#[pyfunction]
+fn chunk_text(text: &str, chunk_size: usize, overlap: usize, preserve_headings: bool) -> PyResult<Vec<String>> {
+    validate_chunk_config(chunk_size, overlap)?;
     Ok(chunk::chunk_text(text, chunk_size, overlap, preserve_headings))
+}
+
+/// Chunk boundaries as Python (code point) offsets into `text`.
+#[pyfunction]
+fn chunk_text_spans(text: &str, chunk_size: usize, overlap: usize, preserve_headings: bool) -> PyResult<Vec<(usize, usize)>> {
+    validate_chunk_config(chunk_size, overlap)?;
+    let spans = chunk::chunk_spans(text, chunk_size, overlap, preserve_headings);
+    if text.is_ascii() {
+        return Ok(spans);
+    }
+    // Map byte offsets to code point offsets in one forward pass; span starts and ends
+    // are both non-decreasing.
+    let mut boundaries: Vec<usize> = spans.iter().flat_map(|&(start, end)| [start, end]).collect();
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut code_points = std::collections::HashMap::with_capacity(boundaries.len());
+    let mut next = boundaries.iter().peekable();
+    for (count, (byte, _)) in text.char_indices().chain(std::iter::once((text.len(), ' '))).enumerate() {
+        while next.peek().is_some_and(|&&b| b == byte) {
+            code_points.insert(byte, count);
+            next.next();
+        }
+    }
+    Ok(spans.into_iter().map(|(start, end)| (code_points[&start], code_points[&end])).collect())
 }
 
 #[pyfunction]
@@ -73,6 +103,7 @@ fn dedupe_chunks(
     let output = PyDict::new(py);
 
     output.set_item("retained_chunks", result.retained_chunks)?;
+    output.set_item("retained_indices", result.retained_indices)?;
     output.set_item("removed_chunks", result.removed_chunks)?;
     output.set_item("duplicate_count", result.duplicate_count)?;
     output.set_item("duplicate_ratio", result.duplicate_ratio)?;
@@ -202,6 +233,7 @@ fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(clean_text_structured, module)?)?;
     module.add_function(wrap_pyfunction!(normalize_structure, module)?)?;
     module.add_function(wrap_pyfunction!(chunk_text, module)?)?;
+    module.add_function(wrap_pyfunction!(chunk_text_spans, module)?)?;
     module.add_function(wrap_pyfunction!(dedupe_chunks, module)?)?;
     module.add_function(wrap_pyfunction!(score_chunks, module)?)?;
     module.add_class::<CleanRuleSet>()?;

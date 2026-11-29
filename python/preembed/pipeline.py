@@ -3,19 +3,16 @@
 from __future__ import annotations
 
 import hashlib
-import re
-from bisect import bisect_left
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from .text import chunk_text, clean_text, dedupe_chunks, score_chunks
+from .text import chunk_spans, clean_text, dedupe_chunks, score_chunks
 from .types import Chunk, ChunkMetadata, PipelineResult, PipelineStats, Tokenizer
 
 ProgressCallback = Callable[[str, int, int], None]  # (stage, current, total)
 
 _MAX_FOLDER_DEPTH = 8
-_MAX_FIND_ATTEMPTS = 64
 _SUPPORTED_SUFFIXES = frozenset(
     {"", ".txt", ".md", ".markdown", ".html", ".htm", ".log", ".json", ".csv"}
 )
@@ -54,19 +51,16 @@ class Pipeline:
         for doc_index, document in enumerate(documents):
             if progress:
                 progress("clean", doc_index + 1, len(documents))
-            prepared = self._prepare(document.text)
-            chunks = self._chunk(prepared)
+            chunks, metadata = self._chunk(document.name, self._prepare(document.text))
             all_chunks.extend(chunks)
-            all_metadata.extend(_chunk_metadata(document.name, prepared, chunks))
+            all_metadata.extend(metadata)
 
         duplicate_ratio = 0.0
         if self.dedupe:
             if progress:
                 progress("dedupe", 0, 1)
             dedupe_result = dedupe_chunks(all_chunks, return_stats=True)
-            all_metadata = _metadata_for_retained_chunks(
-                all_chunks, all_metadata, dedupe_result.retained_chunks
-            )
+            all_metadata = [all_metadata[i] for i in dedupe_result.retained_indices]
             all_chunks = dedupe_result.retained_chunks
             duplicate_ratio = dedupe_result.duplicate_ratio
 
@@ -156,10 +150,9 @@ class Pipeline:
                     else file_path.name
                 )
                 text = _read_text_file(file_path)
-                prepared = self._prepare(text)
-                chunks = self._chunk(prepared)
+                chunks, metadata = self._chunk(doc_name, self._prepare(text))
                 batch_chunks.extend(chunks)
-                batch_metadata.extend(_chunk_metadata(doc_name, prepared, chunks))
+                batch_metadata.extend(metadata)
 
             produced_count = len(batch_chunks)
 
@@ -190,9 +183,9 @@ class Pipeline:
                 if progress:
                     progress("dedupe", batch_num, total_batches)
                 dedupe_result = dedupe_chunks(batch_chunks, return_stats=True)
-                batch_metadata = _metadata_for_retained_chunks(
-                    batch_chunks, batch_metadata, dedupe_result.retained_chunks
-                )
+                batch_metadata = [
+                    batch_metadata[i] for i in dedupe_result.retained_indices
+                ]
                 batch_chunks = dedupe_result.retained_chunks
 
             if produced_count == 0:
@@ -238,16 +231,23 @@ class Pipeline:
         # Keep line structure so chunk_text can split on headings, paragraphs, and code fences.
         return clean_text(text, preserve_structure=True) if self.clean else text
 
-    def _chunk(self, text: str) -> list[str]:
-        if self.tokenizer is None:
-            return chunk_text(text, chunk_size=self.chunk_size, overlap=self.overlap)
-        return chunk_text(
+    def _chunk(
+        self, source_document: str, text: str
+    ) -> tuple[list[str], list[ChunkMetadata]]:
+        # Offsets come straight from the chunker, so they are exact by construction.
+        spans = chunk_spans(
             text,
             chunk_size=self.chunk_size,
             overlap=self.overlap,
-            mode="token",
+            mode="word" if self.tokenizer is None else "token",
             tokenizer=self.tokenizer,
         )
+        chunks = [text[start:end] for start, end in spans]
+        metadata = [
+            ChunkMetadata(source_document, index, start, end)
+            for index, (start, end) in enumerate(spans)
+        ]
+        return chunks, metadata
 
     def _score(self, chunks: list[str]) -> list[Chunk]:
         return score_chunks(chunks, tokenizer=self.tokenizer)
@@ -317,128 +317,6 @@ def _read_text_file(path: Path) -> str:
 
 def _is_supported_text_file(path: Path) -> bool:
     return path.suffix.lower() in _SUPPORTED_SUFFIXES
-
-
-def _chunk_metadata(
-    source_document: str, source_text: str, chunks: list[str]
-) -> list[ChunkMetadata]:
-    metadata: list[ChunkMetadata] = []
-    source_words = _LazySourceWords(source_text)
-    previous_start = -1
-
-    for chunk_index, chunk in enumerate(chunks):
-        start_offset, end_offset = _find_chunk_offsets(
-            source_text,
-            chunk,
-            source_words=source_words,
-            minimum_start=previous_start + 1,
-        )
-        metadata.append(
-            ChunkMetadata(
-                source_document=source_document,
-                chunk_index=chunk_index,
-                start_offset=start_offset,
-                end_offset=end_offset,
-            )
-        )
-        previous_start = start_offset
-
-    return metadata
-
-
-class _SourceWords:
-    """Whitespace-delimited words of a document with their character spans."""
-
-    __slots__ = ("ends", "starts", "texts")
-
-    def __init__(self, text: str) -> None:
-        matches = list(re.finditer(r"\S+", text))
-        self.texts = [match.group(0) for match in matches]
-        self.starts = [match.start() for match in matches]
-        self.ends = [match.end() for match in matches]
-
-
-class _LazySourceWords:
-    """Builds the word index only if an exact-slice lookup ever fails."""
-
-    __slots__ = ("_text", "_words")
-
-    def __init__(self, text: str) -> None:
-        self._text = text
-        self._words: _SourceWords | None = None
-
-    def get(self) -> _SourceWords:
-        if self._words is None:
-            self._words = _SourceWords(self._text)
-        return self._words
-
-
-def _find_chunk_offsets(
-    source_text: str,
-    chunk: str,
-    *,
-    source_words: _LazySourceWords,
-    minimum_start: int,
-) -> tuple[int, int]:
-    chunk_words = chunk.split()
-    if not chunk_words:
-        return minimum_start, minimum_start
-
-    # Chunks are exact slices of the source, so this normally hits right at the cursor.
-    # Prefer word-aligned hits: the cursor sits inside the previous chunk, where the
-    # chunk text can also occur mid-word (e.g. "at" inside "bat").
-    first_hit = -1
-    position = source_text.find(chunk, minimum_start)
-    for _ in range(_MAX_FIND_ATTEMPTS):
-        if position < 0:
-            break
-        if first_hit < 0:
-            first_hit = position
-        end = position + len(chunk)
-        if _on_word_boundaries(source_text, position, end):
-            return position, end
-        position = source_text.find(chunk, position + 1)
-
-    words = source_words.get()
-    texts = words.texts
-    width = len(chunk_words)
-    first = chunk_words[0]
-    for index in range(bisect_left(words.starts, minimum_start), len(texts)):
-        if index + width > len(texts):
-            break
-        if texts[index] == first and texts[index : index + width] == chunk_words:
-            return words.starts[index], words.ends[index + width - 1]
-
-    # Pieces of a split oversized word are never word-aligned; take the first raw hit.
-    if first_hit >= 0:
-        return first_hit, first_hit + len(chunk)
-
-    # Offset lookup failed; fall back to a zero-width marker at the search cursor.
-    fallback = max(0, minimum_start)
-    return fallback, fallback
-
-
-def _on_word_boundaries(text: str, start: int, end: int) -> bool:
-    return (start == 0 or text[start - 1].isspace()) and (
-        end == len(text) or text[end].isspace()
-    )
-
-
-def _metadata_for_retained_chunks(
-    chunks: list[str],
-    metadata: list[ChunkMetadata],
-    retained_chunks: list[str],
-) -> list[ChunkMetadata]:
-    # Match by first-occurrence index to keep correct metadata when chunks are exact duplicates.
-    retained_metadata: list[ChunkMetadata] = []
-    cursor = 0
-    for retained_chunk in retained_chunks:
-        for index in range(cursor, len(chunks)):
-            if chunks[index] == retained_chunk:
-                retained_metadata.append(metadata[index])
-                cursor = index + 1
-                break
-    return retained_metadata
 
 
 def _attach_metadata(

@@ -7,8 +7,6 @@ from pathlib import Path
 import pytest
 
 from preembed import Pipeline, chunk_text, clean_text, dedupe_chunks, score_chunks
-from preembed.pipeline import _metadata_for_retained_chunks
-from preembed.types import ChunkMetadata
 
 
 def test_chunk_text_empty_returns_empty_list():
@@ -115,16 +113,16 @@ def test_score_chunks_max_penalty_floors_at_zero():
     assert scored[0].score >= 0.0
 
 
-def test_metadata_for_retained_chunks_handles_duplicates():
-    chunks = ["A", "B", "A", "C"]
-    metadata = [
-        ChunkMetadata("doc", 0, 0, 1),
-        ChunkMetadata("doc", 1, 2, 3),
-        ChunkMetadata("doc", 2, 4, 5),
-        ChunkMetadata("doc", 3, 6, 7),
+def test_pipeline_metadata_for_retained_duplicates_points_at_first_occurrence():
+    result = Pipeline(chunk_size=1, overlap=0, score=False).run("A B A C")
+
+    assert result.chunks == ["A", "B", "C"]
+    assert [m.chunk_index for m in result.chunk_metadata] == [0, 1, 3]
+    assert [(m.start_offset, m.end_offset) for m in result.chunk_metadata] == [
+        (0, 1),
+        (2, 3),
+        (6, 7),
     ]
-    retained = _metadata_for_retained_chunks(chunks, metadata, ["A", "B", "C"])
-    assert [m.chunk_index for m in retained] == [0, 1, 3]
 
 
 def test_save_report_creates_parent_dirs(tmp_path: Path):

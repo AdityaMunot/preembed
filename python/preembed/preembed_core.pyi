@@ -7,6 +7,9 @@ def normalize_structure(text: str) -> str: ...
 def chunk_text(
     text: str, chunk_size: int, overlap: int, preserve_headings: bool
 ) -> list[str]: ...
+def chunk_text_spans(
+    text: str, chunk_size: int, overlap: int, preserve_headings: bool
+) -> list[tuple[int, int]]: ...
 def dedupe_chunks(
     chunks: list[str],
     near_duplicate_threshold: float,

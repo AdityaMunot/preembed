@@ -1,6 +1,8 @@
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use crate::dedupe::normalize_for_dedupe;
+use crate::fasthash::FnvBuildHasher;
 
 const LENGTH_WEIGHT: f64 = 0.30;
 const DENSITY_WEIGHT: f64 = 0.30;
@@ -18,12 +20,10 @@ pub struct ScoredChunk {
 }
 
 pub fn score_chunks(chunks: &[String]) -> Vec<ScoredChunk> {
-    let mut normalized_counts: HashMap<String, usize> = HashMap::new();
-    let mut normalized_cache: Vec<String> = Vec::with_capacity(chunks.len());
-    for chunk in chunks {
-        let normalized = normalize_for_dedupe(chunk);
-        *normalized_counts.entry(normalized.clone()).or_insert(0) += 1;
-        normalized_cache.push(normalized);
+    let normalized_cache: Vec<String> = chunks.iter().map(|chunk| normalize_for_dedupe(chunk)).collect();
+    let mut normalized_counts: HashMap<&str, usize, FnvBuildHasher> = HashMap::default();
+    for normalized in &normalized_cache {
+        *normalized_counts.entry(normalized.as_str()).or_insert(0) += 1;
     }
 
     chunks
@@ -33,7 +33,7 @@ pub fn score_chunks(chunks: &[String]) -> Vec<ScoredChunk> {
         .collect()
 }
 
-fn score_chunk(chunk: &str, normalized: &str, normalized_counts: &HashMap<String, usize>) -> ScoredChunk {
+fn score_chunk(chunk: &str, normalized: &str, normalized_counts: &HashMap<&str, usize, FnvBuildHasher>) -> ScoredChunk {
     let words: Vec<&str> = chunk.split_whitespace().collect();
     let token_count = words.len();
     let mut warnings = Vec::new();
@@ -96,9 +96,9 @@ fn information_density_score(words: &[&str]) -> f64 {
         return 0.0;
     }
 
-    let mut unique = std::collections::HashSet::new();
+    let mut unique: HashSet<Cow<str>, FnvBuildHasher> = HashSet::default();
     for word in words {
-        unique.insert(word.to_lowercase());
+        unique.insert(lowercase(word));
     }
 
     let unique_ratio = unique.len() as f64 / words.len() as f64;
@@ -106,6 +106,19 @@ fn information_density_score(words: &[&str]) -> f64 {
     let length_factor = (average_word_length / 5.0).min(1.0);
 
     ((unique_ratio * 0.7) + (length_factor * 0.3)).clamp(0.0, 1.0)
+}
+
+/// `word.to_lowercase()`, borrowing when lowering would not change the word.
+fn lowercase(word: &str) -> Cow<'_, str> {
+    if word.is_ascii() {
+        if word.bytes().any(|byte| byte.is_ascii_uppercase()) {
+            Cow::Owned(word.to_ascii_lowercase())
+        } else {
+            Cow::Borrowed(word)
+        }
+    } else {
+        Cow::Owned(word.to_lowercase())
+    }
 }
 
 fn structure_score(chunk: &str) -> f64 {
@@ -166,6 +179,36 @@ fn warning_penalty(warnings: &[String]) -> f64 {
             _ => 0.0,
         })
         .sum()
+}
+
+#[cfg(test)]
+mod equivalence {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Original allocation-heavy implementation of the unique-word ratio.
+    fn reference_density(words: &[&str]) -> f64 {
+        if words.is_empty() {
+            return 0.0;
+        }
+        let unique: std::collections::HashSet<String> = words.iter().map(|w| w.to_lowercase()).collect();
+        let unique_ratio = unique.len() as f64 / words.len() as f64;
+        let average = words.iter().map(|w| w.chars().count()).sum::<usize>() as f64 / words.len() as f64;
+        ((unique_ratio * 0.7) + ((average / 5.0).min(1.0) * 0.3)).clamp(0.0, 1.0)
+    }
+
+    proptest! {
+        #[test]
+        fn density_matches_reference(text in "(([A-Za-z]{1,6}|ÄÖÜ|ǅ|İstanbul|straße|ΣΑΣ)[ \n]){0,60}") {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            prop_assert_eq!(information_density_score(&words), reference_density(&words));
+        }
+
+        #[test]
+        fn lowercase_matches_std(word in "\\PC{0,12}") {
+            prop_assert_eq!(lowercase(&word).into_owned(), word.to_lowercase());
+        }
+    }
 }
 
 #[cfg(test)]

@@ -154,18 +154,34 @@ def chunk_text(
     tokenizer: Tokenizer | None = None,
 ) -> list[str]:
     """Split text into LLM-ready chunks."""
+    spans = chunk_spans(
+        text, chunk_size, overlap, preserve_headings, mode=mode, tokenizer=tokenizer
+    )
+    return [text[start:end] for start, end in spans]
+
+
+def chunk_spans(
+    text: str,
+    chunk_size: int = 512,
+    overlap: int = 64,
+    preserve_headings: bool = True,
+    *,
+    mode: str = "word",
+    tokenizer: Tokenizer | None = None,
+) -> list[tuple[int, int]]:
+    """Return ``(start, end)`` offsets of the chunks ``chunk_text`` produces."""
     _validate_chunk_config(text, chunk_size, overlap)
     if mode not in {"word", "token"}:
         raise ValueError("mode must be 'word' or 'token'.")
     if mode == "token":
         if tokenizer is None or not callable(tokenizer):
             raise TypeError("token mode requires a callable tokenizer.")
-        return _chunk_text_by_tokens(
+        return _chunk_spans_by_tokens(
             text, chunk_size, overlap, preserve_headings, tokenizer
         )
 
     return _native_call(
-        _core.chunk_text,
+        _core.chunk_text_spans,
         text,
         chunk_size,
         overlap,
@@ -253,18 +269,18 @@ class _TokenBudget:
         return _token_count(self.text[start:end], self.tokenizer)
 
 
-def _chunk_text_by_tokens(
+def _chunk_spans_by_tokens(
     text: str,
     chunk_size: int,
     overlap: int,
     preserve_headings: bool,
     tokenizer: Tokenizer,
-) -> list[str]:
+) -> list[_Span]:
     budget = _TokenBudget(text, tokenizer)
     # Unit counts are added incrementally; exact re-tokenization happens only near the
     # budget, and every emitted chunk is verified exactly before it is kept.
     slack = max(4, chunk_size // 32)
-    chunks: list[str] = []
+    chunks: list[_Span] = []
     current: list[_Span] = []
     current_count = 0
 
@@ -311,7 +327,7 @@ def _chunk_text_by_tokens(
 
 
 def _emit_token_chunk(
-    chunks: list[str],
+    chunks: list[_Span],
     words: list[_Span],
     chunk_size: int,
     overlap: int,
@@ -320,7 +336,7 @@ def _emit_token_chunk(
     if not words:
         return
     if budget.count(words) <= chunk_size:
-        chunks.append(budget.slice(words))
+        chunks.append((words[0][0], words[-1][1]))
     else:
         chunks.extend(_split_words_by_token_count(words, chunk_size, overlap, budget))
 
@@ -330,10 +346,10 @@ def _split_words_by_token_count(
     chunk_size: int,
     overlap: int,
     budget: _TokenBudget,
-) -> list[str]:
+) -> list[_Span]:
     # Binary searches keep tokenizer calls near O(log n) per chunk instead of per word.
     words = list(words)
-    chunks: list[str] = []
+    chunks: list[_Span] = []
     start = 0
 
     while start < len(words):
@@ -351,7 +367,7 @@ def _split_words_by_token_count(
             else:
                 high = middle - 1
         end = low
-        _flush_words(chunks, budget, words[start:end])
+        chunks.append((words[start][0], words[end - 1][1]))
         if end == len(words):
             break
 
@@ -414,11 +430,6 @@ def _token_count(text: str, tokenizer: Tokenizer) -> int:
         raise TypeError("tokenizer must return an iterable of tokens.") from error
 
 
-def _flush_words(chunks: list[str], budget: _TokenBudget, words: list[_Span]) -> None:
-    if words:
-        chunks.append(budget.slice(words))
-
-
 # --- Dedupe ---
 
 
@@ -463,6 +474,7 @@ def dedupe_chunks(
         duplicate_ratio=result["duplicate_ratio"],
         duplicate_groups=result.get("duplicate_groups", []),
         duplicate_metadata=result.get("duplicate_metadata", []),
+        retained_indices=result["retained_indices"],
     )
 
 
