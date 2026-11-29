@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from . import preembed_core as _core
 from .types import Chunk, DedupeResult, Tokenizer
@@ -22,35 +22,67 @@ def _native_call(fn, *args, context: str = ""):
         raise PreembedError(f"{context}: {e}") from e
 
 
-# --- Custom regex cleaners (executed in Rust) ---
+# --- Regex rules (compiled and executed in Rust) ---
 
-_clean_rules: list[tuple[str, str]] = []  # (pattern, replacement)
+_clean_rules: list[tuple[str, str]] = []
+_clean_rule_set: _core.CleanRuleSet | None = None
+_score_rules: list[tuple[str, float, str | None]] = []
+_score_pattern_set: _core.PatternSet | None = None
 
 
 def register_cleaner(pattern: str, replacement: str = "") -> None:
-    """Register a regex cleaning rule. Runs in Rust after built-in cleaning.
+    """Register a regex rule applied by ``clean_text`` after built-in cleaning.
 
-    Args:
-        pattern: Regex pattern to match.
-        replacement: Replacement string (default: remove matched text).
+    ``replacement`` uses Rust regex syntax: ``$1``/``${name}`` insert groups, ``$$`` is a
+    literal dollar. Raises ``ValueError`` for an invalid pattern.
     """
-    _native_call(
-        _core.apply_clean_rules,
-        "",
-        [(pattern, replacement)],
-        context="register_cleaner",
-    )
+    global _clean_rule_set
+    if not isinstance(pattern, str) or not isinstance(replacement, str):
+        raise TypeError("pattern and replacement must be strings.")
+    rules = [*_clean_rules, (pattern, replacement)]
+    _clean_rule_set = _core.CleanRuleSet(rules)
     _clean_rules.append((pattern, replacement))
 
 
 def clear_cleaners() -> None:
-    """Remove all registered custom cleaning rules."""
+    """Remove all registered regex cleaning rules."""
+    global _clean_rule_set
     _clean_rules.clear()
+    _clean_rule_set = None
+
+
+def register_score_rule(
+    pattern: str, weight: float, *, warning: str | None = None
+) -> None:
+    """Adjust the score of chunks matching ``pattern`` by ``weight`` (in [-1, 1]).
+
+    Use a negative weight to penalize boilerplate the built-in scorer misses (for example
+    non-English navigation text) and ``warning`` to label matching chunks.
+    """
+    global _score_pattern_set
+    if not isinstance(pattern, str):
+        raise TypeError("pattern must be a string.")
+    if isinstance(weight, bool) or not isinstance(weight, (int, float)):
+        raise TypeError("weight must be a number.")
+    if not -1 <= weight <= 1 or weight == 0:
+        raise ValueError("weight must be non-zero and between -1 and 1.")
+    if warning is not None and not isinstance(warning, str):
+        raise TypeError("warning must be a string or None.")
+    patterns = [rule[0] for rule in _score_rules] + [pattern]
+    _score_pattern_set = _core.PatternSet(patterns)
+    _score_rules.append((pattern, float(weight), warning))
+
+
+def clear_score_rules() -> None:
+    """Remove all registered regex score rules."""
+    global _score_pattern_set
+    _score_rules.clear()
+    _score_pattern_set = None
 
 
 # --- Custom scorers (Python functions) ---
 
-_custom_scorers: list[tuple[str, float, object]] = []  # (name, weight, fn)
+_custom_scorers: list[tuple[str, float, Callable[[str], float]]] = []
 
 
 def register_scorer(name: str, *, weight: float = 0.1):
@@ -102,10 +134,8 @@ def clean_text(text: str, *, preserve_structure: bool = False) -> str:
         )
         result = renormalize(unicodedata.normalize("NFKC", unescaped))
 
-    if _clean_rules:
-        result = _native_call(
-            _core.apply_clean_rules, result, _clean_rules, context="apply_clean_rules"
-        )
+    if _clean_rule_set is not None:
+        result = _clean_rule_set.apply(result)
 
     return result
 
@@ -407,9 +437,17 @@ def _validate_chunk_iterable(chunks, function_name: str) -> list[str]:
 # --- Score ---
 
 
-def score_chunks(chunks):
-    """Score chunk quality and attach warning labels."""
+def score_chunks(
+    chunks: Iterable[str], *, tokenizer: Tokenizer | None = None
+) -> list[Chunk]:
+    """Score chunk quality and attach warning labels.
+
+    ``Chunk.tokens`` is a whitespace word count unless ``tokenizer`` is given, in which
+    case it is the tokenizer's token count.
+    """
     chunk_texts = _validate_chunk_iterable(chunks, "score_chunks")
+    if tokenizer is not None and not callable(tokenizer):
+        raise TypeError("tokenizer must be callable.")
 
     scored = [
         Chunk(
@@ -423,25 +461,42 @@ def score_chunks(chunks):
         )
     ]
 
-    if not _custom_scorers:
-        return scored
+    if tokenizer is not None:
+        for chunk in scored:
+            chunk.tokens = _token_count(chunk.text, tokenizer)
+    if _custom_scorers:
+        _blend_custom_scorers(scored)
+    if _score_pattern_set is not None and scored:
+        _apply_score_rules(scored, _score_pattern_set.matches(chunk_texts))
 
-    # Blend custom scorers with the Rust base score.
-    total_custom_weight = sum(w for _, w, _ in _custom_scorers)
-    if total_custom_weight > 1:
-        total_custom_weight = 1.0
-    base_weight = max(0.0, 1.0 - total_custom_weight)
+    return scored
+
+
+def _blend_custom_scorers(scored: list[Chunk]) -> None:
+    # Weights above 1 in total are scaled down proportionally so each scorer keeps its share.
+    total_custom_weight = sum(weight for _, weight, _ in _custom_scorers)
+    scale = 1.0 / total_custom_weight if total_custom_weight > 1 else 1.0
+    base_weight = max(0.0, 1.0 - total_custom_weight * scale)
 
     for chunk in scored:
         custom_total = 0.0
-        for scorer_name, weight, fn in _custom_scorers:
+        for _, weight, fn in _custom_scorers:
             try:
-                value = float(fn(chunk.text))
-                value = max(0.0, min(1.0, value))
+                value = max(0.0, min(1.0, float(fn(chunk.text))))
             except Exception:
                 value = 0.5  # neutral on error
-            custom_total += weight * value
+            custom_total += weight * scale * value
         blended = base_weight * (chunk.score or 0.0) + custom_total
         chunk.score = round(max(0.0, min(1.0, blended)), 3)
 
-    return scored
+
+def _apply_score_rules(scored: list[Chunk], matches: list[list[int]]) -> None:
+    for chunk, matched in zip(scored, matches, strict=True):
+        if not matched:
+            continue
+        adjustment = sum(_score_rules[index][1] for index in matched)
+        chunk.score = round(max(0.0, min(1.0, (chunk.score or 0.0) + adjustment)), 3)
+        for index in matched:
+            warning = _score_rules[index][2]
+            if warning and warning not in chunk.warnings:
+                chunk.warnings.append(warning)

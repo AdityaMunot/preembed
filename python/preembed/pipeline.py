@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .text import chunk_text, clean_text, dedupe_chunks, score_chunks
-from .types import Chunk, ChunkMetadata, PipelineResult, PipelineStats
+from .types import Chunk, ChunkMetadata, PipelineResult, PipelineStats, Tokenizer
 
 ProgressCallback = Callable[[str, int, int], None]  # (stage, current, total)
 
@@ -30,6 +30,9 @@ class Pipeline:
     dedupe: bool = True
     score: bool = True
     report: bool = True
+    # When set, chunk_size/overlap are measured in this tokenizer's tokens and
+    # Chunk.tokens reports real token counts; otherwise both use whitespace words.
+    tokenizer: Tokenizer | None = None
 
     def run(
         self,
@@ -51,9 +54,7 @@ class Pipeline:
             if progress:
                 progress("clean", doc_index + 1, len(documents))
             prepared = self._prepare(document.text)
-            chunks = chunk_text(
-                prepared, chunk_size=self.chunk_size, overlap=self.overlap
-            )
+            chunks = self._chunk(prepared)
             all_chunks.extend(chunks)
             all_metadata.extend(_chunk_metadata(document.name, prepared, chunks))
 
@@ -71,7 +72,7 @@ class Pipeline:
         if progress:
             progress("score", 0, 1)
         scored_chunks = (
-            _attach_metadata(score_chunks(all_chunks), all_metadata)
+            _attach_metadata(self._score(all_chunks), all_metadata)
             if self.score
             else []
         )
@@ -155,9 +156,7 @@ class Pipeline:
                 )
                 text = _read_text_file(file_path)
                 prepared = self._prepare(text)
-                chunks = chunk_text(
-                    prepared, chunk_size=self.chunk_size, overlap=self.overlap
-                )
+                chunks = self._chunk(prepared)
                 batch_chunks.extend(chunks)
                 batch_metadata.extend(_chunk_metadata(doc_name, prepared, chunks))
 
@@ -207,7 +206,7 @@ class Pipeline:
             if progress:
                 progress("score", batch_num, total_batches)
             scored_chunks = (
-                _attach_metadata(score_chunks(batch_chunks), batch_metadata)
+                _attach_metadata(self._score(batch_chunks), batch_metadata)
                 if self.score
                 else []
             )
@@ -238,7 +237,23 @@ class Pipeline:
         # Keep line structure so chunk_text can split on headings, paragraphs, and code fences.
         return clean_text(text, preserve_structure=True) if self.clean else text
 
+    def _chunk(self, text: str) -> list[str]:
+        if self.tokenizer is None:
+            return chunk_text(text, chunk_size=self.chunk_size, overlap=self.overlap)
+        return chunk_text(
+            text,
+            chunk_size=self.chunk_size,
+            overlap=self.overlap,
+            mode="token",
+            tokenizer=self.tokenizer,
+        )
+
+    def _score(self, chunks: list[str]) -> list[Chunk]:
+        return score_chunks(chunks, tokenizer=self.tokenizer)
+
     def _validate_config(self) -> None:
+        if self.tokenizer is not None and not callable(self.tokenizer):
+            raise TypeError("tokenizer must be callable")
         if self.chunk_size <= 0:
             raise ValueError("chunk_size must be greater than 0")
         if self.overlap < 0:

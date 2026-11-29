@@ -13,9 +13,11 @@ __all__ = [
     "clean_text",
     "chunk_text",
     "clear_cleaners",
+    "clear_score_rules",
     "clear_scorers",
     "dedupe_chunks",
     "register_cleaner",
+    "register_score_rule",
     "register_scorer",
     "score_chunks",
 ]
@@ -26,9 +28,11 @@ from .text import (
     chunk_text,
     clean_text,
     clear_cleaners,
+    clear_score_rules,
     clear_scorers,
     dedupe_chunks,
     register_cleaner,
+    register_score_rule,
     register_scorer,
     score_chunks,
 )

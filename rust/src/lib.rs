@@ -138,44 +138,61 @@ fn score_chunks(py: Python<'_>, chunks: Vec<String>) -> PyResult<Py<PyAny>> {
     Ok(output.into_any().unbind())
 }
 
-#[pyfunction]
-fn apply_clean_rules(text: &str, patterns: Vec<(String, String)>) -> PyResult<String> {
-    let compiled: Vec<rules::CleanRule> = patterns
-        .iter()
-        .map(|(pattern, replacement)| {
-            let regex = rules::compile_pattern(pattern)
-                .map_err(|e| error::PreembedError::InvalidConfig {
-                    field: "pattern".into(),
-                    message: e,
-                })?;
-            Ok(rules::CleanRule {
-                pattern: regex,
-                replacement: replacement.clone(),
-            })
-        })
-        .collect::<Result<Vec<_>, error::PreembedError>>()?;
-
-    Ok(rules::apply_clean_rules(text, &compiled))
+fn invalid_pattern(message: String) -> PyErr {
+    PreembedError::InvalidConfig {
+        field: "pattern".into(),
+        message,
+    }
+    .into()
 }
 
-#[pyfunction]
-fn apply_score_rules(text: &str, patterns: Vec<(String, f64)>) -> PyResult<f64> {
-    let compiled: Vec<rules::ScoreRule> = patterns
-        .iter()
-        .map(|(pattern, weight)| {
-            let regex = rules::compile_pattern(pattern)
-                .map_err(|e| error::PreembedError::InvalidConfig {
-                    field: "pattern".into(),
-                    message: e,
-                })?;
-            Ok(rules::ScoreRule {
-                pattern: regex,
-                weight: *weight,
-            })
-        })
-        .collect::<Result<Vec<_>, error::PreembedError>>()?;
+/// Compiled regex cleaning rules, applied in registration order.
+#[pyclass(frozen, module = "preembed.preembed_core")]
+struct CleanRuleSet {
+    rules: Vec<rules::CleanRule>,
+}
 
-    Ok(rules::apply_score_rules(text, &compiled))
+#[pymethods]
+impl CleanRuleSet {
+    #[new]
+    fn new(patterns: Vec<(String, String)>) -> PyResult<Self> {
+        let rules = patterns
+            .into_iter()
+            .map(|(pattern, replacement)| {
+                Ok(rules::CleanRule {
+                    pattern: rules::compile_pattern(&pattern).map_err(invalid_pattern)?,
+                    replacement,
+                })
+            })
+            .collect::<PyResult<Vec<_>>>()?;
+        Ok(Self { rules })
+    }
+
+    fn apply(&self, text: &str) -> String {
+        rules::apply_clean_rules(text, &self.rules)
+    }
+}
+
+/// Compiled regex set that reports which patterns match each text.
+#[pyclass(frozen, module = "preembed.preembed_core")]
+struct PatternSet {
+    set: regex::RegexSet,
+}
+
+#[pymethods]
+impl PatternSet {
+    #[new]
+    fn new(patterns: Vec<String>) -> PyResult<Self> {
+        let set = rules::compile_pattern_set(&patterns).map_err(invalid_pattern)?;
+        Ok(Self { set })
+    }
+
+    fn matches(&self, texts: Vec<String>) -> Vec<Vec<usize>> {
+        texts
+            .iter()
+            .map(|text| rules::matching_rules(text, &self.set))
+            .collect()
+    }
 }
 
 #[pymodule]
@@ -187,8 +204,8 @@ fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(chunk_text, module)?)?;
     module.add_function(wrap_pyfunction!(dedupe_chunks, module)?)?;
     module.add_function(wrap_pyfunction!(score_chunks, module)?)?;
-    module.add_function(wrap_pyfunction!(apply_clean_rules, module)?)?;
-    module.add_function(wrap_pyfunction!(apply_score_rules, module)?)?;
+    module.add_class::<CleanRuleSet>()?;
+    module.add_class::<PatternSet>()?;
     Ok(())
 }
 

@@ -11,7 +11,7 @@ from typing import Any
 
 from . import __version__
 from .pipeline import Pipeline, _is_supported_text_file
-from .types import Chunk, PipelineResult
+from .types import Chunk, PipelineResult, Tokenizer
 
 EXIT_OK = 0
 EXIT_THRESHOLD = 1
@@ -73,6 +73,15 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--no-clean", action="store_true", help="skip text cleaning")
     parser.add_argument(
         "--no-dedupe", action="store_true", help="skip duplicate removal"
+    )
+    parser.add_argument(
+        "--tokenizer",
+        metavar="SPEC",
+        default=None,
+        help=(
+            "measure chunk size and token counts with a real tokenizer, e.g. "
+            "tiktoken:cl100k_base (requires `pip install tiktoken`); default: words"
+        ),
     )
 
 
@@ -177,12 +186,18 @@ def main(argv: list[str] | None = None) -> int:
     if not (source.is_file() or source.is_dir()):
         return _usage_error(f"source must be a file or folder: {args.source}")
 
+    try:
+        tokenizer = _load_tokenizer(args.tokenizer)
+    except ValueError as exc:
+        return _usage_error(str(exc))
+
     pipeline = Pipeline(
         clean=not args.no_clean,
         chunk_size=args.chunk_size,
         overlap=args.overlap,
         dedupe=not args.no_dedupe,
         score=True,
+        tokenizer=tokenizer,
     )
     try:
         if args.command == "check":
@@ -190,6 +205,28 @@ def main(argv: list[str] | None = None) -> int:
         return _run_export(args, pipeline)
     except (OSError, ValueError) as exc:
         return _usage_error(str(exc))
+
+
+def _load_tokenizer(spec: str | None) -> Tokenizer | None:
+    if spec is None:
+        return None
+    backend, _, name = spec.partition(":")
+    if backend != "tiktoken" or not name:
+        raise ValueError(
+            f"unsupported --tokenizer {spec!r}; expected tiktoken:<encoding>"
+        )
+    try:
+        import tiktoken  # type: ignore[import-not-found,unused-ignore]
+    except ImportError as exc:
+        raise ValueError(
+            "--tokenizer tiktoken:... requires `pip install tiktoken`"
+        ) from exc
+    try:
+        encoding = tiktoken.get_encoding(name)
+    except Exception as exc:
+        raise ValueError(f"cannot load tiktoken encoding {name!r}: {exc}") from exc
+    encode: Tokenizer = encoding.encode
+    return encode
 
 
 def _usage_error(message: str) -> int:
