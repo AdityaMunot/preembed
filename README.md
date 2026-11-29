@@ -140,7 +140,7 @@ Cleaners run inside `clean_text` (and therefore `Pipeline`). Score rules add the
 import tiktoken
 from preembed import Pipeline
 
-encode = tiktoken.get_encoding("cl100k_base").encode
+encode = tiktoken.get_encoding("cl100k_base").encode_ordinary  # special-token text stays plain text
 result = Pipeline(chunk_size=512, overlap=64, tokenizer=encode).run("docs/")
 # chunk_size/overlap are now tokens, and Chunk.tokens is the real token count
 ```

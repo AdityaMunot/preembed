@@ -15,6 +15,7 @@ from .types import Chunk, ChunkMetadata, PipelineResult, PipelineStats, Tokenize
 ProgressCallback = Callable[[str, int, int], None]  # (stage, current, total)
 
 _MAX_FOLDER_DEPTH = 8
+_MAX_FIND_ATTEMPTS = 64
 _SUPPORTED_SUFFIXES = frozenset(
     {"", ".txt", ".md", ".markdown", ".html", ".htm", ".log", ".json", ".csv"}
 )
@@ -384,9 +385,19 @@ def _find_chunk_offsets(
         return minimum_start, minimum_start
 
     # Chunks are exact slices of the source, so this normally hits right at the cursor.
-    exact_start = source_text.find(chunk, minimum_start)
-    if exact_start >= 0:
-        return exact_start, exact_start + len(chunk)
+    # Prefer word-aligned hits: the cursor sits inside the previous chunk, where the
+    # chunk text can also occur mid-word (e.g. "at" inside "bat").
+    first_hit = -1
+    position = source_text.find(chunk, minimum_start)
+    for _ in range(_MAX_FIND_ATTEMPTS):
+        if position < 0:
+            break
+        if first_hit < 0:
+            first_hit = position
+        end = position + len(chunk)
+        if _on_word_boundaries(source_text, position, end):
+            return position, end
+        position = source_text.find(chunk, position + 1)
 
     words = source_words.get()
     texts = words.texts
@@ -398,9 +409,19 @@ def _find_chunk_offsets(
         if texts[index] == first and texts[index : index + width] == chunk_words:
             return words.starts[index], words.ends[index + width - 1]
 
+    # Pieces of a split oversized word are never word-aligned; take the first raw hit.
+    if first_hit >= 0:
+        return first_hit, first_hit + len(chunk)
+
     # Offset lookup failed; fall back to a zero-width marker at the search cursor.
     fallback = max(0, minimum_start)
     return fallback, fallback
+
+
+def _on_word_boundaries(text: str, start: int, end: int) -> bool:
+    return (start == 0 or text[start - 1].isspace()) and (
+        end == len(text) or text[end].isspace()
+    )
 
 
 def _metadata_for_retained_chunks(

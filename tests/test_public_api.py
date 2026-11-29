@@ -522,3 +522,25 @@ def test_chunk_text_token_mode_rejects_budget_below_one_character():
             mode="token",
             tokenizer=utf8_byte_tokenizer,
         )
+
+
+def test_pipeline_offsets_do_not_land_mid_word():
+    result = Pipeline(chunk_size=1, overlap=0, dedupe=False, score=False).run("bat at")
+
+    assert result.chunks == ["bat", "at"]
+    assert [(m.start_offset, m.end_offset) for m in result.chunk_metadata] == [
+        (0, 3),
+        (4, 6),
+    ]
+
+
+def test_pipeline_offsets_for_split_oversized_word_pieces():
+    source = "abcdefgh ij"
+
+    result = Pipeline(
+        chunk_size=3, overlap=0, dedupe=False, score=False, tokenizer=list
+    ).run(source)
+
+    assert len(result.chunks) > 2
+    for chunk, metadata in zip(result.chunks, result.chunk_metadata, strict=True):
+        assert source[metadata.start_offset : metadata.end_offset] == chunk

@@ -138,7 +138,7 @@ def test_cli_tokenizer_uses_tiktoken_encoding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     fake = types.ModuleType("tiktoken")
-    encoding = types.SimpleNamespace(encode=_char_tokenizer)
+    encoding = types.SimpleNamespace(encode_ordinary=_char_tokenizer)
     fake.get_encoding = lambda name: encoding  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "tiktoken", fake)
     (tmp_path / "doc.txt").write_text(PROSE, encoding="utf-8")
@@ -168,3 +168,24 @@ def test_cli_rejects_unknown_tokenizer_spec(tmp_path: Path) -> None:
     (tmp_path / "doc.txt").write_text(PROSE, encoding="utf-8")
 
     assert main(["check", str(tmp_path), "--tokenizer", "bpe"]) == 2
+
+
+def test_cli_tiktoken_tokenizer_accepts_special_token_text(tmp_path: Path) -> None:
+    pytest.importorskip("tiktoken")
+    (tmp_path / "doc.txt").write_text(
+        f"Training data ends with &lt;|endoftext|&gt; marker. {PROSE}",
+        encoding="utf-8",
+    )
+
+    code = main(
+        [
+            "check",
+            str(tmp_path),
+            "--tokenizer",
+            "tiktoken:cl100k_base",
+            "--max-low-quality-ratio",
+            "1",
+        ]
+    )
+
+    assert code == 0

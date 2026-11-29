@@ -225,7 +225,8 @@ def _load_tokenizer(spec: str | None) -> Tokenizer | None:
         encoding = tiktoken.get_encoding(name)
     except Exception as exc:
         raise ValueError(f"cannot load tiktoken encoding {name!r}: {exc}") from exc
-    encode: Tokenizer = encoding.encode
+    # encode_ordinary treats special-token text such as "<|endoftext|>" as plain text.
+    encode: Tokenizer = encoding.encode_ordinary
     return encode
 
 
