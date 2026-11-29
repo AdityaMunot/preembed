@@ -216,10 +216,8 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,lint]"
 pytest
 cargo test --manifest-path rust/Cargo.toml
-ruff check python tests examples benchmarks tools && mypy python
+ruff check python tests examples benchmarks && mypy python
 ```
-
-Maintainer automation (orchestrator, research, code, and review agents driving an external coding-agent CLI in isolated worktrees) lives in [tools/agents/](tools/agents/README.md).
 
 ## License
 

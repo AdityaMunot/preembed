@@ -8,7 +8,7 @@ import unicodedata
 from collections.abc import Callable, Iterable
 
 from . import preembed_core as _core
-from .types import Chunk, DedupeResult, Tokenizer
+from .types import Chunk, DedupeResult, Scorer, Tokenizer
 
 
 class PreembedError(RuntimeError):
@@ -85,7 +85,7 @@ def clear_score_rules() -> None:
 _custom_scorers: list[tuple[str, float, Callable[[str], float]]] = []
 
 
-def register_scorer(name: str, *, weight: float = 0.1):
+def register_scorer(name: str, *, weight: float = 0.1) -> Callable[[Scorer], Scorer]:
     """Decorator to register a custom scoring function.
 
     The function must accept a chunk string and return a float in [0.0, 1.0].
@@ -95,7 +95,7 @@ def register_scorer(name: str, *, weight: float = 0.1):
     if not 0 < weight <= 1:
         raise ValueError("weight must be between 0 (exclusive) and 1 (inclusive)")
 
-    def decorator(fn):
+    def decorator(fn: Scorer) -> Scorer:
         if not callable(fn):
             raise TypeError("scorer must be callable")
         _custom_scorers.append((name, weight, fn))

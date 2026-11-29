@@ -27,7 +27,6 @@ class Pipeline:
     overlap: int = 64
     dedupe: bool = True
     score: bool = True
-    report: bool = True
     # When set, chunk_size/overlap are measured in this tokenizer's tokens and
     # Chunk.tokens reports real token counts; otherwise both use whitespace words.
     tokenizer: Tokenizer | None = None
