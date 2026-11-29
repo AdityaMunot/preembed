@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import html
+from bisect import bisect_left, bisect_right
+from itertools import accumulate
 import re
 import unicodedata
+from typing import Any
 from collections.abc import Callable, Iterable
 
 from . import preembed_core as _core
@@ -251,22 +254,112 @@ def _split_structural_units(text: str, preserve_headings: bool) -> list[_Span]:
 
 
 class _TokenBudget:
-    """Counts tokens for spans of one source text with a caller-supplied tokenizer."""
+    """Counts tokens for spans of one source text with a caller-supplied tokenizer.
 
-    __slots__ = ("text", "tokenizer")
+    With token offsets for the whole text, ``count`` estimates a span's tokens from the
+    offsets (tokens overlapping the span) without calling the tokenizer; ``exact``
+    always re-tokenizes. Without offsets both are exact.
+    """
+
+    __slots__ = ("ends", "starts", "text", "tokenizer")
 
     def __init__(self, text: str, tokenizer: Tokenizer) -> None:
         self.text = text
         self.tokenizer = tokenizer
+        offsets = _token_offsets(text, tokenizer)
+        self.starts, self.ends = offsets if offsets else ([], [])
+
+    @property
+    def has_offsets(self) -> bool:
+        return bool(self.starts)
 
     def slice(self, words: list[_Span]) -> str:
         return self.text[words[0][0] : words[-1][1]] if words else ""
 
     def count(self, words: list[_Span]) -> int:
+        if not words:
+            return 0
+        if self.has_offsets:
+            return self._overlapping(words[0][0], words[-1][1])
+        return _token_count(self.slice(words), self.tokenizer)
+
+    def exact(self, words: list[_Span]) -> int:
         return _token_count(self.slice(words), self.tokenizer) if words else 0
 
     def count_range(self, start: int, end: int) -> int:
+        if self.has_offsets:
+            return self._overlapping(start, end)
         return _token_count(self.text[start:end], self.tokenizer)
+
+    def _overlapping(self, start: int, end: int) -> int:
+        # Tokens that start before `end` minus tokens that ended by `start`.
+        return bisect_left(self.starts, end) - bisect_right(self.ends, start)
+
+
+def _token_offsets(
+    text: str, tokenizer: Tokenizer
+) -> tuple[list[int], list[int]] | None:
+    """Sorted token start/end offsets for ``text``, or None if unavailable."""
+    if not text:
+        return None
+    token_spans = getattr(tokenizer, "token_spans", None)
+    spans: list[tuple[int, int]] | None
+    if callable(token_spans):
+        spans = [(int(start), int(end)) for start, end in token_spans(text)]
+    else:
+        spans = _tiktoken_spans(text, tokenizer)
+    if not spans:
+        return None
+    starts = [start for start, _ in spans]
+    ends = [end for _, end in spans]
+    if starts != sorted(starts) or ends != sorted(ends):
+        return None
+    return starts, ends
+
+
+_TIKTOKEN_TOKEN_LENGTHS: dict[tuple[str, int], list[int]] = {}
+
+
+def _tiktoken_token_lengths(encoding: Any) -> list[int]:
+    """Byte length of every token id, built once per encoding (ids without bytes: 0)."""
+    key = (encoding.name, encoding.n_vocab)
+    table = _TIKTOKEN_TOKEN_LENGTHS.get(key)
+    if table is None:
+        table = []
+        for token in range(encoding.n_vocab):
+            try:
+                table.append(len(encoding.decode_single_token_bytes(token)))
+            except KeyError:
+                table.append(0)
+        _TIKTOKEN_TOKEN_LENGTHS[key] = table
+    return table
+
+
+def _tiktoken_spans(text: str, tokenizer: Tokenizer) -> list[tuple[int, int]] | None:
+    # Bound tiktoken methods (enc.encode / enc.encode_ordinary) expose their Encoding.
+    encoding = getattr(tokenizer, "__self__", None)
+    if encoding is None or not type(encoding).__module__.startswith("tiktoken"):
+        return None
+    tokens: list[Any] = list(tokenizer(text))
+    if not tokens:
+        return None
+    # Token byte lengths give byte offsets in C; tiktoken's decode_with_offsets loops in
+    # Python per token and dominated token-mode time.
+    lengths = _tiktoken_token_lengths(encoding)
+    try:
+        token_lengths = list(map(lengths.__getitem__, tokens))
+    except (IndexError, TypeError):
+        token_lengths = list(map(len, encoding.decode_tokens_bytes(tokens)))
+    byte_starts = [0, *accumulate(token_lengths)]
+    if byte_starts[-1] != len(text.encode("utf-8")):
+        return None
+    if text.isascii():
+        starts = byte_starts[:-1]
+    else:
+        # A token starting inside a multi-byte character maps to that character's start.
+        char_byte_ends = list(accumulate(len(ch.encode("utf-8")) for ch in text))
+        starts = [bisect_right(char_byte_ends, byte) for byte in byte_starts[:-1]]
+    return list(zip(starts, [*starts[1:], len(text)], strict=True))
 
 
 def _chunk_spans_by_tokens(
@@ -335,7 +428,7 @@ def _emit_token_chunk(
 ) -> None:
     if not words:
         return
-    if budget.count(words) <= chunk_size:
+    if budget.exact(words) <= chunk_size:
         chunks.append((words[0][0], words[-1][1]))
     else:
         chunks.extend(_split_words_by_token_count(words, chunk_size, overlap, budget))
@@ -353,7 +446,7 @@ def _split_words_by_token_count(
     start = 0
 
     while start < len(words):
-        if budget.count([words[start]]) > chunk_size:
+        if budget.exact([words[start]]) > chunk_size:
             words[start : start + 1] = _split_oversized_word(
                 words[start], chunk_size, budget
             )
@@ -367,6 +460,16 @@ def _split_words_by_token_count(
             else:
                 high = middle - 1
         end = low
+        if budget.has_offsets and budget.exact(words[start:end]) > chunk_size:
+            # The offset estimate was optimistic; settle this chunk with exact counts.
+            low, high = start + 1, end - 1
+            while low < high:
+                middle = (low + high + 1) // 2
+                if budget.exact(words[start:middle]) <= chunk_size:
+                    low = middle
+                else:
+                    high = middle - 1
+            end = low
         chunks.append((words[start][0], words[end - 1][1]))
         if end == len(words):
             break
@@ -409,11 +512,11 @@ def _split_oversized_word(
         low, high = start + 1, end
         while low < high:
             middle = (low + high + 1) // 2
-            if budget.count([(start, middle)]) <= chunk_size:
+            if budget.exact([(start, middle)]) <= chunk_size:
                 low = middle
             else:
                 high = middle - 1
-        if budget.count([(start, low)]) > chunk_size:
+        if budget.exact([(start, low)]) > chunk_size:
             raise ValueError(
                 f"chunk_size={chunk_size} is smaller than the token count of a single "
                 f"character ({budget.text[start:low]!r}); increase chunk_size."

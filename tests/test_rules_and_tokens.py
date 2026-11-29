@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from preembed import (
+    chunk_text,
     Pipeline,
     clean_text,
     clear_cleaners,
@@ -189,3 +190,73 @@ def test_cli_tiktoken_tokenizer_accepts_special_token_text(tmp_path: Path) -> No
     )
 
     assert code == 0
+
+
+class _CharSpanTokenizer:
+    """One token per character, reporting spans; `lie` under-reports to test safety."""
+
+    def __init__(self, lie: bool = False) -> None:
+        self.lie = lie
+        self.calls = 0
+
+    def __call__(self, text: str) -> list[str]:
+        self.calls += 1
+        return list(text)
+
+    def token_spans(self, text: str) -> list[tuple[int, int]]:
+        if self.lie:
+            # Claims two characters per token, so estimates are half the real count.
+            return [(i, min(i + 2, len(text))) for i in range(0, len(text), 2)]
+        return [(i, i + 1) for i in range(len(text))]
+
+
+def test_offset_tokenizer_matches_plain_tokenizer_output():
+    text = "\n\n".join(
+        f"Paragraph {i} " + "words here " * (i % 7 + 1) for i in range(40)
+    )
+
+    fast = chunk_text(text, 50, 8, mode="token", tokenizer=_CharSpanTokenizer())
+    plain = chunk_text(text, 50, 8, mode="token", tokenizer=_char_tokenizer)
+
+    assert all(chunk in text and len(chunk) <= 50 for chunk in fast)
+    assert " ".join(fast).split() and set(text.split()) <= set(" ".join(fast).split())
+    assert abs(len(fast) - len(plain)) <= max(2, len(plain) // 10)
+
+
+def test_offset_tokenizer_calls_tokenizer_far_less():
+    text = "\n\n".join("alpha beta gamma delta " * 5 for _ in range(60))
+    with_spans = _CharSpanTokenizer()
+
+    chunk_text(text, 64, 8, mode="token", tokenizer=with_spans)
+    plain_calls = []
+    chunk_text(
+        text, 64, 8, mode="token", tokenizer=lambda t: plain_calls.append(1) or list(t)
+    )
+
+    assert with_spans.calls < len(plain_calls) / 2
+
+
+def test_wrong_token_spans_never_break_the_budget():
+    text = "\n\n".join("lorem ipsum dolor sit amet " * 4 for _ in range(30))
+
+    chunks = chunk_text(
+        text, 40, 5, mode="token", tokenizer=_CharSpanTokenizer(lie=True)
+    )
+
+    assert chunks
+    assert all(chunk in text and len(chunk) <= 40 for chunk in chunks)
+
+
+def test_tiktoken_bound_method_uses_offsets_and_respects_budget():
+    tiktoken = pytest.importorskip("tiktoken")
+    encoding = tiktoken.get_encoding("cl100k_base")
+    text = "\n\n".join(
+        f"## Section {i}\nnaïve café 🚀 data <|endoftext|> " + "token " * (i % 9 + 3)
+        for i in range(50)
+    )
+
+    chunks = chunk_text(text, 48, 6, mode="token", tokenizer=encoding.encode_ordinary)
+
+    assert chunks
+    assert all(chunk in text for chunk in chunks)
+    assert max(len(encoding.encode_ordinary(chunk)) for chunk in chunks) <= 48

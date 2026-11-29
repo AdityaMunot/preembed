@@ -147,6 +147,8 @@ result = Pipeline(chunk_size=512, overlap=64, tokenizer=encode).run("docs/")
 
 Without a tokenizer, sizes and `Chunk.tokens` are whitespace word counts.
 
+Token mode tokenizes each document once when the tokenizer can report token positions, then verifies every emitted chunk with one exact count, so budgets are guaranteed. tiktoken methods (`enc.encode_ordinary`, `enc.encode`) get this automatically. Other tokenizers can opt in by providing `token_spans(text) -> [(start, end), ...]` alongside `__call__` (the `OffsetTokenizer` protocol), for example from a Hugging Face fast tokenizer's `offset_mapping`. Plain callables still work; they are just slower.
+
 ### LangChain and LlamaIndex
 
 ```python

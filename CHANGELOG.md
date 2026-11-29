@@ -4,6 +4,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Added
+- `OffsetTokenizer` protocol: tokenizers that also provide `token_spans(text)` let token mode count tokens per candidate chunk from one tokenization of the document.
+
+### Changed
+- Token-mode chunking with tiktoken (`enc.encode_ordinary` / `enc.encode`) uses token offsets automatically: ~3x faster on the benchmark (within ~1.2x of LangChain). Every emitted chunk is still re-counted exactly, so budgets and exact-slice guarantees are unchanged; chunk boundaries can differ slightly from 0.2.0.
+- Rust sources are formatted with `rustfmt`, and CI enforces `cargo fmt --check` and `cargo clippy --all-targets -D warnings`.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added
