@@ -20,9 +20,9 @@ build/
 benchmarks/results/*
 !benchmarks/results/README.md
 benchmarks/real_corpus/
+benchmarks/.corpus/
 
 # Dev-only tooling
-benchmarks/
 rust/benches/
 .github/instructions/
 .github/chatmodes/

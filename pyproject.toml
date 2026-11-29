@@ -45,6 +45,14 @@ dev = [
     "pytest>=8",
     "pytest-cov>=5",
 ]
+bench = [
+    "beautifulsoup4",
+    "langchain-text-splitters",
+    "semchunk",
+    "chonkie",
+    "tiktoken",
+    "datasketch",
+]
 lint = [
     "ruff==0.15.12",
     "mypy>=1.9",

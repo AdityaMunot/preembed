@@ -25,9 +25,9 @@ jobs:
       - name: Install lint tools
         run: python -m pip install "ruff==0.15.12" "mypy>=1.9"
       - name: Ruff check
-        run: python -m ruff check python tests examples
+        run: python -m ruff check python tests examples benchmarks
       - name: Ruff format check
-        run: python -m ruff format --check python tests examples
+        run: python -m ruff format --check python tests examples benchmarks
       - name: Mypy
         run: python -m mypy python
 
@@ -137,6 +137,28 @@ jobs:
           preembed export examples/sample_corpus -o chunks.jsonl --min-score 0.5
           python -c "import json; rows = [json.loads(l) for l in open('chunks.jsonl')]; assert rows and all({'text', 'score', 'source_document'} <= r.keys() for r in rows)"
           python examples/quickstart.py
+
+  benchmark-smoke:
+    name: Benchmark Smoke
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install and build
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Run benchmark smoke test
+        run: python benchmarks/run_benchmarks.py --docs 50 --repeats 1
 
   rust-tests:
     name: Rust Tests
