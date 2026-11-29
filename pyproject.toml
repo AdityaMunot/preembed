@@ -47,6 +47,13 @@ lint = [
     "ruff==0.15.12",
     "mypy>=1.9",
 ]
+langchain = [
+    "langchain-text-splitters>=0.3",
+    "langchain-core>=0.3",
+]
+llamaindex = [
+    "llama-index-core>=0.12",
+]
 
 [tool.setuptools.package-data]
 preembed = ["py.typed"]
@@ -56,6 +63,11 @@ manifest-path = "rust/Cargo.toml"
 python-source = "python"
 module-name = "preembed.preembed_core"
 features = ["pyo3/extension-module"]
+
+# The lint job installs only ruff and mypy; the optional frameworks may be absent.
+[[tool.mypy.overrides]]
+module = ["langchain_core.*", "langchain_text_splitters.*", "llama_index.*"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
