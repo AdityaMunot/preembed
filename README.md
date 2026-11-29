@@ -172,6 +172,7 @@ Drop-in splitters plus a dedupe/score filter for both frameworks (`pip install "
 # Core primitives
 clean_text(text: str, *, preserve_structure=False) -> str
 chunk_text(text: str, chunk_size=512, overlap=64, mode="word", tokenizer=None) -> list[str]
+chunk_spans(text: str, chunk_size=512, overlap=64, mode="word", tokenizer=None) -> list[tuple[int, int]]
 dedupe_chunks(chunks, return_stats=False, near_duplicate_threshold=0.9) -> list[str] | DedupeResult
 score_chunks(chunks, tokenizer=None) -> list[Chunk]
 
@@ -201,7 +202,7 @@ Chunk offsets (`start_offset`/`end_offset`) index into `clean_text(document, pre
 
 ## Benchmarks
 
-A reproducible benchmark against BeautifulSoup, LangChain, semchunk, chonkie, and datasketch, with speed and quality (duplicate removal, boilerplate leakage) results, lives in [benchmarks/](benchmarks/README.md). In short: cleaning and word chunking are the fastest tested, near-duplicate removal is far more thorough than exact-match baselines, and end-to-end runs are slower than a minimal bs4 + LangChain recipe because of that extra dedupe work.
+A reproducible benchmark against BeautifulSoup, LangChain, semchunk, chonkie, and datasketch, with speed and quality (duplicate removal, boilerplate leakage) results, lives in [benchmarks/](benchmarks/README.md). In short: cleaning and word chunking are the fastest tested; exact near-duplicate removal is far more thorough than exact-match baselines and ~13x faster than datasketch MinHash; end-to-end runs take ~1.3x a minimal bs4 + LangChain recipe while also deduplicating near copies and scoring every chunk.
 
 ```bash
 pip install -e ".[bench]"
