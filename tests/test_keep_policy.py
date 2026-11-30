@@ -215,7 +215,7 @@ def test_cli_group_skips_older_versions(tmp_path: Path, capsys):
 
     out = capsys.readouterr().out
     assert code == 0
-    assert "superseded docs:    2 older versions skipped" in out
+    assert "superseded docs:    2 other versions skipped" in out
 
 
 def test_group_never_reads_superseded_files(tmp_path: Path, monkeypatch):

@@ -445,7 +445,7 @@ def _print_text_summary(summary: dict[str, Any]) -> None:
         lines.append(f"top warnings:       {top}")
     if summary["superseded_documents"]:
         lines.append(
-            f"superseded docs:    {summary['superseded_documents']} older versions "
+            f"superseded docs:    {summary['superseded_documents']} other versions "
             "skipped (--group)"
         )
     if summary["duplicates"]:
