@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import argparse
+import importlib
+import importlib.util
 import json
 import sys
 from collections import Counter
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from . import __version__
-from .pipeline import Pipeline, _is_supported_text_file
-from .types import Chunk, PipelineResult, Tokenizer
+from .pipeline import KEEP_POLICIES, KeepPolicy, Pipeline, _is_supported_text_file
+from .types import Chunk, DuplicateInfo, PipelineResult, Tokenizer
 
 EXIT_OK = 0
 EXIT_THRESHOLD = 1
@@ -20,6 +23,7 @@ EXIT_USAGE = 2
 _WORST_CHUNK_COUNT = 5
 _PREVIEW_CHARS = 80
 _TOP_WARNING_COUNT = 5
+_NEAR_DUPLICATE_COUNT = 5
 
 
 def _positive_int(value: str) -> int:
@@ -81,6 +85,27 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
         help=(
             "measure chunk size and token counts with a real tokenizer, e.g. "
             "tiktoken:cl100k_base (requires `pip install tiktoken`); default: words"
+        ),
+    )
+    parser.add_argument(
+        "--keep",
+        metavar="POLICY",
+        default="first",
+        help=(
+            "which copy dedupe keeps: first (input order), newest or oldest (file "
+            "modification time), or a custom function as FILE.py:FUNCTION or "
+            "MODULE:FUNCTION that takes a preembed.DocumentInfo and returns a "
+            "sort key, highest kept (default: first)"
+        ),
+    )
+    parser.add_argument(
+        "--group",
+        metavar="FUNCTION",
+        default=None,
+        help=(
+            "FILE.py:FUNCTION or MODULE:FUNCTION mapping a preembed.DocumentInfo "
+            "to a key; files sharing a key are versions of one document and only "
+            "the one --keep prefers is processed"
         ),
     )
 
@@ -188,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         tokenizer = _load_tokenizer(args.tokenizer)
+        keep = _load_keep(args.keep)
+        group = _load_function(args.group, "--group") if args.group else None
     except ValueError as exc:
         return _usage_error(str(exc))
 
@@ -198,6 +225,8 @@ def main(argv: list[str] | None = None) -> int:
         dedupe=not args.no_dedupe,
         score=True,
         tokenizer=tokenizer,
+        keep=keep,
+        group=group,
     )
     try:
         if args.command == "check":
@@ -230,6 +259,39 @@ def _load_tokenizer(spec: str | None) -> Tokenizer | None:
     return encode
 
 
+def _load_keep(spec: str) -> KeepPolicy:
+    if spec in KEEP_POLICIES:
+        return spec
+    return _load_function(spec, "--keep", f"{', '.join(KEEP_POLICIES)}, ")
+
+
+def _load_function(spec: str, option: str, choices: str = "") -> Callable[..., Any]:
+    """Load FILE.py:FUNCTION or MODULE:FUNCTION for a CLI option."""
+    target, sep, name = spec.rpartition(":")
+    if not sep or not target or not name:
+        raise ValueError(
+            f"unsupported {option} {spec!r}; expected {choices}"
+            "FILE.py:FUNCTION, or MODULE:FUNCTION"
+        )
+    try:
+        if target.endswith(".py"):
+            module_spec = importlib.util.spec_from_file_location(
+                f"_preembed_{option.strip('-')}_policy", target
+            )
+            if module_spec is None or module_spec.loader is None:
+                raise ImportError(f"cannot import {target}")
+            module = importlib.util.module_from_spec(module_spec)
+            module_spec.loader.exec_module(module)
+        else:
+            module = importlib.import_module(target)
+    except Exception as exc:
+        raise ValueError(f"cannot load {option} {spec!r}: {exc}") from exc
+    function = getattr(module, name, None)
+    if not callable(function):
+        raise ValueError(f"{option} {spec!r}: {name!r} is not a function in {target}")
+    return function
+
+
 def _usage_error(message: str) -> int:
     print(f"preembed: error: {message}", file=sys.stderr)
     return EXIT_USAGE
@@ -239,6 +301,7 @@ def _run_check(args: argparse.Namespace, pipeline: Pipeline) -> int:
     result = pipeline.run(str(args.source))
     summary = _summarize(result, min_score=args.min_score)
     summary["source"] = str(args.source)
+    summary["keep"] = args.keep
     failures = _threshold_failures(
         summary,
         max_low_quality_ratio=args.max_low_quality_ratio,
@@ -289,7 +352,31 @@ def _summarize(result: PipelineResult, *, min_score: float) -> dict[str, Any]:
         "low_quality_ratio": low_quality_ratio,
         "warning_counts": dict(warning_counts.most_common(_TOP_WARNING_COUNT)),
         "pipeline_warnings": list(result.warnings),
+        "superseded_documents": len(result.superseded),
+        "superseded_examples": [
+            {"skipped": old, "kept": new}
+            for old, new in sorted(result.superseded.items())[:_NEAR_DUPLICATE_COUNT]
+        ],
+        "duplicates": dict(Counter(d.kind for d in result.duplicates)),
+        # Most different first: these copies disagree and are worth a look.
+        "near_duplicates": [
+            _duplicate_summary(d)
+            for d in sorted(
+                (d for d in result.duplicates if d.kind == "near_duplicate"),
+                key=lambda d: (d.similarity, d.removed.source_document),
+            )[:_NEAR_DUPLICATE_COUNT]
+        ],
         "worst_chunks": [_chunk_summary(chunk) for chunk in worst],
+    }
+
+
+def _duplicate_summary(duplicate: DuplicateInfo) -> dict[str, Any]:
+    return {
+        "similarity": round(duplicate.similarity, 4),
+        "kept": f"{duplicate.kept.source_document}#{duplicate.kept.chunk_index}",
+        "removed": (
+            f"{duplicate.removed.source_document}#{duplicate.removed.chunk_index}"
+        ),
     }
 
 
@@ -350,8 +437,30 @@ def _print_text_summary(summary: dict[str, Any]) -> None:
     if summary["warning_counts"]:
         top = ", ".join(f"{k}={v}" for k, v in summary["warning_counts"].items())
         lines.append(f"top warnings:       {top}")
+    if summary["superseded_documents"]:
+        lines.append(
+            f"superseded docs:    {summary['superseded_documents']} older versions "
+            "skipped (--group)"
+        )
+    if summary["duplicates"]:
+        kinds = summary["duplicates"]
+        lines.append(
+            f"duplicates removed: {kinds.get('exact', 0)} exact, "
+            f"{kinds.get('normalized', 0)} formatting-only, "
+            f"{kinds.get('near_duplicate', 0)} near (content differs)"
+        )
     for warning in summary["pipeline_warnings"]:
         lines.append(f"pipeline warning:   {warning}")
+    if summary["near_duplicates"]:
+        lines.append("")
+        lines.append(
+            f"near duplicates, most different first (--keep {summary['keep']}):"
+        )
+        for pair in summary["near_duplicates"]:
+            lines.append(
+                f"  {pair['similarity']:.2f}  kept {pair['kept']}"
+                f"  removed {pair['removed']}"
+            )
     if summary["worst_chunks"]:
         lines.append("")
         lines.append("worst chunks:")
