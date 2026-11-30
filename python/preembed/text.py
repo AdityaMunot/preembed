@@ -504,10 +504,11 @@ def _trim_front(
             high = middle
         else:
             low = middle + 1
-    if budget.has_offsets:
-        # Offset estimates can undercount a suffix encoded on its own; confirm exactly so
-        # the overlap limit holds, dropping leading words until it does (usually 0-1).
-        while low < len(words) and budget.exact(words[low:] + extra) > limit:
+    if budget.has_offsets and not extra:
+        # Overlap tails: offset estimates can undercount a suffix encoded on its own, so
+        # confirm exactly, dropping leading words until it fits (usually 0-1 times).
+        # Calls with `extra` size the next chunk, which is verified exactly when emitted.
+        while low < len(words) and budget.exact(words[low:]) > limit:
             low += 1
     return words[low:]
 

@@ -73,47 +73,47 @@ documents, 21.5 MB, 2.44M words after cleaning. Median of 3 runs after 1 warmup.
 
 | implementation | median (s) | MB/s |
 |---|---:|---:|
-| preembed `clean_text` | 0.057 | 379 |
-| preembed `clean_text(preserve_structure=True)` | 0.064 | 339 |
-| stdlib regex (script/style + tags) | 0.319 | 67 |
-| BeautifulSoup (`html.parser`) `get_text` | 0.510 | 42 |
+| preembed `clean_text` | 0.058 | 371 |
+| preembed `clean_text(preserve_structure=True)` | 0.071 | 301 |
+| stdlib regex (script/style + tags) | 0.351 | 61 |
+| BeautifulSoup (`html.parser`) `get_text` | 0.588 | 37 |
 
 ### Chunking, word units (256 words, overlap 32)
 
 | implementation | unit | median (s) | MB/s | chunks | mean words | max words |
 |---|---|---:|---:|---:|---:|---:|
-| preembed `chunk_text` | 256 words | 0.041 | 507 | 12530 | 222 | 256 |
-| LangChain `RecursiveCharacterTextSplitter` | 2163 chars | 0.054 | 381 | 11717 | 220 | 314 |
-| semchunk (word counter) | 256 words | 0.729 | 28 | 16352 | 169 | 249 |
-| chonkie `TokenChunker(word)` | 256 words | 0.356 | 58 | 10981 | 251 | 294 |
-| chonkie `RecursiveChunker(word)`, no overlap | 256 words | 0.170 | 122 | 11253 | 217 | 265 |
+| preembed `chunk_text` | 256 words | 0.044 | 470 | 12530 | 222 | 256 |
+| LangChain `RecursiveCharacterTextSplitter` | 2163 chars | 0.058 | 355 | 11717 | 220 | 314 |
+| semchunk (word counter) | 256 words | 0.843 | 25 | 16352 | 169 | 249 |
+| chonkie `TokenChunker(word)` | 256 words | 0.402 | 51 | 10981 | 250 | 294 |
+| chonkie `RecursiveChunker(word)`, no overlap | 256 words | 0.211 | 98 | 11253 | 217 | 265 |
 
 ### Chunking, token units (cl100k_base, 256 tokens, overlap 32, first 100 documents)
 
 | implementation | median (s) | MB/s | chunks | mean tokens | max tokens |
 |---|---:|---:|---:|---:|---:|
-| preembed `chunk_text(mode="token")` | 0.189 | 5.8 | 1290 | 234 | 256 |
-| LangChain recursive (tiktoken) | 0.164 | 6.7 | 1223 | 222 | 255 |
-| semchunk (tiktoken) | 0.065 | 16.8 | 1834 | 165 | 211 |
-| chonkie `TokenChunker` (tiktoken) | 0.065 | 16.9 | 1228 | 246 | 256 |
+| preembed `chunk_text(mode="token")` | 0.226 | 4.9 | 1289 | 234 | 256 |
+| LangChain recursive (tiktoken) | 0.190 | 5.8 | 1223 | 222 | 255 |
+| semchunk (tiktoken) | 0.068 | 16.0 | 1834 | 165 | 211 |
+| chonkie `TokenChunker` (tiktoken) | 0.073 | 15.1 | 1228 | 246 | 256 |
 
 ### Dedupe (12530 preembed chunks)
 
 | implementation | median (s) | removed |
 |---|---:|---:|
-| preembed `dedupe_chunks` (exact + normalized + near @ 0.9) | 0.251 | 1886 |
+| preembed `dedupe_chunks` (exact + normalized + near @ 0.9) | 0.293 | 1886 |
 | preembed `dedupe_chunks` (exact only) | 0.030 | 1414 |
-| Python `dict.fromkeys` (exact) | 0.0006 | 1414 |
-| Python set, casefold + whitespace normalized | 0.098 | 1414 |
-| datasketch `MinHashLSH` (3-gram, 128 perm, 0.9) | 3.325 | 1813 |
+| Python `dict.fromkeys` (exact) | 0.0007 | 1414 |
+| Python set, casefold + whitespace normalized | 0.106 | 1414 |
+| datasketch `MinHashLSH` (3-gram, 128 perm, 0.9) | 3.822 | 1813 |
 
 ### End-to-end (2000 files from disk)
 
 | pipeline | median (s) | MB/s | docs/s | output chunks |
 |---|---:|---:|---:|---:|
-| preembed `Pipeline.run` (clean + chunk + dedupe + score) | 0.820 | 26.3 | 2438 | 10644 |
-| bs4 + LangChain + exact dedupe | 0.636 | 33.8 | 3143 | 10849 |
-| bs4 (also drops nav/footer) + LangChain + exact dedupe | 0.640 | 33.7 | 3127 | 10825 |
+| preembed `Pipeline.run` (clean + chunk + dedupe + score) | 0.930 | 23.2 | 2151 | 10644 |
+| bs4 + LangChain + exact dedupe | 0.744 | 28.9 | 2689 | 10849 |
+| bs4 (also drops nav/footer) + LangChain + exact dedupe | 0.750 | 28.7 | 2666 | 10825 |
 
 ### Quality (synthetic ground truth; 100 exact, 100 reformatted, 100 near duplicates injected)
 
