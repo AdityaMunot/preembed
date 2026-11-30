@@ -416,7 +416,7 @@ def _chunk_spans_by_tokens(
 
         _emit_token_chunk(chunks, current, chunk_size, overlap, budget)
         tail = _trim_front(current, overlap, budget)
-        current = _trim_front(tail, chunk_size, budget, extra=unit_words)
+        current = _fit_overlap(tail, unit_words, chunk_size, overlap, budget)
         current.extend(unit_words)
         current_count = budget.count(current)
 
@@ -480,10 +480,29 @@ def _split_words_by_token_count(
             break
 
         tail = _trim_front(words[start + 1 : end], overlap, budget)
-        fitted = _trim_front(tail, chunk_size, budget, extra=[words[end]])
+        fitted = _fit_overlap(tail, [words[end]], chunk_size, overlap, budget)
         start = end - len(fitted)
 
     return chunks
+
+
+def _fit_overlap(
+    tail: list[_Span],
+    following: list[_Span],
+    chunk_size: int,
+    overlap: int,
+    budget: _TokenBudget,
+) -> list[_Span]:
+    """Shorten an overlap ``tail`` so it plus ``following`` fits in ``chunk_size``.
+
+    Dropping leading words can make the remaining text tokenize to more tokens on its
+    own, so a shortened tail is re-checked against the overlap limit.
+    """
+    fitted = _trim_front(tail, chunk_size, budget, extra=following)
+    if len(fitted) < len(tail):
+        while fitted and budget.exact(fitted) > overlap:
+            fitted = fitted[1:]
+    return fitted
 
 
 def _trim_front(

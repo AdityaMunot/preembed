@@ -307,3 +307,30 @@ def test_token_overlap_limit_holds_with_wrong_token_spans():
     )
 
     assert max(_overlap_token_counts(text, spans, len)) <= 6
+
+
+class _StartSensitiveTokenizer:
+    """One token per character, plus 5 when the text starts with "q".
+
+    The reported spans ignore that start cost, as a real tokenizer's offsets ignore
+    how a slice would tokenize on its own.
+    """
+
+    def __call__(self, text: str) -> list[str]:
+        return list(text) + (["!"] * 5 if text.startswith("q") else [])
+
+    def token_spans(self, text: str) -> list[tuple[int, int]]:
+        return [(i, i + 1) for i in range(len(text))]
+
+
+def test_overlap_limit_holds_when_fitting_drops_leading_words():
+    tokenizer = _StartSensitiveTokenizer()
+    # The overlap tail "p q" fits (3 tokens). Fitting it before the next paragraph
+    # drops "p", and "q" alone costs 6 tokens, more than the overlap of 3.
+    text = "aaaaaaaaaaaaaaa p q\n\n" + "b" * 17
+
+    spans = chunk_spans(text, 20, 3, mode="token", tokenizer=tokenizer)
+
+    overlaps = _overlap_token_counts(text, spans, lambda part: len(tokenizer(part)))
+    assert all(count <= 3 for count in overlaps)
+    assert all(len(tokenizer(text[a:b])) <= 20 for a, b in spans)
