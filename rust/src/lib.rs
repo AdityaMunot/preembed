@@ -1,5 +1,5 @@
-pub mod clean;
 pub mod chunk;
+pub mod clean;
 pub mod dedupe;
 pub mod error;
 mod fasthash;
@@ -35,26 +35,43 @@ fn validate_chunk_config(chunk_size: usize, overlap: usize) -> PyResult<()> {
         return Err(PreembedError::InvalidConfig {
             field: "chunk_size".into(),
             message: "must be greater than 0".into(),
-        }.into());
+        }
+        .into());
     }
     if overlap >= chunk_size {
         return Err(PreembedError::InvalidConfig {
             field: "overlap".into(),
             message: format!("overlap ({overlap}) must be smaller than chunk_size ({chunk_size})"),
-        }.into());
+        }
+        .into());
     }
     Ok(())
 }
 
 #[pyfunction]
-fn chunk_text(text: &str, chunk_size: usize, overlap: usize, preserve_headings: bool) -> PyResult<Vec<String>> {
+fn chunk_text(
+    text: &str,
+    chunk_size: usize,
+    overlap: usize,
+    preserve_headings: bool,
+) -> PyResult<Vec<String>> {
     validate_chunk_config(chunk_size, overlap)?;
-    Ok(chunk::chunk_text(text, chunk_size, overlap, preserve_headings))
+    Ok(chunk::chunk_text(
+        text,
+        chunk_size,
+        overlap,
+        preserve_headings,
+    ))
 }
 
 /// Chunk boundaries as Python (code point) offsets into `text`.
 #[pyfunction]
-fn chunk_text_spans(text: &str, chunk_size: usize, overlap: usize, preserve_headings: bool) -> PyResult<Vec<(usize, usize)>> {
+fn chunk_text_spans(
+    text: &str,
+    chunk_size: usize,
+    overlap: usize,
+    preserve_headings: bool,
+) -> PyResult<Vec<(usize, usize)>> {
     validate_chunk_config(chunk_size, overlap)?;
     let spans = chunk::chunk_spans(text, chunk_size, overlap, preserve_headings);
     if text.is_ascii() {
@@ -62,18 +79,28 @@ fn chunk_text_spans(text: &str, chunk_size: usize, overlap: usize, preserve_head
     }
     // Map byte offsets to code point offsets in one forward pass; span starts and ends
     // are both non-decreasing.
-    let mut boundaries: Vec<usize> = spans.iter().flat_map(|&(start, end)| [start, end]).collect();
+    let mut boundaries: Vec<usize> = spans
+        .iter()
+        .flat_map(|&(start, end)| [start, end])
+        .collect();
     boundaries.sort_unstable();
     boundaries.dedup();
     let mut code_points = std::collections::HashMap::with_capacity(boundaries.len());
     let mut next = boundaries.iter().peekable();
-    for (count, (byte, _)) in text.char_indices().chain(std::iter::once((text.len(), ' '))).enumerate() {
+    for (count, (byte, _)) in text
+        .char_indices()
+        .chain(std::iter::once((text.len(), ' ')))
+        .enumerate()
+    {
         while next.peek().is_some_and(|&&b| b == byte) {
             code_points.insert(byte, count);
             next.next();
         }
     }
-    Ok(spans.into_iter().map(|(start, end)| (code_points[&start], code_points[&end])).collect())
+    Ok(spans
+        .into_iter()
+        .map(|(start, end)| (code_points[&start], code_points[&end]))
+        .collect())
 }
 
 #[pyfunction]
@@ -89,7 +116,8 @@ fn dedupe_chunks(
         return Err(PreembedError::InvalidConfig {
             field: "near_duplicate_threshold".into(),
             message: format!("must be between 0 and 1, got {near_duplicate_threshold}"),
-        }.into());
+        }
+        .into());
     }
     let result = dedupe::dedupe_chunks_with_config(
         &chunks,
@@ -119,14 +147,20 @@ fn dedupe_chunks(
     Ok(output.into_any().unbind())
 }
 
-fn duplicate_groups_to_py(py: Python<'_>, groups: Vec<dedupe::DuplicateGroup>) -> PyResult<Py<PyAny>> {
+fn duplicate_groups_to_py(
+    py: Python<'_>,
+    groups: Vec<dedupe::DuplicateGroup>,
+) -> PyResult<Py<PyAny>> {
     let output = PyList::empty(py);
 
     for group in groups {
         let item = PyDict::new(py);
         item.set_item("retained_index", group.retained_index)?;
         item.set_item("retained_chunk", group.retained_chunk)?;
-        item.set_item("duplicates", duplicate_metadata_to_py(py, group.duplicates)?)?;
+        item.set_item(
+            "duplicates",
+            duplicate_metadata_to_py(py, group.duplicates)?,
+        )?;
         output.append(item)?;
     }
 
@@ -338,14 +372,16 @@ mod tests {
         let scored = score::score_chunks(&chunks);
 
         assert!(scored[0].warnings.contains(&"boilerplate".to_string()));
-        assert!(scored[0].warnings.contains(&"duplicate_likelihood".to_string()));
+        assert!(scored[0]
+            .warnings
+            .contains(&"duplicate_likelihood".to_string()));
     }
 }
 
 #[cfg(test)]
 mod proptest_fuzz {
-    use proptest::prelude::*;
     use crate::{chunk, clean, dedupe, score};
+    use proptest::prelude::*;
 
     proptest! {
         #[test]

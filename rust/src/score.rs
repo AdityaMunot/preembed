@@ -20,7 +20,10 @@ pub struct ScoredChunk {
 }
 
 pub fn score_chunks(chunks: &[String]) -> Vec<ScoredChunk> {
-    let normalized_cache: Vec<String> = chunks.iter().map(|chunk| normalize_for_dedupe(chunk)).collect();
+    let normalized_cache: Vec<String> = chunks
+        .iter()
+        .map(|chunk| normalize_for_dedupe(chunk))
+        .collect();
     let mut normalized_counts: HashMap<&str, usize, FnvBuildHasher> = HashMap::default();
     for normalized in &normalized_cache {
         *normalized_counts.entry(normalized.as_str()).or_insert(0) += 1;
@@ -33,7 +36,11 @@ pub fn score_chunks(chunks: &[String]) -> Vec<ScoredChunk> {
         .collect()
 }
 
-fn score_chunk(chunk: &str, normalized: &str, normalized_counts: &HashMap<&str, usize, FnvBuildHasher>) -> ScoredChunk {
+fn score_chunk(
+    chunk: &str,
+    normalized: &str,
+    normalized_counts: &HashMap<&str, usize, FnvBuildHasher>,
+) -> ScoredChunk {
     let words: Vec<&str> = chunk.split_whitespace().collect();
     let token_count = words.len();
     let mut warnings = Vec::new();
@@ -65,9 +72,12 @@ fn score_chunk(chunk: &str, normalized: &str, normalized_counts: &HashMap<&str, 
         warnings.push("boilerplate".to_string());
     }
 
-    let raw_score =
-        length_score * LENGTH_WEIGHT + density_score * DENSITY_WEIGHT + duplicate_score * DUPLICATE_WEIGHT + structure_score * STRUCTURE_WEIGHT;
-    let score = ((raw_score - warning_penalty(&warnings)).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
+    let raw_score = length_score * LENGTH_WEIGHT
+        + density_score * DENSITY_WEIGHT
+        + duplicate_score * DUPLICATE_WEIGHT
+        + structure_score * STRUCTURE_WEIGHT;
+    let score =
+        ((raw_score - warning_penalty(&warnings)).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
 
     ScoredChunk {
         text: chunk.to_string(),
@@ -102,7 +112,8 @@ fn information_density_score(words: &[&str]) -> f64 {
     }
 
     let unique_ratio = unique.len() as f64 / words.len() as f64;
-    let average_word_length = words.iter().map(|word| word.chars().count()).sum::<usize>() as f64 / words.len() as f64;
+    let average_word_length =
+        words.iter().map(|word| word.chars().count()).sum::<usize>() as f64 / words.len() as f64;
     let length_factor = (average_word_length / 5.0).min(1.0);
 
     ((unique_ratio * 0.7) + (length_factor * 0.3)).clamp(0.0, 1.0)
@@ -147,8 +158,11 @@ fn has_markdown_heading(chunk: &str) -> bool {
 
 fn has_list_marker(chunk: &str) -> bool {
     chunk.split_whitespace().any(|word| {
-        word == "-" || word == "*"
-            || (word.ends_with('.') && word.len() > 1 && word[..word.len() - 1].chars().all(|c| c.is_ascii_digit()))
+        word == "-"
+            || word == "*"
+            || (word.ends_with('.')
+                && word.len() > 1
+                && word[..word.len() - 1].chars().all(|c| c.is_ascii_digit()))
     })
 }
 
@@ -163,7 +177,10 @@ fn looks_like_boilerplate(chunk: &str) -> bool {
         "contact",
         "copyright",
     ];
-    let matches = terms.iter().filter(|term| normalized.contains(**term)).count();
+    let matches = terms
+        .iter()
+        .filter(|term| normalized.contains(**term))
+        .count();
 
     matches >= BOILERPLATE_TERM_THRESHOLD
 }
@@ -191,9 +208,11 @@ mod equivalence {
         if words.is_empty() {
             return 0.0;
         }
-        let unique: std::collections::HashSet<String> = words.iter().map(|w| w.to_lowercase()).collect();
+        let unique: std::collections::HashSet<String> =
+            words.iter().map(|w| w.to_lowercase()).collect();
         let unique_ratio = unique.len() as f64 / words.len() as f64;
-        let average = words.iter().map(|w| w.chars().count()).sum::<usize>() as f64 / words.len() as f64;
+        let average =
+            words.iter().map(|w| w.chars().count()).sum::<usize>() as f64 / words.len() as f64;
         ((unique_ratio * 0.7) + ((average / 5.0).min(1.0) * 0.3)).clamp(0.0, 1.0)
     }
 
@@ -232,7 +251,9 @@ mod tests {
         )]);
 
         assert!(scored[0].score < 0.40);
-        assert!(scored[0].warnings.contains(&"low_information_density".to_string()));
+        assert!(scored[0]
+            .warnings
+            .contains(&"low_information_density".to_string()));
     }
 
     #[test]
@@ -254,7 +275,9 @@ mod tests {
         let scored = score_chunks(&chunks);
 
         assert!(scored[0].score < 0.60);
-        assert!(scored[0].warnings.contains(&"duplicate_likelihood".to_string()));
+        assert!(scored[0]
+            .warnings
+            .contains(&"duplicate_likelihood".to_string()));
     }
 
     #[test]
