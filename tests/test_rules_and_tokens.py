@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from preembed import (
+    chunk_spans,
     chunk_text,
     Pipeline,
     clean_text,
@@ -270,3 +271,39 @@ def test_tiktoken_fast_path_falls_back_on_lone_surrogates():
     fast = chunk_text(text, 5, 0, mode="token", tokenizer=encode)
 
     assert fast == chunk_text(text, 5, 0, mode="token", tokenizer=lambda s: encode(s))
+
+
+def _overlap_token_counts(text, spans, count):
+    return [
+        count(text[next_start:end])
+        for (_, end), (next_start, _) in zip(spans, spans[1:])
+        if next_start < end
+    ]
+
+
+def test_token_overlap_limit_holds_on_offset_fast_path():
+    tiktoken = pytest.importorskip("tiktoken")
+    encoding = tiktoken.get_encoding("cl100k_base")
+    text = "\n\n".join(
+        f"Section {i}: naïve café 🚀 " + "alpha beta gamma delta " * (i % 11 + 2)
+        for i in range(80)
+    )
+
+    for overlap in (1, 4, 12):
+        spans = chunk_spans(
+            text, 40, overlap, mode="token", tokenizer=encoding.encode_ordinary
+        )
+        overlaps = _overlap_token_counts(
+            text, spans, lambda s: len(encoding.encode_ordinary(s))
+        )
+        assert overlaps and max(overlaps) <= overlap
+
+
+def test_token_overlap_limit_holds_with_wrong_token_spans():
+    text = "\n\n".join("lorem ipsum dolor sit amet " * 4 for _ in range(30))
+
+    spans = chunk_spans(
+        text, 40, 6, mode="token", tokenizer=_CharSpanTokenizer(lie=True)
+    )
+
+    assert max(_overlap_token_counts(text, spans, len)) <= 6
