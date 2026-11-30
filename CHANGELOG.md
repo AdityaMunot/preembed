@@ -8,8 +8,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `OffsetTokenizer` protocol: tokenizers that also provide `token_spans(text)` let token mode count tokens per candidate chunk from one tokenization of the document.
 
 ### Changed
-- Token-mode chunking with tiktoken (`enc.encode_ordinary` / `enc.encode`) uses token offsets automatically: ~3x faster on the benchmark (within ~1.2x of LangChain). Every emitted chunk is still re-counted exactly, so budgets and exact-slice guarantees are unchanged; chunk boundaries can differ slightly from 0.2.0.
+- Token-mode chunking with tiktoken (`enc.encode_ordinary` / `enc.encode`) uses token offsets automatically: ~2.6x faster on the benchmark (within ~1.2x of LangChain). Every emitted chunk and every overlap is still counted exactly, so budgets and exact-slice guarantees are unchanged; chunk boundaries can differ slightly from 0.2.0.
 - Rust sources are formatted with `rustfmt`, and CI enforces `cargo fmt --check` and `cargo clippy --all-targets -D warnings`.
+
+### Removed
+- `Pipeline(report=...)`: the field was never read and had no effect.
+- CI "Security Audit" job (preembed has no runtime dependencies, so `pip-audit` only audited the CI runner) and "Benchmark Smoke" job (duplicated `tests/test_benchmarks.py`).
+- `tools/agents/` (the multi-agent orchestrator added in 0.2.0) was removed as a failed trial: it was never used for real work and was only ever exercised against a fake agent in its own tests. It also stays out of the library's scope.
 
 ## [0.2.0] - 2026-11-30
 

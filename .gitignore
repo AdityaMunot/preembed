@@ -31,11 +31,3 @@ benchmarks/.corpus/
 !.env.example
 .github/research/
 
-# Agent harness runtime state (tools/agents)
-tools/agents/state.sqlite
-tools/agents/state.lock
-tools/agents/reports/
-tools/agents/runs/
-tools/agents/.worktrees/
-tools/agents/.pytest_tmp/
-.agent-build/

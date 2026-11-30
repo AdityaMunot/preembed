@@ -11,7 +11,9 @@ pub struct CleanRule {
 pub fn apply_clean_rules(text: &str, rules: &[CleanRule]) -> String {
     let mut result = text.to_string();
     for rule in rules {
-        if let std::borrow::Cow::Owned(replaced) = rule.pattern.replace_all(&result, rule.replacement.as_str()) {
+        if let std::borrow::Cow::Owned(replaced) =
+            rule.pattern.replace_all(&result, rule.replacement.as_str())
+        {
             result = replaced;
         }
     }
@@ -43,18 +45,31 @@ mod tests {
     #[test]
     fn clean_rules_apply_in_order_with_capture_groups() {
         let rules = vec![
-            CleanRule { pattern: compile_pattern(r"Page \d+ of \d+").unwrap(), replacement: String::new() },
-            CleanRule { pattern: compile_pattern(r"(\w+)@example\.com").unwrap(), replacement: "$1@redacted".into() },
+            CleanRule {
+                pattern: compile_pattern(r"Page \d+ of \d+").unwrap(),
+                replacement: String::new(),
+            },
+            CleanRule {
+                pattern: compile_pattern(r"(\w+)@example\.com").unwrap(),
+                replacement: "$1@redacted".into(),
+            },
         ];
 
-        assert_eq!(apply_clean_rules("Page 2 of 9 mail bob@example.com", &rules), " mail bob@redacted");
+        assert_eq!(
+            apply_clean_rules("Page 2 of 9 mail bob@example.com", &rules),
+            " mail bob@redacted"
+        );
     }
 
     #[test]
     fn matching_rules_reports_all_matching_indices() {
-        let set = compile_pattern_set(&["(?i)impressum".into(), "cookie".into(), "nomatch".into()]).unwrap();
+        let set = compile_pattern_set(&["(?i)impressum".into(), "cookie".into(), "nomatch".into()])
+            .unwrap();
 
-        assert_eq!(matching_rules("Impressum and cookie banner", &set), vec![0, 1]);
+        assert_eq!(
+            matching_rules("Impressum and cookie banner", &set),
+            vec![0, 1]
+        );
     }
 
     #[test]
