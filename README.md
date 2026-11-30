@@ -204,7 +204,7 @@ Chunk offsets (`start_offset`/`end_offset`) index into `clean_text(document, pre
 
 ## Benchmarks
 
-A reproducible benchmark against BeautifulSoup, LangChain, semchunk, chonkie, and datasketch, with speed and quality (duplicate removal, boilerplate leakage) results, lives in [benchmarks/](benchmarks/README.md). In short: cleaning and word chunking are the fastest tested; exact near-duplicate removal is far more thorough than exact-match baselines and ~13x faster than datasketch MinHash; end-to-end runs take ~1.3x a minimal bs4 + LangChain recipe while also deduplicating near copies and scoring every chunk.
+A reproducible benchmark against BeautifulSoup, LangChain, semchunk, chonkie, and datasketch, with speed and quality (duplicate removal, boilerplate leakage) results, lives in [benchmarks/](benchmarks/README.md). In short: cleaning and word chunking are the fastest tested; exact near-duplicate removal is far more thorough than exact-match baselines and ~13x faster than datasketch MinHash; end-to-end runs take ~1.1-1.3x a minimal bs4 + LangChain recipe while also deduplicating near copies and scoring every chunk.
 
 ```bash
 pip install -e ".[bench]"
