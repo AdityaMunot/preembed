@@ -184,7 +184,7 @@ def baseline_pipeline(
     seen: set[str] = set()
     for document in load_folder(source):
         text = document.text
-        if document.name.lower().endswith((".html", ".htm")):
+        if document.name.lower().endswith((".html", ".htm", ".xhtml")):
             text = bs4_clean(comp.bs4, text, drop_tags)
         for chunk in splitter.split_text(text):
             if dedupe:
