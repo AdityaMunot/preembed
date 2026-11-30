@@ -203,3 +203,16 @@ def test_real_docs_benchmark_rejects_missing_query_version(
 
     assert real_docs.main([str(tmp_path), "--latest", "edge"]) == 2
     assert "no queries" in capsys.readouterr().err
+
+
+def test_real_docs_redundancy_counts_only_returned_results(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    real_docs = importlib.import_module("real_docs")
+    text = "alpha beta gamma delta epsilon zeta"
+    chunks = [("v1/en/a.mdx", text), ("v2/en/a.mdx", text)]
+
+    metrics = real_docs.retrieval_metrics(chunks, [("alpha beta", "a.mdx")], 5)
+
+    assert metrics["redundant_share_top_k"] == 0.5

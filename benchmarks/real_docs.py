@@ -215,9 +215,10 @@ def retrieval_metrics(
     chunks: Chunks, queries: list[tuple[str, str]], k: int
 ) -> dict[str, float]:
     index = BM25(chunks)
-    hits = redundant = distinct = 0
+    hits = redundant = distinct = returned = 0
     for query, gold in queries:
         top = index.top(query, k)
+        returned += len(top)
         pages = [page_of(chunks[i][0]) for i in top]
         hits += gold in pages
         distinct += len(set(pages))
@@ -232,7 +233,7 @@ def retrieval_metrics(
     n = max(1, len(queries))
     return {
         "hit_at_k": hits / n,
-        "redundant_share_top_k": redundant / (n * k),
+        "redundant_share_top_k": redundant / max(1, returned),
         "distinct_pages_top_k": distinct / n,
     }
 
