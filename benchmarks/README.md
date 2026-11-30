@@ -175,7 +175,10 @@ python benchmarks/real_docs.py crewAI/docs --lang en
   overlap 64, on the raw files; LangChain's output plus an exact content hash;
   LangChain's output plus datasketch `MinHashLSH` (5-word shingles, 128 perm,
   0.9); preembed `Pipeline` with the same tokenizer (clean, chunk, dedupe,
-  score). Dedupe rows include the splitting time.
+  score). All recipes use `encode_ordinary`, so special-token text is plain
+  text. Dedupe rows include the splitting time. One timed run per recipe, so
+  timings vary by a few seconds between runs; chunk counts and retrieval
+  metrics are deterministic.
 - **Retrieval**: 208 queries, the frontmatter `description` of each latest
   (`edge`) page, with that page as the answer. BM25 over each recipe's chunks,
   top 5. *Redundant* = a result whose 5-word shingles have Jaccard >= 0.8 with
@@ -185,12 +188,12 @@ Same machine as above; llama-index-core 0.14.21. 12,915 files, 65 versions, 114.
 
 | recipe | seconds | chunks | tokens to embed | hit@5 | redundant in top-5 | distinct pages in top-5 |
 |---|---:|---:|---:|---:|---:|---:|
-| LangChain recursive splitter | 20.4 | 65,416 | 27.90M | 97% | 78% | 1.0 |
-| LlamaIndex SentenceSplitter | 26.8 | 70,216 | 27.97M | 97% | 78% | 1.0 |
-| chonkie TokenChunker | 12.2 | 63,689 | 29.37M | 97% | 78% | 1.0 |
-| LangChain + exact content-hash dedupe | 20.5 | 2,370 | 0.93M | 100% | 10% | 3.0 |
-| LangChain + datasketch MinHashLSH (0.9) | 34.5 | 2,221 | 0.86M | 100% | 5% | 3.2 |
-| preembed `Pipeline` | 27.1 | 2,101 | 0.80M | 100% | 6% | 3.2 |
+| LangChain recursive splitter | 20.3 | 65,416 | 27.90M | 97% | 78% | 1.0 |
+| LlamaIndex SentenceSplitter | 27.2 | 70,216 | 27.97M | 97% | 78% | 1.0 |
+| chonkie TokenChunker | 7.8 | 63,689 | 29.37M | 97% | 78% | 1.0 |
+| LangChain + exact content-hash dedupe | 20.4 | 2,370 | 0.93M | 100% | 10% | 3.0 |
+| LangChain + datasketch MinHashLSH (0.9) | 36.2 | 2,221 | 0.86M | 100% | 5% | 3.2 |
+| preembed `Pipeline` | 32.0 | 2,101 | 0.80M | 100% | 6% | 3.2 |
 
 Reading it:
 
@@ -204,7 +207,7 @@ Reading it:
   The splitter rows show the result.
 - **A plain content hash gets most of the way.** It is worth adding to any
   pipeline. preembed keeps 11% fewer chunks than the exact hash (near-identical
-  pages across releases) and 5% fewer than MinHash, which it beats on time
+  pages across releases) and 5% fewer than MinHash, in a little less time,
   while also cleaning and scoring. Its near-dedupe is exact; MinHash is
   approximate.
 - preembed is slower than chonkie's splitter alone: it also cleans, verifies

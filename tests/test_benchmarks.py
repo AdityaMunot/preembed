@@ -166,8 +166,8 @@ def test_real_docs_benchmark_dedupes_versioned_folder(
     pytest.importorskip("tiktoken")
     monkeypatch.syspath_prepend(str(BENCH_DIR))
     real_docs = importlib.import_module("real_docs")
-    body = "Agents plan work and call tools to finish tasks reliably. " * 30
-    for version in ("v1", "v2", "edge"):
+    body = "Agents plan work and call tools to finish <|endoftext|> tasks. " * 30
+    for version in ("v1", "v2", "edge", ".drafts"):
         page = tmp_path / version / "en" / "concepts" / "agents.mdx"
         page.parent.mkdir(parents=True)
         page.write_text(
@@ -189,3 +189,17 @@ def test_real_docs_benchmark_dedupes_versioned_folder(
     assert preembed_row["distinct_pages_top_k"] == 1.0
     assert preembed_row["redundant_share_top_k"] == 0.0
     assert "3 en files, 3 versions" in capsys.readouterr().out
+
+
+def test_real_docs_benchmark_rejects_missing_query_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys
+):
+    pytest.importorskip("tiktoken")
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    real_docs = importlib.import_module("real_docs")
+    page = tmp_path / "v1" / "en" / "intro.mdx"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ndescription: An intro page for agents\n---\nBody.")
+
+    assert real_docs.main([str(tmp_path), "--latest", "edge"]) == 2
+    assert "no queries" in capsys.readouterr().err

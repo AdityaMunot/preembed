@@ -40,7 +40,15 @@ _REDUNDANT_JACCARD = 0.8
 
 
 def load_docs(root: Path, lang: str) -> list[tuple[str, str]]:
-    files = sorted(p for p in root.glob(f"*/{lang}/**/*.mdx") if p.is_file())
+    # Select with Pipeline's own traversal (hidden paths, depth limit) so every
+    # recipe, including preembed, gets exactly the same files.
+    from preembed.pipeline import _list_folder
+
+    files = [
+        p
+        for p in _list_folder(root)[0]
+        if p.suffix == ".mdx" and p.relative_to(root).parts[1:2] == (lang,)
+    ]
     return [
         (
             p.relative_to(root).as_posix(),
@@ -72,9 +80,11 @@ def exact_content_dedupe(chunks: Chunks) -> Chunks:
 
 
 def build_recipes(
-    docs: list[tuple[str, str]], args: argparse.Namespace, encode, notes: list[str]
+    docs: list[tuple[str, str]], args: argparse.Namespace, encoding, notes: list[str]
 ) -> dict[str, Recipe]:
+    # Every recipe treats special-token text such as "<|endoftext|>" as plain text.
     size, overlap = args.chunk_size, args.overlap
+    encode = encoding.encode_ordinary
     recipes: dict[str, Recipe] = {}
     langchain_cache: Chunks = []
 
@@ -83,7 +93,10 @@ def build_recipes(
 
         def langchain() -> Chunks:
             splitter = RecursiveCharacterTextSplitter.from_tiktoken_encoder(
-                encoding_name="cl100k_base", chunk_size=size, chunk_overlap=overlap
+                encoding_name="cl100k_base",
+                chunk_size=size,
+                chunk_overlap=overlap,
+                disallowed_special=(),
             )
             langchain_cache[:] = [
                 (path, c) for path, text in docs for c in splitter.split_text(text)
@@ -99,7 +112,9 @@ def build_recipes(
         from llama_index.core.node_parser import SentenceSplitter
 
         def llamaindex() -> Chunks:
-            splitter = SentenceSplitter(chunk_size=size, chunk_overlap=overlap)
+            splitter = SentenceSplitter(
+                chunk_size=size, chunk_overlap=overlap, tokenizer=encode
+            )
             nodes = splitter.get_nodes_from_documents(
                 [Document(text=text, metadata={"path": p}) for p, text in docs]
             )
@@ -110,11 +125,14 @@ def build_recipes(
         notes.append("llama-index-core not installed: LlamaIndex row skipped.")
 
     try:
-        from chonkie import TokenChunker
+        import chonkie as chonkie_module
+        from run_benchmarks import _ordinary_chonkie_tokenizer
 
         def chonkie() -> Chunks:
-            chunker = TokenChunker(
-                tokenizer="cl100k_base", chunk_size=size, chunk_overlap=overlap
+            chunker = chonkie_module.TokenChunker(
+                tokenizer=_ordinary_chonkie_tokenizer(chonkie_module, encoding),
+                chunk_size=size,
+                chunk_overlap=overlap,
             )
             return [(p, c.text) for p, text in docs for c in chunker.chunk(text)]
 
@@ -235,7 +253,8 @@ def main(argv: list[str] | None = None) -> int:
     except ImportError:
         print("tiktoken is required: pip install tiktoken", file=sys.stderr)
         return 2
-    encode = tiktoken.get_encoding("cl100k_base").encode_ordinary
+    encoding = tiktoken.get_encoding("cl100k_base")
+    encode = encoding.encode_ordinary
 
     docs = load_docs(args.root, args.lang)
     if not docs:
@@ -247,11 +266,18 @@ def main(argv: list[str] | None = None) -> int:
             match = _DESCRIPTION.search(text)
             if match and len(match.group(1).split()) >= 4:
                 queries.append((match.group(1), page_of(path)))
+    if not queries:
+        print(
+            f"no queries: no {args.latest}/{args.lang} page has a frontmatter "
+            "description of at least 4 words (see --latest)",
+            file=sys.stderr,
+        )
+        return 2
 
     notes: list[str] = []
     rows = []
     seconds_by_recipe: dict[str, float] = {}
-    for name, (recipe, base) in build_recipes(docs, args, encode, notes).items():
+    for name, (recipe, base) in build_recipes(docs, args, encoding, notes).items():
         start = time.perf_counter()
         chunks = recipe()
         seconds = time.perf_counter() - start
