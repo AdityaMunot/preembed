@@ -158,3 +158,34 @@ def test_benchmark_loader_matches_pipeline_suffixes(bench):
 
     corpus, _ = bench
     assert corpus.SUPPORTED_SUFFIXES == _SUPPORTED_SUFFIXES
+
+
+def test_real_docs_benchmark_dedupes_versioned_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys
+):
+    pytest.importorskip("tiktoken")
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    real_docs = importlib.import_module("real_docs")
+    body = "Agents plan work and call tools to finish tasks reliably. " * 30
+    for version in ("v1", "v2", "edge"):
+        page = tmp_path / version / "en" / "concepts" / "agents.mdx"
+        page.parent.mkdir(parents=True)
+        page.write_text(
+            f"---\ndescription: How agents plan and call tools\n---\n{body}",
+            encoding="utf-8",
+        )
+    out = tmp_path / "results.json"
+
+    assert (
+        real_docs.main(
+            [str(tmp_path), "--chunk-size", "64", "--overlap", "8", "--out", str(out)]
+        )
+        == 0
+    )
+
+    rows = {row["recipe"]: row for row in json.loads(out.read_text())["rows"]}
+    preembed_row = rows["preembed Pipeline"]
+    assert preembed_row["hit_at_k"] == 1.0
+    assert preembed_row["distinct_pages_top_k"] == 1.0
+    assert preembed_row["redundant_share_top_k"] == 0.0
+    assert "3 en files, 3 versions" in capsys.readouterr().out

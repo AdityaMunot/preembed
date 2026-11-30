@@ -155,10 +155,70 @@ No pipeline leaked `<script>` or `<style>` content.
 - Neither preembed nor the baselines remove cookie banners rendered as plain
   `<div>`s.
 
+## Real corpus: a versioned docs folder
+
+`real_docs.py` points each ingestion recipe at a real docs folder and measures
+what reaches the embedder and what a retriever hands back to the agent. The
+corpus is the crewAI docs at commit
+[`02b55fe`](https://github.com/crewAIInc/crewAI/tree/02b55fea7471c8f6f1efd3e9696ca29ddfab2313/docs):
+MDX pages, one folder per release, English only. That is what you index if you
+point a RAG agent at the repo's `docs/` folder.
+
+```bash
+git clone --filter=blob:none --sparse https://github.com/crewAIInc/crewAI.git
+git -C crewAI sparse-checkout set docs
+git -C crewAI checkout 02b55fea7471c8f6f1efd3e9696ca29ddfab2313
+python benchmarks/real_docs.py crewAI/docs --lang en
+```
+
+- **Recipes**: each library's standard splitter at 512 `cl100k_base` tokens,
+  overlap 64, on the raw files; LangChain's output plus an exact content hash;
+  LangChain's output plus datasketch `MinHashLSH` (5-word shingles, 128 perm,
+  0.9); preembed `Pipeline` with the same tokenizer (clean, chunk, dedupe,
+  score). Dedupe rows include the splitting time.
+- **Retrieval**: 208 queries, the frontmatter `description` of each latest
+  (`edge`) page, with that page as the answer. BM25 over each recipe's chunks,
+  top 5. *Redundant* = a result whose 5-word shingles have Jaccard >= 0.8 with
+  a higher-ranked result. *Distinct pages* ignores the version folder.
+
+Same machine as above; llama-index-core 0.14.21. 12,915 files, 65 versions, 114.8 MB.
+
+| recipe | seconds | chunks | tokens to embed | hit@5 | redundant in top-5 | distinct pages in top-5 |
+|---|---:|---:|---:|---:|---:|---:|
+| LangChain recursive splitter | 20.4 | 65,416 | 27.90M | 97% | 78% | 1.0 |
+| LlamaIndex SentenceSplitter | 26.8 | 70,216 | 27.97M | 97% | 78% | 1.0 |
+| chonkie TokenChunker | 12.2 | 63,689 | 29.37M | 97% | 78% | 1.0 |
+| LangChain + exact content-hash dedupe | 20.5 | 2,370 | 0.93M | 100% | 10% | 3.0 |
+| LangChain + datasketch MinHashLSH (0.9) | 34.5 | 2,221 | 0.86M | 100% | 5% | 3.2 |
+| preembed `Pipeline` | 27.1 | 2,101 | 0.80M | 100% | 6% | 3.2 |
+
+Reading it:
+
+- **Without dedupe, the agent mostly sees copies.** About 78% of top-5 results
+  repeat a higher-ranked result, so each answer is built from about one page
+  rendered in several versions. Embedding volume is about 35x larger (28M vs
+  0.8M tokens) and the index holds about 31x more vectors (65k vs 2.1k).
+- **Framework dedupe does not catch this.** LangChain `index()` and the
+  LlamaIndex docstore hash content *and* metadata. The source path is part of
+  the metadata, so the same page in two version folders is never a duplicate.
+  The splitter rows show the result.
+- **A plain content hash gets most of the way.** It is worth adding to any
+  pipeline. preembed keeps 11% fewer chunks than the exact hash (near-identical
+  pages across releases) and 5% fewer than MinHash, which it beats on time
+  while also cleaning and scoring. Its near-dedupe is exact; MinHash is
+  approximate.
+- preembed is slower than chonkie's splitter alone: it also cleans, verifies
+  every chunk's token count, dedupes and scores. It also reads files from
+  disk, while the other recipes get the text in memory.
+- BM25 rather than embeddings keeps the run deterministic and offline;
+  duplicates crowd an embedding retriever's top-k the same way, since copies
+  embed to the same vector.
+
 ## Caveats
 
 - **Synthetic data.** Vocabulary, layout and duplicate patterns are generated;
-  real corpora differ. Use `--source PATH` to measure your own documents (the
+  real corpora differ. See the real-corpus section above, or use `--source PATH`
+  to measure your own documents (the
   quality section needs ground truth and is skipped there).
 - **Single machine, single process.** Numbers come from one laptop run; expect
   different absolute values elsewhere. Nothing is parallelized.
