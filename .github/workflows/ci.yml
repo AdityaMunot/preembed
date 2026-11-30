@@ -182,7 +182,7 @@ jobs:
         run: python benchmarks/run_benchmarks.py --docs 50 --repeats 1
 
   rust-tests:
-    name: Rust Tests
+    name: Rust Tests and Lint
     runs-on: ubuntu-latest
 
     steps:
@@ -193,6 +193,16 @@ jobs:
           python-version: "3.14"
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rustfmt check
+        working-directory: rust
+        run: cargo fmt -- --check
+
+      - name: Clippy (all targets, warnings are errors)
+        working-directory: rust
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Run Rust tests
         working-directory: rust

@@ -5,7 +5,12 @@ pub type Span = (usize, usize);
 ///
 /// Each chunk is an exact slice of `text` from its first to its last word, so line breaks
 /// and code indentation inside a chunk are preserved.
-pub fn chunk_text(text: &str, chunk_size: usize, overlap: usize, preserve_headings: bool) -> Vec<String> {
+pub fn chunk_text(
+    text: &str,
+    chunk_size: usize,
+    overlap: usize,
+    preserve_headings: bool,
+) -> Vec<String> {
     chunk_spans(text, chunk_size, overlap, preserve_headings)
         .into_iter()
         .map(|(start, end)| text[start..end].to_string())
@@ -13,7 +18,12 @@ pub fn chunk_text(text: &str, chunk_size: usize, overlap: usize, preserve_headin
 }
 
 /// Byte ranges of the chunks `chunk_text` would return, in order.
-pub fn chunk_spans(text: &str, chunk_size: usize, overlap: usize, preserve_headings: bool) -> Vec<Span> {
+pub fn chunk_spans(
+    text: &str,
+    chunk_size: usize,
+    overlap: usize,
+    preserve_headings: bool,
+) -> Vec<Span> {
     let mut chunks = Vec::new();
     let mut current_words: Vec<Span> = Vec::new();
 
@@ -148,7 +158,10 @@ mod tests {
     fn overlap_is_trimmed_to_respect_chunk_size_across_units() {
         let chunks = chunk_text("one two three four\n\nfive six seven eight", 5, 4, true);
 
-        assert_eq!(chunks, vec!["one two three four", "four\n\nfive six seven eight"]);
+        assert_eq!(
+            chunks,
+            vec!["one two three four", "four\n\nfive six seven eight"]
+        );
         assert!(chunks.iter().all(|c| c.split_whitespace().count() <= 5));
     }
 

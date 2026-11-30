@@ -83,7 +83,10 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
             continue;
         }
 
-        let character = remaining.chars().next().expect("remaining text is not empty");
+        let character = remaining
+            .chars()
+            .next()
+            .expect("remaining text is not empty");
         output.push(character);
         index += character.len_utf8();
     }
@@ -105,8 +108,28 @@ fn tag_separator(tag: &str, keep_blocks: bool) -> &'static str {
 
     const LINE_TAGS: [&str; 4] = ["br", "li", "tr", "dt"];
     const BLOCK_TAGS: [&str; 22] = [
-        "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "table", "section", "article",
-        "header", "footer", "nav", "aside", "main", "pre", "blockquote", "hr", "dl",
+        "p",
+        "div",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "ul",
+        "ol",
+        "table",
+        "section",
+        "article",
+        "header",
+        "footer",
+        "nav",
+        "aside",
+        "main",
+        "pre",
+        "blockquote",
+        "hr",
+        "dl",
     ];
 
     if LINE_TAGS.iter().any(|t| name.eq_ignore_ascii_case(t)) {
@@ -119,13 +142,17 @@ fn tag_separator(tag: &str, keep_blocks: bool) -> &'static str {
 }
 
 const SCRIPT_TAGS: [&str; 2] = ["script", "style"];
-const NOISE_TAGS: [&str; 7] = ["script", "style", "noscript", "template", "svg", "nav", "footer"];
+const NOISE_TAGS: [&str; 7] = [
+    "script", "style", "noscript", "template", "svg", "nav", "footer",
+];
 
 fn noise_block_name(tag: &str) -> Option<&'static str> {
     if tag.trim_end().ends_with('/') {
         return None;
     }
-    NOISE_TAGS.into_iter().find(|name| is_opening_tag(tag, name))
+    NOISE_TAGS
+        .into_iter()
+        .find(|name| is_opening_tag(tag, name))
 }
 
 fn find_block_end(text: &str, start: usize, tag: &str) -> Option<usize> {
@@ -222,7 +249,10 @@ mod tests {
     fn structured_clean_turns_html_blocks_into_paragraphs() {
         let source = "<h1>Title</h1><p>Alpha <b>bold</b></p><script>x()</script><ul><li>one</li><li>two</li></ul>";
 
-        assert_eq!(clean_text_structured(source), "Title\n\nAlpha bold\n\none\ntwo");
+        assert_eq!(
+            clean_text_structured(source),
+            "Title\n\nAlpha bold\n\none\ntwo"
+        );
     }
 
     #[test]
@@ -249,7 +279,8 @@ mod tests {
 
     #[test]
     fn nested_noise_blocks_are_fully_removed() {
-        let source = "<template>hidden<template>nested</template>still hidden</template><p>Body</p>";
+        let source =
+            "<template>hidden<template>nested</template>still hidden</template><p>Body</p>";
 
         assert_eq!(clean_text(source), "Body");
         assert_eq!(
@@ -260,11 +291,17 @@ mod tests {
 
     #[test]
     fn script_ends_at_first_close_even_with_nested_looking_markup() {
-        assert_eq!(clean_text("<script>var s = '<script>';</script><p>Body</p>"), "Body");
+        assert_eq!(
+            clean_text("<script>var s = '<script>';</script><p>Body</p>"),
+            "Body"
+        );
     }
 
     #[test]
     fn flat_clean_is_unchanged() {
-        assert_eq!(clean_text("<h1>Title</h1><p>Alpha</p>\n\nBeta"), "Title Alpha Beta");
+        assert_eq!(
+            clean_text("<h1>Title</h1><p>Alpha</p>\n\nBeta"),
+            "Title Alpha Beta"
+        );
     }
 }
