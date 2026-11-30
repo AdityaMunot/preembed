@@ -266,3 +266,16 @@ def test_cli_policy_file_can_define_dataclasses(tmp_path: Path):
     )
 
     assert main(["check", str(tmp_path), "--keep", f"{policy}:rank"]) == 0
+
+
+def test_cli_export_prints_keep_fallback_warning(tmp_path: Path, capsys):
+    docs = _versioned_docs(tmp_path)
+    for page in docs.rglob("*.md"):
+        os.utime(page, (1_700_000_000, 1_700_000_000))
+
+    code = main(
+        ["export", str(docs), "--keep", "newest", "-o", str(tmp_path / "o.jsonl")]
+    )
+
+    assert code == 0
+    assert "warning: keep_policy_unreliable" in capsys.readouterr().err

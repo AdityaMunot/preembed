@@ -499,8 +499,12 @@ def _run_export(args: argparse.Namespace, pipeline: Pipeline) -> int:
         )
     output.parent.mkdir(parents=True, exist_ok=True)
     written = 0
+    superseded = 0
     with output.open("w", encoding="utf-8") as handle:
         for batch in pipeline.stream(str(args.source), batch_size=50):
+            for warning in batch.warnings:
+                print(f"preembed: warning: {warning}", file=sys.stderr)
+            superseded += len(batch.superseded)
             for chunk in batch.scored_chunks:
                 if (
                     args.min_score is not None
@@ -511,6 +515,8 @@ def _run_export(args: argparse.Namespace, pipeline: Pipeline) -> int:
                 handle.write(json.dumps(_chunk_record(chunk), ensure_ascii=False))
                 handle.write("\n")
                 written += 1
+    if superseded:
+        print(f"skipped {superseded} superseded documents (--group)", file=sys.stderr)
     print(f"wrote {written} chunks to {output}", file=sys.stderr)
     return EXIT_OK
 
