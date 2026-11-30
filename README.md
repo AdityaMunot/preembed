@@ -41,7 +41,7 @@ maturin develop --release
 
 ## Validate your corpus in 60 seconds
 
-No code required. Point the CLI at a folder of `.md`, `.txt`, `.html`, `.log`, `.json`, or `.csv` files:
+No code required. Point the CLI at a folder of `.md`, `.mdx`, `.rst`, `.adoc`, `.txt`, `.html`, `.log`, `.json`, `.csv`, or similar text files. Other files are skipped and counted in a `skipped_unsupported_files` warning:
 
 ```bash
 pip install preembed

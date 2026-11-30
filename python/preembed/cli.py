@@ -350,6 +350,8 @@ def _print_text_summary(summary: dict[str, Any]) -> None:
     if summary["warning_counts"]:
         top = ", ".join(f"{k}={v}" for k, v in summary["warning_counts"].items())
         lines.append(f"top warnings:       {top}")
+    for warning in summary["pipeline_warnings"]:
+        lines.append(f"pipeline warning:   {warning}")
     if summary["worst_chunks"]:
         lines.append("")
         lines.append("worst chunks:")

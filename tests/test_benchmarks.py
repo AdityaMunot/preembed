@@ -151,3 +151,10 @@ def test_token_benchmark_accepts_special_token_text(bench):
 
     assert rows
     assert all(row["max_units"] <= 32 for row in rows)
+
+
+def test_benchmark_loader_matches_pipeline_suffixes(bench):
+    from preembed.pipeline import _SUPPORTED_SUFFIXES
+
+    corpus, _ = bench
+    assert corpus.SUPPORTED_SUFFIXES == _SUPPORTED_SUFFIXES

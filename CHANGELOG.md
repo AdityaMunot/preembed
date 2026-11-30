@@ -4,6 +4,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Added
+- Folder loading reads docs-site formats: `.mdx`, `.rst`, `.adoc`/`.asciidoc`, `.org`, `.tex`, `.xhtml`, `.tsv`, and `.text`.
+- Folder runs report files they skip as a `skipped_unsupported_files: N (.ext=count, ...)` pipeline warning, shown by `preembed check`.
+
+### Fixed
+- Docs folders written in MDX (Mintlify, Docusaurus) were silently skipped: crewAI's docs loaded 6 of about 48,000 files.
+
 ## [0.3.0] - 2026-11-30
 
 ### Added
