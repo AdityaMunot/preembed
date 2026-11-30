@@ -281,7 +281,13 @@ def _load_function(spec: str, option: str, choices: str = "") -> Callable[..., A
             if module_spec is None or module_spec.loader is None:
                 raise ImportError(f"cannot import {target}")
             module = importlib.util.module_from_spec(module_spec)
-            module_spec.loader.exec_module(module)
+            # Registered first so dataclasses and similar can find their module.
+            sys.modules[module_spec.name] = module
+            try:
+                module_spec.loader.exec_module(module)
+            except BaseException:
+                del sys.modules[module_spec.name]
+                raise
         else:
             module = importlib.import_module(target)
     except Exception as exc:

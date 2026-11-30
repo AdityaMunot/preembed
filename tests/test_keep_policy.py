@@ -216,3 +216,53 @@ def test_cli_group_skips_older_versions(tmp_path: Path, capsys):
     out = capsys.readouterr().out
     assert code == 0
     assert "superseded docs:    2 older versions skipped" in out
+
+
+def test_group_never_reads_superseded_files(tmp_path: Path, monkeypatch):
+    import preembed.pipeline as pipeline_module
+
+    docs = _versioned_docs(tmp_path)
+    read = []
+    original = pipeline_module._read_text_file
+    monkeypatch.setattr(
+        pipeline_module,
+        "_read_text_file",
+        lambda path: read.append(path.relative_to(docs).as_posix()) or original(path),
+    )
+
+    Pipeline(keep=_version_key, group=_page).run(str(docs))
+
+    assert sorted(read) == ["v10/config.md", "zz-unique.md"]
+
+
+def test_stream_reports_true_kind_for_copies_of_removed_chunks(tmp_path: Path):
+    near = BASE.replace("step 3.", "stage 3.")
+    (tmp_path / "a.md").write_text(BASE)
+    (tmp_path / "b.md").write_text(near)  # near duplicate of a.md, same batch
+    (tmp_path / "c.md").write_text(near)  # exact copy of b.md, next batch
+
+    batches = list(
+        Pipeline(chunk_size=1000, overlap=0).stream(str(tmp_path), batch_size=2)
+    )
+
+    assert len(batches) == 2
+    [early], [late] = batches[0].duplicates, batches[1].duplicates
+    assert early.kind == late.kind == "near_duplicate"
+    assert late.similarity == early.similarity < 1.0
+    assert late.kept.source_document == "a.md"
+
+
+def test_cli_policy_file_can_define_dataclasses(tmp_path: Path):
+    (tmp_path / "a.md").write_text(BASE)
+    policy = tmp_path / "policy.py"
+    policy.write_text(
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n\n"
+        "@dataclass\n"
+        "class Rank:\n"
+        "    value: int\n\n"
+        "def rank(doc):\n"
+        "    return Rank(1).value\n"
+    )
+
+    assert main(["check", str(tmp_path), "--keep", f"{policy}:rank"]) == 0

@@ -104,7 +104,9 @@ class Pipeline:
         for doc_index, document in enumerate(documents):
             if progress:
                 progress("clean", doc_index + 1, len(documents))
-            chunks, metadata = self._chunk(document.name, self._prepare(document.text))
+            chunks, metadata = self._chunk(
+                document.name, self._prepare(document.read())
+            )
             all_chunks.extend(chunks)
             all_metadata.extend(metadata)
             chunk_document.extend([doc_index] * len(chunks))
@@ -219,9 +221,11 @@ class Pipeline:
         file_list = [file_list[i] for i in selected]
 
         total_files = len(file_list)
-        # Content hash -> metadata of the chunk kept for that content.
-        seen_raw: dict[bytes, ChunkMetadata] = {}
-        seen_norm: dict[bytes, ChunkMetadata] = {}
+        # Content hash -> (kept chunk, kind, similarity) to report when a later chunk
+        # matches it. Removed chunks are cached as aliases of their keeper, carrying
+        # the relationship found when they were removed.
+        seen_raw: dict[bytes, tuple[ChunkMetadata, str, float]] = {}
+        seen_norm: dict[bytes, tuple[ChunkMetadata, str, float]] = {}
 
         for batch_start in range(0, total_files, batch_size):
             batch_files = file_list[batch_start : batch_start + batch_size]
@@ -244,17 +248,16 @@ class Pipeline:
                 filtered_chunks = []
                 filtered_metadata = []
                 for chunk, meta in zip(batch_chunks, batch_metadata):
-                    kept_meta = seen_raw.get(_content_hash(chunk))
-                    kind = "exact"
-                    if kept_meta is None:
-                        kept_meta = seen_norm.get(_normalized_hash(chunk))
-                        kind = "normalized"
-                    if kept_meta is None:
+                    match = seen_raw.get(_content_hash(chunk))
+                    if match is None:
+                        match = seen_norm.get(_normalized_hash(chunk))
+                    if match is None:
                         filtered_chunks.append(chunk)
                         filtered_metadata.append(meta)
                     else:
+                        kept_meta, kind, similarity = match
                         batch_duplicates.append(
-                            DuplicateInfo(kind, 1.0, removed=meta, kept=kept_meta)
+                            DuplicateInfo(kind, similarity, meta, kept_meta)
                         )
                 batch_chunks = filtered_chunks
                 batch_metadata = filtered_metadata
@@ -267,8 +270,10 @@ class Pipeline:
                     progress("dedupe", batch_num, total_batches)
                 dedupe_result = dedupe_chunks(batch_chunks, return_stats=True)
                 keeper = list(range(len(batch_chunks)))
+                relation = [("exact", 1.0)] * len(batch_chunks)
                 for entry in dedupe_result.duplicate_metadata:
                     keeper[entry["index"]] = entry["retained_index"]
+                    relation[entry["index"]] = (entry["kind"], entry["similarity"])
                     batch_duplicates.append(
                         DuplicateInfo(
                             kind=entry["kind"],
@@ -281,8 +286,15 @@ class Pipeline:
                 # filter them as well.
                 for i, chunk in enumerate(batch_chunks):
                     kept_meta = batch_metadata[keeper[i]]
-                    seen_raw.setdefault(_content_hash(chunk), kept_meta)
-                    seen_norm.setdefault(_normalized_hash(chunk), kept_meta)
+                    kind, similarity = relation[i]
+                    # A normalized-hash match differs from this chunk in formatting.
+                    norm_kind = "normalized" if kind == "exact" else kind
+                    seen_raw.setdefault(
+                        _content_hash(chunk), (kept_meta, kind, similarity)
+                    )
+                    seen_norm.setdefault(
+                        _normalized_hash(chunk), (kept_meta, norm_kind, similarity)
+                    )
                 batch_metadata = [
                     batch_metadata[i] for i in dedupe_result.retained_indices
                 ]
@@ -478,8 +490,15 @@ class Pipeline:
 @dataclass(slots=True)
 class _Document:
     name: str
-    text: str
+    # None for files; read on demand so superseded versions are never loaded.
+    text: str | None = None
     path: Path | None = None
+
+    def read(self) -> str:
+        if self.text is not None:
+            return self.text
+        assert self.path is not None
+        return _read_text_file(self.path)
 
     def info(self) -> DocumentInfo:
         if self.path is None:
@@ -499,17 +518,12 @@ def _load_documents(source: str) -> tuple[list[_Document], Counter[str]]:
     path = Path(source)
 
     if path.exists() and path.is_file():
-        document = _Document(name=path.name, text=_read_text_file(path), path=path)
-        return [document], Counter()
+        return [_Document(name=path.name, path=path)], Counter()
 
     if path.exists() and path.is_dir():
         files, skipped = _list_folder(path)
         documents = [
-            _Document(
-                name=file.relative_to(path).as_posix(),
-                text=_read_text_file(file),
-                path=file,
-            )
+            _Document(name=file.relative_to(path).as_posix(), path=file)
             for file in files
         ]
         return documents, skipped
