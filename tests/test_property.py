@@ -158,3 +158,37 @@ def test_token_chunks_are_source_slices_within_budget(
     for chunk in chunks:
         assert chunk in text
         assert len(chunk) <= chunk_size
+
+
+@given(
+    text=_STRUCTURED_TEXT,
+    chunk_size=st.integers(min_value=2, max_value=60),
+    overlap=st.integers(min_value=0, max_value=59),
+    stride=st.integers(min_value=1, max_value=5),
+)
+@settings(max_examples=200)
+def test_token_budget_holds_even_with_wrong_token_spans(
+    text: str, chunk_size: int, overlap: int, stride: int
+):
+    assume(overlap < chunk_size)
+
+    class WrongSpans:
+        def __call__(self, value: str) -> list[str]:
+            return list(value)
+
+        def token_spans(self, value: str) -> list[tuple[int, int]]:
+            return [
+                (i, min(i + stride, len(value))) for i in range(0, len(value), stride)
+            ]
+
+    chunks = chunk_text(
+        text,
+        chunk_size=chunk_size,
+        overlap=overlap,
+        mode="token",
+        tokenizer=WrongSpans(),
+    )
+
+    for chunk in chunks:
+        assert chunk in text
+        assert len(chunk) <= chunk_size

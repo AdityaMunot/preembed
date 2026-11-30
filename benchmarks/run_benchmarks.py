@@ -451,8 +451,9 @@ def bench_token_chunking(
     ]
     notes = [
         f"Token mode on the first {len(texts)} documents, cl100k_base, "
-        f"{chunk_size} tokens, overlap {overlap}. preembed's token mode runs in "
-        "Python and re-tokenizes candidate chunks, so it is not Rust-accelerated."
+        f"{chunk_size} tokens, overlap {overlap}. preembed tokenizes each document "
+        "once (tiktoken offsets) and re-tokenizes each emitted chunk once to guarantee "
+        "the budget; the other libraries do not re-verify chunks."
     ]
     if comp.langchain:
 

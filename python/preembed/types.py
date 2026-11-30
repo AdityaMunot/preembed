@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol, runtime_checkable
 
@@ -12,6 +12,20 @@ class Tokenizer(Protocol):
     """Callable that accepts a string and returns an iterable of tokens."""
 
     def __call__(self, text: str, /) -> Iterable[object]: ...
+
+
+@runtime_checkable
+class OffsetTokenizer(Protocol):
+    """Tokenizer that can also report each token's ``(start, end)`` character span.
+
+    Token mode tokenizes each document once with ``token_spans`` and counts tokens per
+    candidate chunk from those spans, instead of re-tokenizing candidates. Spans must be
+    in order and cover the text the way ``__call__`` tokenizes it.
+    """
+
+    def __call__(self, text: str, /) -> Iterable[object]: ...
+
+    def token_spans(self, text: str, /) -> Sequence[tuple[int, int]]: ...
 
 
 @runtime_checkable
