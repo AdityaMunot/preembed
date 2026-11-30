@@ -146,12 +146,11 @@ class Pipeline:
         else:
             raise ValueError("Pipeline.stream() requires a file or directory path")
 
-        if not file_list:
-            return
-
         total_files = len(file_list)
         seen_raw: set[bytes] = set()
         seen_norm: set[bytes] = set()
+        # Reported on the first yielded batch, or alone if no batch produces chunks.
+        pending_warnings = _skipped_warnings(skipped)
 
         for batch_start in range(0, total_files, batch_size):
             batch_files = file_list[batch_start : batch_start + batch_size]
@@ -211,8 +210,8 @@ class Pipeline:
             # Ratio covers both cross-batch and within-batch removals.
             duplicate_ratio = (produced_count - len(batch_chunks)) / produced_count
             batch_warnings = [] if batch_chunks else ["all_chunks_duplicate"]
-            if batch_start == 0:
-                batch_warnings = _skipped_warnings(skipped) + batch_warnings
+            batch_warnings = pending_warnings + batch_warnings
+            pending_warnings = []
 
             batch_num = batch_start // batch_size + 1
             total_batches = -(-total_files // batch_size)
@@ -244,6 +243,21 @@ class Pipeline:
                 ),
                 chunk_metadata=batch_metadata,
                 warnings=batch_warnings,
+            )
+
+        if pending_warnings:
+            yield PipelineResult(
+                chunks=[],
+                scored_chunks=[],
+                stats=PipelineStats(
+                    total_documents=0,
+                    total_chunks=0,
+                    average_chunk_size=0.0,
+                    duplicate_ratio=0.0,
+                    low_quality_chunk_count=0,
+                ),
+                chunk_metadata=[],
+                warnings=pending_warnings,
             )
 
     def _prepare(self, text: str) -> str:
