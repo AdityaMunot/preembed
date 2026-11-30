@@ -4,6 +4,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Removed
+- `Pipeline(report=...)`: the field was never read and had no effect.
+- CI "Security Audit" job (preembed has no runtime dependencies, so `pip-audit` only audited the CI runner) and "Benchmark Smoke" job (duplicated `tests/test_benchmarks.py`).
+- `tools/agents/` (the multi-agent orchestrator added in 0.2.0) was removed as a failed trial: it was never used for real work and was only ever exercised against a fake agent in its own tests. It also stays out of the library's scope.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added
