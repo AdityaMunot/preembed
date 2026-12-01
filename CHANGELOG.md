@@ -4,6 +4,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Added
+- `Chunk.code_language` and `ChunkMetadata.code_language` (also in `preembed export` records): the language of the fenced code block a chunk starts inside, so pieces from the middle of a split code block keep it. Chunk text and boundaries are unchanged.
+
+### Fixed
+- `Pipeline.run` raised `OSError: File name too long` for raw text longer than the operating system's path limit.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

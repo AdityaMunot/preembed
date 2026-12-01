@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+
+import pytest
 
 
 from preembed import Pipeline, score_chunks
@@ -196,3 +199,34 @@ def test_mixed_language_scoring():
     assert len(scored) == 3
     for chunk in scored:
         assert 0.0 <= chunk.score <= 1.0
+
+
+def test_pipeline_accepts_raw_text_longer_than_a_path():
+    text = " ".join(f"word{i}" for i in range(2000))
+
+    result = Pipeline(chunk_size=500, overlap=0).run(text)
+
+    assert result.stats.total_chunks == 4
+
+
+def test_unscored_report_keeps_code_language(tmp_path: Path):
+    code = "\n".join(f"value_{i} = {i}" for i in range(40))
+    result = Pipeline(chunk_size=20, overlap=0, score=False).run(
+        f"```python\n{code}\n```"
+    )
+    report = tmp_path / "report.json"
+
+    result.save_report(str(report))
+
+    chunks = json.loads(report.read_text())["chunks"]
+    assert {chunk["code_language"] for chunk in chunks[1:]} == {"python"}
+
+
+def test_pipeline_reraises_unrelated_path_errors(monkeypatch):
+    def deny(self):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "exists", deny)
+
+    with pytest.raises(PermissionError):
+        Pipeline().run("some/protected/path")

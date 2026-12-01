@@ -541,4 +541,5 @@ def _chunk_record(chunk: Chunk) -> dict[str, Any]:
         "chunk_index": chunk.chunk_index,
         "start_offset": chunk.start_offset,
         "end_offset": chunk.end_offset,
+        "code_language": chunk.code_language,
     }

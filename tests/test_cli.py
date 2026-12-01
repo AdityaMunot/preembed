@@ -136,6 +136,7 @@ def test_export_writes_jsonl(tmp_path, capsys):
         "chunk_index",
         "start_offset",
         "end_offset",
+        "code_language",
     }
     assert all(set(record) == expected for record in records)
     assert f"wrote {len(records)} chunks" in capsys.readouterr().err
@@ -236,3 +237,28 @@ def test_check_compares_unrounded_duplicate_ratio(tmp_path: Path) -> None:
     # The duplicate ratio is exactly 1/3, which is above 0.3333.
     assert main([*args, "--max-duplicate-ratio", "0.3333"]) == 1
     assert main([*args, "--max-duplicate-ratio", "0.34"]) == 0
+
+
+def test_export_records_code_language(tmp_path):
+    code = "\n".join(f"value_{i} = {i}" for i in range(60))
+    (tmp_path / "doc.md").write_text(f"```rust\n{code}\n```\n", encoding="utf-8")
+    out = tmp_path / "chunks.jsonl"
+
+    assert (
+        main(
+            [
+                "export",
+                str(tmp_path),
+                "-o",
+                str(out),
+                "--chunk-size",
+                "20",
+                "--overlap",
+                "0",
+            ]
+        )
+        == 0
+    )
+
+    records = [json.loads(line) for line in out.read_text().splitlines()]
+    assert {r["code_language"] for r in records[1:]} == {"rust"}
