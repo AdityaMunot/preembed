@@ -20,7 +20,7 @@ The report prints to stdout, and full results (every repeat, machine details, li
 
 **Method.** One process, one warmup, median of 3 runs. Chunkers all receive the same cleaned text and target 256 words with 32 overlap (LangChain's character splitter gets the equivalent character count); the token table uses tiktoken `cl100k_base`, with special-token text treated as plain text everywhere. Dedupe rows all receive the same preembed chunks. The quality table compares `Pipeline.run` with BeautifulSoup + LangChain + exact-set dedupe.
 
-Measured on an Apple M5 Pro, macOS 26.6.2, CPython 3.12.2, with preembed from `main` (after 0.3.0), beautifulsoup4 4.14.3, langchain-text-splitters 1.1.2, semchunk 4.0.0, chonkie 1.6.4, tiktoken 0.12.0, and datasketch 2.0.0. Corpus: 2,000 documents, 21.5 MB.
+Measured on an Apple M5 Pro, macOS 26.6.2, CPython 3.12.2, with preembed 0.4.0, beautifulsoup4 4.14.3, langchain-text-splitters 1.1.2, semchunk 4.0.0, chonkie 1.6.4, tiktoken 0.12.0, and datasketch 2.0.0. Corpus: 2,000 documents, 21.5 MB.
 
 ### Cleaning (21.5 MB, all documents)
 

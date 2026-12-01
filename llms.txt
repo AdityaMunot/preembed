@@ -5,7 +5,7 @@
 Use it when a RAG pipeline ingests folders of documents (docs sites, scraped HTML, exports, logs) that contain repeated, versioned, or boilerplate text.
 
 - Install: `pip install preembed` (Python 3.10+, wheels for Linux, macOS, Windows). Try without installing: `uvx preembed check path/to/docs`.
-- Inputs: a folder or file of `.md`, `.txt`, `.html`, `.log`, `.json`, `.csv` files, or a raw string. `.mdx`, `.rst`, `.adoc` and other docs formats load from the next release (`pip install git+https://github.com/AdityaMunot/preembed` until then; needs a Rust toolchain).
+- Inputs: a folder or file of `.md`, `.mdx`, `.rst`, `.adoc`, `.txt`, `.html`, `.log`, `.json`, `.csv` and similar text files, or a raw string. Other files are skipped and reported in a warning.
 - It does not embed, call any API, or send data anywhere; everything runs locally.
 
 Minimal Python use:
