@@ -260,7 +260,10 @@ def _fence_open(line: str) -> tuple[str, int] | None:
     if line[:1] not in ("`", "~"):
         return None
     length = len(line) - len(line.lstrip(line[0]))
-    return (line[0], length) if length >= 3 else None
+    # A backtick fence's info string cannot contain backticks (``` `x` ``` is inline code).
+    if length < 3 or (line[0] == "`" and "`" in line[length:]):
+        return None
+    return (line[0], length)
 
 
 def _closes_fence(line: str, marker: str, length: int) -> bool:
@@ -305,7 +308,7 @@ def _code_lines(text: str, unit: _Span) -> list[_Span] | None:
         # A trailing unclosed opening fence has no code after it.
         if not merged:
             return None
-        merged[-1] = (merged[-1][0], max(merged[-1][1], carry))
+        merged[-1] = (merged[-1][0], unit[1])
     return merged if len(merged) > 1 else None
 
 
@@ -587,7 +590,15 @@ def _split_words_by_token_count(
                 for k in range(end, len(words))
             )
         ):
-            end -= 1
+            # A shorter prefix can tokenize to more tokens, so only take a cut that
+            # fits; the token budget wins over keeping the fence with code.
+            shorter = end - 1
+            while (
+                shorter - start > 1 and budget.exact(words[start:shorter]) > chunk_size
+            ):
+                shorter -= 1
+            if budget.exact(words[start:shorter]) <= chunk_size:
+                end = shorter
         chunks.append((words[start][0], words[end - 1][1]))
         if end == len(words):
             break

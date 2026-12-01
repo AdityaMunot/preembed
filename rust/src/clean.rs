@@ -69,7 +69,9 @@ pub fn normalize_structure(text: &str) -> String {
 pub(crate) fn fence_open(line: &str) -> Option<(char, usize)> {
     let marker = line.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let length = line.chars().take_while(|c| *c == marker).count();
-    (length >= 3).then_some((marker, length))
+    // A backtick fence's info string cannot contain backticks (``` `x` ``` is inline code).
+    let info_has_backtick = marker == '`' && line[length..].contains('`');
+    (length >= 3 && !info_has_backtick).then_some((marker, length))
 }
 
 pub(crate) fn is_fence_close(line: &str, marker: char, length: usize) -> bool {
@@ -280,7 +282,13 @@ fn tag_end(text: &str, from: usize) -> Option<usize> {
 /// more than the longest backtick run inside the block.
 fn pre_fence(text: &str, start: usize) -> String {
     let close = find_ascii_case_insensitive(text, start, "</pre").unwrap_or(text.len());
-    let longest = text[start..close]
+    // Entities are decoded after cleaning, so encoded backticks count too.
+    let content = ["&#96;", "&#096;", "&#x60;", "&#X60;", "&grave;"]
+        .iter()
+        .fold(text[start..close].to_string(), |content, entity| {
+            content.replace(entity, "`")
+        });
+    let longest = content
         .split(|c: char| c != '`')
         .map(str::len)
         .max()
@@ -509,8 +517,9 @@ const BOILERPLATE_ROLES: [&str; 6] = [
     "alertdialog",
 ];
 /// Docs sites render notes and warnings as `<aside>`; those are content.
-const CALLOUT_TOKENS: [&str; 12] = [
+const CALLOUT_TOKENS: [&str; 14] = [
     "note",
+    "notice",
     "tip",
     "tips",
     "hint",
@@ -519,6 +528,7 @@ const CALLOUT_TOKENS: [&str; 12] = [
     "warning",
     "caution",
     "danger",
+    "alert",
     "callout",
     "admonition",
     "example",
@@ -549,7 +559,16 @@ fn noise_kind(inner: &str, name: &str, self_closing: bool) -> Option<NoiseKind> 
     let mut boilerplate_role = false;
     for (attribute, value) in attributes(inner) {
         match attribute.as_str() {
-            "role" => boilerplate_role |= BOILERPLATE_ROLES.contains(&value.trim()),
+            "role" => {
+                boilerplate_role |= BOILERPLATE_ROLES.contains(&value.trim());
+                // role="note" / "doc-tip" mark callouts.
+                tokens.extend(
+                    value
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .filter(|token| !token.is_empty())
+                        .map(str::to_string),
+                );
+            }
             "class" | "id" | "aria-label" => tokens.extend(
                 value
                     .split(|c: char| !c.is_ascii_alphanumeric())
@@ -618,7 +637,11 @@ fn find_block_end(text: &str, start: usize, tag: &str) -> Option<usize> {
     let mut position = start;
     while let Some(open_offset) = text[position..].find('<') {
         let tag_start = position + open_offset;
-        let tag_end = tag_start + text[tag_start..].find('>')?;
+        // Quoted attribute values may contain `<` and `>`; a bare `<` is not a tag.
+        let Some(tag_end) = tag_end(text, tag_start + 1) else {
+            position = tag_start + 1;
+            continue;
+        };
         let inner = &text[tag_start + 1..tag_end];
 
         if is_closing_tag(inner, tag) {
@@ -783,6 +806,36 @@ mod tests {
         let source = "Example:\n\n~~~html\n<script>example()</script>\n<b>bold</b>";
 
         assert_eq!(clean_text_structured(source), source);
+    }
+
+    #[test]
+    fn inline_triple_backtick_span_is_not_a_fence() {
+        let source = "```x``` is inline\n<div class=\"cookie-consent\">Accept</div><p>The article body that should be kept intact.</p>";
+
+        assert_eq!(
+            clean_text(source),
+            "```x``` is inline The article body that should be kept intact."
+        );
+    }
+
+    #[test]
+    fn removed_block_end_ignores_markup_inside_quoted_attributes() {
+        let source = "<div class=\"cookie\"><a title=\"x>y</div>\">COOKIE_LEAK</a></div><p>The article body is much longer than the banner text, so the guard allows removal.</p>";
+
+        assert_eq!(
+            clean_text(source),
+            "The article body is much longer than the banner text, so the guard allows removal."
+        );
+    }
+
+    #[test]
+    fn aside_with_note_role_is_kept() {
+        let source = "<p>Install the package and configure it.</p><aside role=\"note\">Rotate keys yearly.</aside>";
+
+        assert_eq!(
+            clean_text(source),
+            "Install the package and configure it. Rotate keys yearly."
+        );
     }
 
     #[test]

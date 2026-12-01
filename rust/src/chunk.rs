@@ -200,9 +200,8 @@ fn code_lines(text: &str, (start, end): Span) -> Option<Vec<Span>> {
         }
     }
     // A trailing unclosed opening fence has no code after it; keep it with the last line.
-    if let Some(open) = carry {
-        let last = merged.last_mut()?;
-        last.1 = last.1.max(open);
+    if carry.is_some() {
+        merged.last_mut()?.1 = end;
     }
     (merged.len() > 1).then_some(merged)
 }
@@ -373,6 +372,13 @@ mod tests {
             chunks.last().unwrap().ends_with("````\n\nAfter text.")
                 || chunks.last().unwrap() == "After text."
         );
+    }
+
+    #[test]
+    fn trailing_unclosed_fence_is_kept_when_splitting() {
+        let chunks = chunk_text("a b c\nd e f\n```", 4, 0, true);
+
+        assert!(chunks.iter().any(|c| c.contains("```")), "{chunks:?}");
     }
 
     #[test]

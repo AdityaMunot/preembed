@@ -192,3 +192,43 @@ def test_code_chunks_keep_indentation_and_overlap_whole_lines(mode, overlap):
     for chunk in chunks[1:]:
         first = chunk.splitlines()[0]
         assert first.startswith("    x") and first.endswith("value"), chunk
+
+
+def test_pre_fence_accounts_for_entity_encoded_backticks():
+    cleaned = clean_text(
+        "<pre>&#96;&#96;&#96;\n    x = 1</pre><p>After</p>", preserve_structure=True
+    )
+
+    assert cleaned == "````\n```\n    x = 1\n````\n\nAfter"
+
+
+def test_shortening_before_a_trailing_fence_respects_the_token_budget():
+    from preembed import text as text_module
+
+    def tokenizer(text: str) -> list[str]:
+        # "a b" on its own is four tokens; with a following fence it is two.
+        if text == "a b":
+            return ["a", "b", "b", "b"]
+        return (
+            ["AB"] + text.replace("a b", "", 1).split()
+            if "a b" in text
+            else text.split()
+        )
+
+    class OptimisticBudget(text_module._TokenBudget):
+        """Offset estimates that undercount, as tiktoken offsets can."""
+
+        @property
+        def has_offsets(self) -> bool:
+            return True
+
+        def count(self, words):
+            return len(words)
+
+    source = "a b ``` ```"
+    words = [(0, 1), (2, 3), (4, 7), (8, 11)]
+    budget = OptimisticBudget(source, tokenizer)
+
+    spans = text_module._split_words_by_token_count(words, 3, 0, budget)
+
+    assert all(budget.exact([w for w in words if s <= w[0] < e]) <= 3 for s, e in spans)
