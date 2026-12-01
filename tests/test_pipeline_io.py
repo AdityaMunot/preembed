@@ -30,6 +30,53 @@ def test_pipeline_skips_hidden_files(tmp_path: Path):
     assert ".hidden.txt" not in sources
 
 
+def test_pipeline_loads_docs_site_formats(tmp_path: Path):
+    for name in ("guide.mdx", "api.rst", "manual.adoc"):
+        (tmp_path / name).write_text(f"{name} body text " * 40, encoding="utf-8")
+
+    result = Pipeline().run(str(tmp_path))
+
+    sources = {meta.source_document for meta in result.chunk_metadata}
+    assert sources == {"guide.mdx", "api.rst", "manual.adoc"}
+    assert result.warnings == []
+
+
+def test_pipeline_warns_about_skipped_files(tmp_path: Path):
+    (tmp_path / "doc.md").write_text("markdown content " * 40, encoding="utf-8")
+    for name in ("a.ipynb", "b.ipynb", "logo.png"):
+        (tmp_path / name).write_bytes(b"\x89binary")
+
+    result = Pipeline().run(str(tmp_path))
+    batches = list(Pipeline().stream(str(tmp_path)))
+
+    expected = "skipped_unsupported_files: 3 (.ipynb=2, .png=1)"
+    assert result.warnings == [expected]
+    assert batches[0].warnings == [expected]
+
+
+def test_stream_keeps_skip_warning_past_empty_batches(tmp_path: Path):
+    (tmp_path / "a.txt").write_text("", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("streamed content " * 40, encoding="utf-8")
+    (tmp_path / "c.ipynb").write_bytes(b"{}")
+
+    batches = list(Pipeline().stream(str(tmp_path), batch_size=1))
+
+    assert [b.warnings for b in batches] == [
+        ["skipped_unsupported_files: 1 (.ipynb=1)"]
+    ]
+    assert batches[0].stats.total_chunks > 0
+
+
+def test_stream_reports_folder_with_only_unsupported_files(tmp_path: Path):
+    (tmp_path / "notebook.ipynb").write_bytes(b"{}")
+
+    batches = list(Pipeline().stream(str(tmp_path)))
+
+    assert len(batches) == 1
+    assert batches[0].chunks == []
+    assert batches[0].warnings == ["skipped_unsupported_files: 1 (.ipynb=1)"]
+
+
 def test_pipeline_bounds_recursion_depth(tmp_path: Path):
     deep = tmp_path
     for index in range(15):

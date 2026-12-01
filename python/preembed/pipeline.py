@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,8 +15,28 @@ ProgressCallback = Callable[[str, int, int], None]  # (stage, current, total)
 
 _MAX_FOLDER_DEPTH = 8
 _SUPPORTED_SUFFIXES = frozenset(
-    {"", ".txt", ".md", ".markdown", ".html", ".htm", ".log", ".json", ".csv"}
+    {
+        "",
+        ".txt",
+        ".text",
+        ".md",
+        ".markdown",
+        ".mdx",
+        ".rst",
+        ".adoc",
+        ".asciidoc",
+        ".org",
+        ".tex",
+        ".html",
+        ".htm",
+        ".xhtml",
+        ".log",
+        ".json",
+        ".csv",
+        ".tsv",
+    }
 )
+_SKIPPED_SUFFIX_EXAMPLES = 5
 
 
 @dataclass(slots=True)
@@ -42,8 +63,8 @@ class Pipeline:
             raise TypeError("Pipeline.run() expects raw text or a path string.")
         self._validate_config()
 
-        documents = _load_documents(source)
-        warnings: list[str] = []
+        documents, skipped = _load_documents(source)
+        warnings: list[str] = _skipped_warnings(skipped)
         all_chunks: list[str] = []
         all_metadata: list[ChunkMetadata] = []
 
@@ -117,23 +138,19 @@ class Pipeline:
         path = Path(source)
         if not path.exists():
             raise FileNotFoundError(f"source path does not exist: {source}")
+        skipped: Counter[str] = Counter()
         if path.is_file():
             file_list = [path]
         elif path.is_dir():
-            file_list = sorted(
-                f
-                for f in _iter_files(path, max_depth=_MAX_FOLDER_DEPTH)
-                if _is_supported_text_file(f)
-            )
+            file_list, skipped = _list_folder(path)
         else:
             raise ValueError("Pipeline.stream() requires a file or directory path")
-
-        if not file_list:
-            return
 
         total_files = len(file_list)
         seen_raw: set[bytes] = set()
         seen_norm: set[bytes] = set()
+        # Reported on the first yielded batch, or alone if no batch produces chunks.
+        pending_warnings = _skipped_warnings(skipped)
 
         for batch_start in range(0, total_files, batch_size):
             batch_files = file_list[batch_start : batch_start + batch_size]
@@ -193,6 +210,8 @@ class Pipeline:
             # Ratio covers both cross-batch and within-batch removals.
             duplicate_ratio = (produced_count - len(batch_chunks)) / produced_count
             batch_warnings = [] if batch_chunks else ["all_chunks_duplicate"]
+            batch_warnings = pending_warnings + batch_warnings
+            pending_warnings = []
 
             batch_num = batch_start // batch_size + 1
             total_batches = -(-total_files // batch_size)
@@ -224,6 +243,21 @@ class Pipeline:
                 ),
                 chunk_metadata=batch_metadata,
                 warnings=batch_warnings,
+            )
+
+        if pending_warnings:
+            yield PipelineResult(
+                chunks=[],
+                scored_chunks=[],
+                stats=PipelineStats(
+                    total_documents=0,
+                    total_chunks=0,
+                    average_chunk_size=0.0,
+                    duplicate_ratio=0.0,
+                    low_quality_chunk_count=0,
+                ),
+                chunk_metadata=[],
+                warnings=pending_warnings,
             )
 
     def _prepare(self, text: str) -> str:
@@ -268,23 +302,45 @@ class _Document:
     text: str
 
 
-def _load_documents(source: str) -> list[_Document]:
+def _load_documents(source: str) -> tuple[list[_Document], Counter[str]]:
     path = Path(source)
 
     if path.exists() and path.is_file():
-        return [_Document(name=path.name, text=_read_text_file(path))]
+        return [_Document(name=path.name, text=_read_text_file(path))], Counter()
 
     if path.exists() and path.is_dir():
-        files = sorted(_iter_files(path, max_depth=_MAX_FOLDER_DEPTH))
-        return [
+        files, skipped = _list_folder(path)
+        documents = [
             _Document(
                 name=file.relative_to(path).as_posix(), text=_read_text_file(file)
             )
             for file in files
-            if _is_supported_text_file(file)
         ]
+        return documents, skipped
 
-    return [_Document(name="<text>", text=source)]
+    return [_Document(name="<text>", text=source)], Counter()
+
+
+def _list_folder(root: Path) -> tuple[list[Path], Counter[str]]:
+    """Supported files under root, plus a count of skipped files by suffix."""
+    files: list[Path] = []
+    skipped: Counter[str] = Counter()
+    for file in _iter_files(root, max_depth=_MAX_FOLDER_DEPTH):
+        if _is_supported_text_file(file):
+            files.append(file)
+        else:
+            skipped[file.suffix.lower()] += 1
+    return sorted(files), skipped
+
+
+def _skipped_warnings(skipped: Counter[str]) -> list[str]:
+    if not skipped:
+        return []
+    examples = ", ".join(
+        f"{suffix}={count}"
+        for suffix, count in skipped.most_common(_SKIPPED_SUFFIX_EXAMPLES)
+    )
+    return [f"skipped_unsupported_files: {skipped.total()} ({examples})"]
 
 
 def _iter_files(root: Path, *, max_depth: int):

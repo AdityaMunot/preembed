@@ -20,7 +20,26 @@ DEFAULT_SEED = 1337
 DEFAULT_DUPLICATE_RATE = 0.15
 MANIFEST_NAME = ".manifest.json"
 SUPPORTED_SUFFIXES = frozenset(
-    {"", ".txt", ".md", ".markdown", ".html", ".htm", ".log", ".json", ".csv"}
+    {
+        "",
+        ".txt",
+        ".text",
+        ".md",
+        ".markdown",
+        ".mdx",
+        ".rst",
+        ".adoc",
+        ".asciidoc",
+        ".org",
+        ".tex",
+        ".html",
+        ".htm",
+        ".xhtml",
+        ".log",
+        ".json",
+        ".csv",
+        ".tsv",
+    }
 )
 
 # Unique tokens planted inside boilerplate regions; any output chunk containing
