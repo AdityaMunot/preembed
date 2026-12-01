@@ -12,7 +12,7 @@ license = { file = "LICENSE" }
 authors = [
     { name = "Aditya Munot" },
 ]
-keywords = ["llm", "rag", "chunking", "document-processing", "embeddings"]
+keywords = ["llm", "rag", "chunking", "document-processing", "embeddings", "deduplication", "near-duplicate", "text-splitter", "data-cleaning", "data-quality", "vector-database", "langchain", "llamaindex"]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Environment :: Console",

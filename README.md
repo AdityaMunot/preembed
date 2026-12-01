@@ -18,6 +18,8 @@
 
 Most RAG pipelines embed documents directly — noise, duplicates, and all. The result: wasted tokens, bloated vector stores, and retrieval that returns boilerplate instead of answers.
 
+A real example: the crewAI docs folder keeps a copy of every page for each of 65 releases. Split with a standard LangChain, LlamaIndex, or chonkie splitter, it becomes about 65,000 chunks, and 78% of top-5 search results are copies of a higher-ranked result. preembed keeps about 2,100, and with `group` (see [below](#choosing-which-copy-survives-dedupe)) only the latest version of each page: 1,092 chunks. Details in the [real-corpus benchmark](benchmarks/README.md#real-corpus-a-versioned-docs-folder).
+
 preembed fixes the data before it enters the pipeline:
 
 ```
@@ -46,6 +48,9 @@ No code required. Point the CLI at a folder of `.md`, `.mdx`, `.rst`, `.adoc`, `
 ```bash
 pip install preembed
 preembed check path/to/docs --report report.html
+
+# or without installing anything, using uv:
+uvx preembed check path/to/docs
 ```
 
 ```

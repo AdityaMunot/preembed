@@ -1,0 +1,34 @@
+# preembed
+
+> Python library and CLI (Rust core) that cleans, chunks, deduplicates, and scores documents before they are embedded for RAG. It removes exact, formatting-only, and near-duplicate chunks, strips HTML boilerplate, and reports corpus quality so it can gate CI.
+
+Use it when a RAG or agent pipeline ingests a folder of documents (docs sites, scraped HTML, exports, logs) and retrieval returns repeated or boilerplate chunks, or when the same pages exist in several versions or locations.
+
+- Install: `pip install preembed` (Python 3.10+, wheels for Linux, macOS, Windows). Try without installing: `uvx preembed check path/to/docs`.
+- Inputs: a folder or file of `.md`, `.mdx`, `.rst`, `.adoc`, `.txt`, `.html`, `.log`, `.json`, `.csv` and similar text files, or a raw string.
+- It does not embed, call any API, or send data anywhere; everything runs locally.
+
+Minimal Python use:
+
+```python
+from preembed import Pipeline
+
+result = Pipeline(chunk_size=512, overlap=64).run("docs/")
+for chunk in result.scored_chunks:
+    print(chunk.source_document, chunk.score, chunk.text[:80])
+print(result.stats.duplicate_ratio, len(result.duplicates))
+```
+
+CLI: `preembed check SOURCE` prints a quality summary and exits 0 (pass), 1 (threshold failed) or 2 (bad input); `preembed export SOURCE -o chunks.jsonl` writes chunks as JSONL.
+
+## Docs
+
+- [README](https://github.com/AdityaMunot/preembed/blob/main/README.md): install, CLI, Pipeline, primitives, token budgets, dedupe keep policy and version grouping
+- [Integrations](https://github.com/AdityaMunot/preembed/blob/main/docs/integrations.md): LangChain text splitter and document transformer, LlamaIndex node parser and dedupe/score filter for ingestion pipelines
+- [Benchmarks](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md): speed and quality against BeautifulSoup, LangChain, LlamaIndex, chonkie, semchunk, datasketch; real-corpus results on the crewAI docs
+- [Changelog](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md)
+
+## Optional
+
+- [Examples](https://github.com/AdityaMunot/preembed/tree/main/examples): a small messy corpus and a quickstart script
+- [PyPI](https://pypi.org/project/preembed/)
