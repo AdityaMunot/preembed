@@ -1,37 +1,25 @@
 # Framework integrations
 
-preembed ships thin adapters for [LangChain](https://python.langchain.com/) and
-[LlamaIndex](https://docs.llamaindex.ai/) so you can clean, chunk, dedupe, and score
-text inside the pipelines you already have. The adapters stop before embedding: pass
-their output to whatever embedder, retriever, or vector store you use.
-
-The frameworks are optional and are only imported when you import the adapter module
-(`import preembed` never pulls them in). Install the extra you need:
+Adapters for [LangChain](https://python.langchain.com/) and
+[LlamaIndex](https://docs.llamaindex.ai/) that clean, chunk, dedupe, and score inside
+existing pipelines. They stop before embedding.
 
 ```bash
 pip install "preembed[langchain]"   # langchain-core + langchain-text-splitters
 pip install "preembed[llamaindex]"  # llama-index-core
 ```
 
-Importing an adapter without its framework raises an `ImportError` that includes the
-install command above.
+The frameworks are imported only when you import an adapter module.
 
 ## LangChain
 
-`preembed.integrations.langchain` provides:
-
 - `PreembedTextSplitter(chunk_size=512, chunk_overlap=64, *, clean=True, preserve_headings=True, mode="word", tokenizer=None)`:
-  a `langchain_text_splitters.TextSplitter`. `split_text` runs
-  `clean_text(text, preserve_structure=True)` (unless `clean=False`) and then
-  `chunk_text`. `chunk_size`/`chunk_overlap` are measured in words, or in tokens
-  when `mode="token"` with a `tokenizer` callable. `split_documents` and
-  `create_documents` copy each source document's metadata onto its chunks.
+  a `TextSplitter` that cleans and chunks text. Sizes are words, or tokens with
+  `mode="token"` and a `tokenizer`. Chunks keep their source document's metadata.
 - `PreembedDocumentTransformer(*, dedupe=True, score=True, min_score=None, near_duplicate_threshold=0.9)`:
-  a `langchain_core` `BaseDocumentTransformer`. `transform_documents` dedupes
-  `page_content` across the whole batch (the first occurrence wins and keeps its
-  metadata), adds `preembed_score` and `preembed_warnings` to the metadata, and drops
-  documents scoring below `min_score`. Input documents are not modified.
-  `atransform_documents` works too.
+  a `BaseDocumentTransformer` that dedupes documents (first occurrence wins), adds
+  `preembed_score` and `preembed_warnings` metadata, and drops documents below
+  `min_score`. Sync and async.
 
 ```python
 from langchain_core.documents import Document
@@ -62,20 +50,9 @@ for doc in quality.transform_documents(chunks):
     print(doc.metadata["source"], doc.metadata["preembed_score"], doc.page_content)
 ```
 
-Output (scores may vary between releases):
+The `policy.txt` copy is removed as a near duplicate of the `faq.html` chunk.
 
-```text
-faq.html 0.642 Refunds
-
-Refunds are issued within 14 days of a return being received at our warehouse.
-```
-
-The copy from `policy.txt` is dropped as a near-duplicate of the `faq.html` chunk.
-
-### Token budgets with LangChain's factory methods
-
-LangChain's tokenizer factories work and switch the splitter to token mode, so
-`chunk_size`/`chunk_overlap` are counted in that tokenizer's tokens:
+LangChain's tokenizer factories switch the splitter to token mode:
 
 ```python
 splitter = PreembedTextSplitter.from_tiktoken_encoder(
@@ -89,19 +66,15 @@ splitter = PreembedTextSplitter.from_huggingface_tokenizer(hf_tokenizer, chunk_s
 
 ## LlamaIndex
 
-`preembed.integrations.llamaindex` provides:
-
 - `PreembedNodeParser(chunk_size=512, chunk_overlap=64, clean=True, preserve_headings=True, mode="word", tokenizer=None)`:
-  a `llama_index.core` node parser (a `TextSplitter` subclass). It cleans and chunks
-  each document into `TextNode`s that keep the document's metadata, the `SOURCE`
-  relationship (`ref_doc_id`), and prev/next relationships.
+  a node parser that cleans and chunks documents into `TextNode`s, keeping metadata
+  and source and prev/next relationships.
 - `PreembedFilter(dedupe=True, score=True, min_score=None, near_duplicate_threshold=0.9)`:
-  a `TransformComponent` that dedupes nodes (first occurrence wins), writes
-  `preembed_score` and `preembed_warnings` to node metadata, and drops nodes scoring
-  below `min_score`. Those two keys are added to the node's excluded embed/LLM
-  metadata keys so they never leak into embedded or prompted text.
+  a `TransformComponent` that dedupes nodes, adds `preembed_score` and
+  `preembed_warnings` metadata (excluded from embedding and LLM text), and drops
+  nodes below `min_score`.
 
-Both work as `IngestionPipeline` transformations (sync `run` and async `arun`):
+Both work as `IngestionPipeline` transformations, sync or async:
 
 ```python
 from llama_index.core import Document
@@ -133,11 +106,4 @@ for node in pipeline.run(documents=docs):
     print(node.metadata["source"], node.metadata["preembed_score"], node.ref_doc_id)
 ```
 
-Output (scores may vary between releases; the last column is the source document id):
-
-```text
-faq.html 0.642 <doc id>
-```
-
-`PreembedNodeParser` also works on its own:
-`PreembedNodeParser().get_nodes_from_documents(docs)`.
+Only the `faq.html` node remains.

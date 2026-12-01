@@ -1,0 +1,34 @@
+# preembed
+
+> Python library and CLI (Rust core) that cleans, chunks, deduplicates, and scores documents before they are embedded for RAG. It removes exact, formatting-only, and near-duplicate chunks, strips HTML boilerplate, and reports corpus quality so it can gate CI.
+
+Use it when a RAG pipeline ingests folders of documents (docs sites, scraped HTML, exports, logs) that contain repeated, versioned, or boilerplate text.
+
+- Install: `pip install preembed` (Python 3.10+, wheels for Linux, macOS, Windows). Try without installing: `uvx preembed check path/to/docs`.
+- Inputs: a folder or file of `.md`, `.txt`, `.html`, `.log`, `.json`, `.csv` files, or a raw string. `.mdx`, `.rst`, `.adoc` and other docs formats load from the next release (`pip install git+https://github.com/AdityaMunot/preembed` until then; needs a Rust toolchain).
+- It does not embed, call any API, or send data anywhere; everything runs locally.
+
+Minimal Python use:
+
+```python
+from preembed import Pipeline
+
+result = Pipeline(chunk_size=512, overlap=64).run("docs/")
+for chunk in result.scored_chunks:
+    print(chunk.source_document, chunk.score, chunk.text[:80])
+print(result.stats.duplicate_ratio)
+```
+
+CLI: `preembed check SOURCE` prints a quality summary and exits 0 (pass), 1 (threshold failed) or 2 (bad input); `preembed export SOURCE -o chunks.jsonl` writes chunks as JSONL.
+
+## Docs
+
+- [README](https://github.com/AdityaMunot/preembed/blob/main/README.md): install, CLI, Python API, versioned sources, configuration
+- [Integrations](https://github.com/AdityaMunot/preembed/blob/main/docs/integrations.md): LangChain and LlamaIndex adapters
+- [Benchmarks](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md): speed and quality against common alternatives, synthetic and real corpora
+- [Changelog](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md)
+
+## Optional
+
+- [Examples](https://github.com/AdityaMunot/preembed/tree/main/examples): a small messy corpus and a quickstart script
+- [PyPI](https://pypi.org/project/preembed/)

@@ -29,6 +29,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 Chunks = list[tuple[str, str]]  # (relative source path, chunk text)
 # A recipe, plus the recipe whose output (and time) it builds on.
@@ -166,7 +167,7 @@ def build_recipes(
         except ImportError:
             notes.append("datasketch not installed: MinHash row skipped.")
 
-    def preembed() -> Chunks:
+    def preembed(**options: Any) -> Chunks:
         from preembed import Pipeline
 
         # Pipeline reads a folder, so give it exactly the selected files.
@@ -175,15 +176,27 @@ def build_recipes(
                 dst = Path(tmp, path)
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(args.root / path, dst)
-            result = Pipeline(chunk_size=size, overlap=overlap, tokenizer=encode).run(
-                tmp
+            pipeline = Pipeline(
+                chunk_size=size, overlap=overlap, tokenizer=encode, **options
             )
+            result = pipeline.run(tmp)
         return [
             (meta.source_document, text)
             for meta, text in zip(result.chunk_metadata, result.chunks, strict=True)
         ]
 
+    def release(doc: Any) -> tuple[int, ...]:
+        """Sort key for a version folder: the --latest folder first, then by number."""
+        folder = doc.name.split("/", 1)[0]
+        if folder == args.latest:
+            return (1,)
+        return (0, *(int(n) for n in re.findall(r"\d+", folder)))
+
     recipes["preembed Pipeline"] = (preembed, None)
+    recipes["preembed Pipeline, latest version per page (keep + group)"] = (
+        lambda: preembed(keep=release, group=lambda doc: page_of(doc.name)),
+        None,
+    )
     return recipes
 
 
