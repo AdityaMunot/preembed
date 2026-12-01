@@ -101,17 +101,17 @@ Every recipe chunks at 512 `cl100k_base` tokens with 64 overlap. *Redundant* mea
 
 | recipe | seconds | chunks | tokens to embed | hit@5 | redundant in top-5 | distinct pages in top-5 |
 |---|---:|---:|---:|---:|---:|---:|
-| LangChain recursive splitter | 17.0 | 65,416 | 27.90M | 97% | 78% | 1.0 |
-| LlamaIndex SentenceSplitter | 22.2 | 70,216 | 27.97M | 97% | 78% | 1.0 |
-| chonkie TokenChunker | 6.4 | 63,689 | 29.37M | 97% | 78% | 1.0 |
-| LangChain + exact content-hash dedupe | 17.0 | 2,370 | 0.93M | 100% | 10% | 3.0 |
-| LangChain + datasketch MinHashLSH (0.9) | 29.9 | 2,221 | 0.86M | 100% | 5% | 3.2 |
-| preembed `Pipeline` | 27.9 | 2,138 | 0.82M | 100% | 5% | 3.2 |
-| preembed `Pipeline`, latest version per page (`keep` + `group`) | 4.3 | 1,126 | 0.48M | 100% | 0% | 3.7 |
+| LangChain recursive splitter | 18.0 | 65,416 | 27.90M | 97% | 78% | 1.0 |
+| LlamaIndex SentenceSplitter | 23.9 | 70,216 | 27.97M | 97% | 78% | 1.0 |
+| chonkie TokenChunker | 7.3 | 63,689 | 29.37M | 97% | 78% | 1.0 |
+| LangChain + exact content-hash dedupe | 18.0 | 2,370 | 0.93M | 100% | 10% | 3.0 |
+| LangChain + datasketch MinHashLSH (0.9) | 31.3 | 2,221 | 0.86M | 100% | 5% | 3.2 |
+| preembed `Pipeline` | 28.3 | 2,145 | 0.82M | 100% | 5% | 3.2 |
+| preembed `Pipeline`, latest version per page (`keep` + `group`) | 4.6 | 1,125 | 0.48M | 100% | 0% | 3.7 |
 
 - Without dedupe, 78% of top-5 results are copies, so an agent sees about one distinct page per query, and the index holds about 31x more vectors.
 - LangChain's `index()` and the LlamaIndex docstore hash content together with metadata. The source path differs between release folders, so neither removes these copies.
-- A plain content hash removes most of them. preembed keeps 10% fewer chunks than the hash and 4% fewer than MinHash, while also cleaning and scoring.
+- A plain content hash removes most of them. preembed keeps about 10% fewer chunks than the hash and 3% fewer than MinHash, while also cleaning and scoring.
 - With `keep` and `group`, preembed reads one version of each page, preferring the newest release that has it (212 files here): no redundant results and more distinct pages per query. hit@5 does not check which version was retrieved.
 
 ## Caveats

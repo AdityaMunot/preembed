@@ -14,7 +14,7 @@ preembed is a Python library and CLI with a Rust core. It sits between your raw 
 
 ## Why
 
-Docs folders, scraped sites, and exports are full of repeated text. For example, the crewAI docs keep a copy of every page for each of 65 releases. Split with a standard LangChain, LlamaIndex, or chonkie splitter, they produce about 65,000 chunks, and 78% of top-5 search results repeat a higher-ranked result. preembed reduces this to about 2,100 chunks, or 1,126 when keeping one version of each page, the newest available ([benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)).
+Docs folders, scraped sites, and exports are full of repeated text. For example, the crewAI docs keep a copy of every page for each of 65 releases. Split with a standard LangChain, LlamaIndex, or chonkie splitter, they produce about 65,000 chunks, and 78% of top-5 search results repeat a higher-ranked result. preembed reduces this to about 2,100 chunks, or 1,125 when keeping one version of each page, the newest available ([benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)).
 
 ## Install
 
