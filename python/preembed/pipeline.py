@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import hashlib
+from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .text import chunk_spans, clean_text, dedupe_chunks, score_chunks
+from .text import (
+    _closes_fence,
+    _fence_open,
+    chunk_spans,
+    clean_text,
+    dedupe_chunks,
+    score_chunks,
+)
 from .types import (
     Chunk,
     ChunkMetadata,
@@ -376,10 +384,15 @@ class Pipeline:
             tokenizer=self.tokenizer,
         )
         chunks = [text[start:end] for start, end in spans]
-        metadata = [
-            ChunkMetadata(source_document, index, start, end)
-            for index, (start, end) in enumerate(spans)
-        ]
+        blocks = _code_blocks(text)
+        block_starts = [content_start for content_start, _, _ in blocks]
+        metadata = []
+        for index, (start, end) in enumerate(spans):
+            language = None
+            position = bisect_right(block_starts, start) - 1
+            if position >= 0 and start < blocks[position][1]:
+                language = blocks[position][2]
+            metadata.append(ChunkMetadata(source_document, index, start, end, language))
         return chunks, metadata
 
     def _score(self, chunks: list[str]) -> list[Chunk]:
@@ -516,11 +529,16 @@ def _file_info(name: str, path: Path) -> DocumentInfo:
 
 def _load_documents(source: str) -> tuple[list[_Document], Counter[str]]:
     path = Path(source)
+    try:
+        exists = path.exists()
+    except OSError:
+        # Raw text longer than the OS path limit cannot be a path.
+        exists = False
 
-    if path.exists() and path.is_file():
+    if exists and path.is_file():
         return [_Document(name=path.name, path=path)], Counter()
 
-    if path.exists() and path.is_dir():
+    if exists and path.is_dir():
         files, skipped = _list_folder(path)
         documents = [
             _Document(name=file.relative_to(path).as_posix(), path=file)
@@ -584,6 +602,30 @@ def _is_supported_text_file(path: Path) -> bool:
     return path.suffix.lower() in _SUPPORTED_SUFFIXES
 
 
+def _code_blocks(text: str) -> list[tuple[int, int, str]]:
+    """``(content start, content end, language)`` of each fenced code block."""
+    blocks: list[tuple[int, int, str]] = []
+    fence: tuple[str, int] | None = None
+    content_start, language = 0, ""
+    position = 0
+    for line in text.split("\n"):
+        stripped = line.strip()
+        line_end = position + len(line) + 1
+        if fence is None:
+            opened = _fence_open(stripped)
+            if opened is not None:
+                fence, content_start = opened, line_end
+                info = stripped[opened[1] :].split()
+                language = info[0] if info else ""
+        elif _closes_fence(stripped, *fence):
+            blocks.append((content_start, position, language))
+            fence = None
+        position = line_end
+    if fence is not None:
+        blocks.append((content_start, len(text), language))
+    return blocks
+
+
 def _attach_metadata(
     scored_chunks: list[Chunk], metadata: list[ChunkMetadata]
 ) -> list[Chunk]:
@@ -596,6 +638,7 @@ def _attach_metadata(
         chunk.chunk_index = chunk_metadata.chunk_index
         chunk.start_offset = chunk_metadata.start_offset
         chunk.end_offset = chunk_metadata.end_offset
+        chunk.code_language = chunk_metadata.code_language
 
     return scored_chunks
 

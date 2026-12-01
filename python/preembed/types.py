@@ -45,6 +45,10 @@ class Chunk:
     chunk_index: int | None = None
     start_offset: int | None = None
     end_offset: int | None = None
+    # Language of the fenced code block this chunk starts inside ("" if the fence has
+    # no label), or None. Chunks are exact source slices, so a piece from the middle
+    # of a split code block carries its language here instead of in its text.
+    code_language: str | None = None
 
 
 @dataclass(slots=True)
@@ -53,6 +57,7 @@ class ChunkMetadata:
     chunk_index: int
     start_offset: int
     end_offset: int
+    code_language: str | None = None
 
 
 @dataclass(slots=True)

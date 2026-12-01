@@ -196,3 +196,11 @@ def test_mixed_language_scoring():
     assert len(scored) == 3
     for chunk in scored:
         assert 0.0 <= chunk.score <= 1.0
+
+
+def test_pipeline_accepts_raw_text_longer_than_a_path():
+    text = " ".join(f"word{i}" for i in range(2000))
+
+    result = Pipeline(chunk_size=500, overlap=0).run(text)
+
+    assert result.stats.total_chunks == 4
