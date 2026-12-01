@@ -203,7 +203,33 @@ fn code_lines(text: &str, (start, end): Span) -> Option<Vec<Span>> {
     if carry.is_some() {
         merged.last_mut()?.1 = end;
     }
+    // Nested fences (a ```` block showing a ``` example) can leave pieces that hold only
+    // delimiters; join them to the following piece if first, otherwise the previous one.
+    let mut index = 0;
+    while index < merged.len() && merged.len() > 1 {
+        if !only_fences(&text[merged[index].0..merged[index].1]) {
+            index += 1;
+        } else if index == 0 {
+            merged[1].0 = merged[0].0;
+            merged.remove(0);
+        } else {
+            merged[index - 1].1 = merged[index].1;
+            merged.remove(index);
+        }
+    }
     (merged.len() > 1).then_some(merged)
+}
+
+/// Whether every non-blank line is a code fence delimiter.
+fn only_fences(piece: &str) -> bool {
+    piece
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .all(|line| {
+            fence_open(line).is_some()
+                || (line.len() >= 3 && line.chars().all(|c| c == '`' || c == '~'))
+        })
 }
 
 fn extend(current: &mut Option<Span>, line: Span) {
@@ -242,12 +268,13 @@ fn split_words(text: &str, words: &[Span], chunk_size: usize, overlap: usize) ->
 
     while start < words.len() {
         let mut end = (start + chunk_size).min(words.len());
-        // Leave a word for a trailing code fence so it is never a chunk on its own.
-        let only_fences_left = words[end..]
-            .iter()
-            .all(|&(a, b)| fence_open(&text[a..b]).is_some());
-        if end < words.len() && only_fences_left && end - start > 1 {
-            end -= 1;
+        // Trailing code fences must not form a chunk on their own: cut before the last
+        // code word so they keep it company.
+        let is_fence = |&(a, b): &Span| fence_open(&text[a..b]).is_some();
+        if end < words.len() && words[end..].iter().all(is_fence) {
+            if let Some(last_code) = words[start + 1..end].iter().rposition(|w| !is_fence(w)) {
+                end = start + 1 + last_code;
+            }
         }
         flush_words(&mut chunks, &words[start..end]);
         if end == words.len() {
@@ -379,6 +406,23 @@ mod tests {
         let chunks = chunk_text("a b c\nd e f\n```", 4, 0, true);
 
         assert!(chunks.iter().any(|c| c.contains("```")), "{chunks:?}");
+    }
+
+    #[test]
+    fn nested_fence_example_never_yields_delimiter_only_chunks() {
+        let code: Vec<String> = (0..6)
+            .map(|i| format!("step_{i} = run(task_{i}, retries=3, timeout=30, log=True)"))
+            .collect();
+        let source = format!("````markdown\n```python\n{}\n```\n````", code.join("\n"));
+
+        for chunk_size in 3..20 {
+            for chunk in chunk_text(&source, chunk_size, 0, true) {
+                assert!(
+                    !chunk.split_whitespace().all(|w| w.starts_with('`')),
+                    "chunk_size {chunk_size}: {chunk:?}"
+                );
+            }
+        }
     }
 
     #[test]

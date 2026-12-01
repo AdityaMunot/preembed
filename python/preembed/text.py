@@ -309,7 +309,28 @@ def _code_lines(text: str, unit: _Span) -> list[_Span] | None:
         if not merged:
             return None
         merged[-1] = (merged[-1][0], unit[1])
+    # Nested fences (a ```` block showing a ``` example) can leave pieces that hold only
+    # delimiters; join them to the following piece if first, otherwise the previous one.
+    index = 0
+    while index < len(merged) and len(merged) > 1:
+        if not _only_fences(text[merged[index][0] : merged[index][1]]):
+            index += 1
+        elif index == 0:
+            merged[1] = (merged[0][0], merged[1][1])
+            del merged[0]
+        else:
+            merged[index - 1] = (merged[index - 1][0], merged[index][1])
+            del merged[index]
     return merged if len(merged) > 1 else None
+
+
+def _only_fences(piece: str) -> bool:
+    """Whether every non-blank line is a code fence delimiter."""
+    lines = [line.strip() for line in piece.splitlines() if line.strip()]
+    return all(
+        _fence_open(line) is not None or (len(line) >= 3 and set(line) <= {"`", "~"})
+        for line in lines
+    )
 
 
 def _whole_line_tail(
@@ -484,6 +505,15 @@ def _chunk_spans_by_tokens(
             unit_words[0] = (unit_start, unit_words[0][1])
 
         unit_count = budget.count(unit_words)
+        if (
+            unit_count <= chunk_size
+            and budget.has_offsets
+            and (
+                "```" in text[unit_start:unit_end] or "~~~" in text[unit_start:unit_end]
+            )
+        ):
+            # Offset estimates can undercount; decide line splitting of code exactly.
+            unit_count = budget.exact(unit_words)
         if unit_count > chunk_size:
             # Oversized code is packed line by line instead of being cut mid-line.
             lines = _code_lines(text, (unit_start, unit_end))
@@ -581,23 +611,25 @@ def _split_words_by_token_count(
                 else:
                     high = middle - 1
             end = low
-        # Leave a word for a trailing code fence so it is never a chunk on its own.
-        if (
-            end < len(words)
-            and end - start > 1
-            and all(
-                _fence_open(budget.text[words[k][0] : words[k][1]]) is not None
-                for k in range(end, len(words))
+
+        # Trailing code fences must not form a chunk on their own: cut before the last
+        # code word so they keep it company.
+        def is_fence(k: int) -> bool:
+            return _fence_open(budget.text[words[k][0] : words[k][1]]) is not None
+
+        if end < len(words) and all(is_fence(k) for k in range(end, len(words))):
+            shorter = next(
+                (k for k in range(end - 1, start, -1) if not is_fence(k)), None
             )
-        ):
             # A shorter prefix can tokenize to more tokens, so only take a cut that
             # fits; the token budget wins over keeping the fence with code.
-            shorter = end - 1
             while (
-                shorter - start > 1 and budget.exact(words[start:shorter]) > chunk_size
+                shorter is not None
+                and shorter - start > 1
+                and budget.exact(words[start:shorter]) > chunk_size
             ):
                 shorter -= 1
-            if budget.exact(words[start:shorter]) <= chunk_size:
+            if shorter is not None and budget.exact(words[start:shorter]) <= chunk_size:
                 end = shorter
         chunks.append((words[start][0], words[end - 1][1]))
         if end == len(words):

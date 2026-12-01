@@ -98,7 +98,14 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                     continue;
                 }
             }
-            if remaining.starts_with('`') {
+            let escaped = text[..index]
+                .bytes()
+                .rev()
+                .take_while(|byte| *byte == b'\\')
+                .count()
+                % 2
+                == 1;
+            if remaining.starts_with('`') && !escaped {
                 let run = remaining.len() - remaining.trim_start_matches('`').len();
                 let end = code_span_end(text, index, run).unwrap_or(index + run);
                 output.push_str(&text[index..end]);
@@ -637,6 +644,12 @@ fn find_block_end(text: &str, start: usize, tag: &str) -> Option<usize> {
     let mut position = start;
     while let Some(open_offset) = text[position..].find('<') {
         let tag_start = position + open_offset;
+        if text[tag_start..].starts_with("<!--") {
+            position = text[tag_start..]
+                .find("-->")
+                .map_or(text.len(), |offset| tag_start + offset + 3);
+            continue;
+        }
         // Quoted attribute values may contain `<` and `>`; a bare `<` is not a tag.
         let Some(tag_end) = tag_end(text, tag_start + 1) else {
             position = tag_start + 1;

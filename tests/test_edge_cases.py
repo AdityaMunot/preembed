@@ -232,3 +232,29 @@ def test_shortening_before_a_trailing_fence_respects_the_token_budget():
     spans = text_module._split_words_by_token_count(words, 3, 0, budget)
 
     assert all(budget.exact([w for w in words if s <= w[0] < e]) <= 3 for s, e in spans)
+
+
+def test_cleaning_edge_cases_from_review():
+    article = "<p>" + "The article body is the main content of this page. " * 3 + "</p>"
+    commented = '<div class="cookie"><!-- <div> -->COOKIE_LEAK</div>' + article
+    escaped = "Use \\`track()\\` here.<script>track()</script>"
+
+    assert "COOKIE_LEAK" not in clean_text(commented)
+    assert "track()</script>" not in clean_text(escaped)
+    assert clean_text(escaped).startswith("Use \\`track()\\` here.")
+
+
+@pytest.mark.parametrize("mode", ["word", "token"])
+def test_nested_fence_example_never_yields_delimiter_only_chunks(mode):
+    code = "\n".join(
+        f"step_{i} = run(task_{i}, retries=3, timeout=30, log=True)" for i in range(6)
+    )
+    source = f"````markdown\n```python\n{code}\n```\n````"
+    tokenizer = str.split if mode == "token" else None
+
+    for size in range(3, 20):
+        for chunk in chunk_text(source, size, 0, mode=mode, tokenizer=tokenizer):
+            assert not all(word.startswith("`") for word in chunk.split()), (
+                size,
+                chunk,
+            )
