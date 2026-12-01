@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 from bisect import bisect_right
 from collections import Counter
@@ -531,8 +532,10 @@ def _load_documents(source: str) -> tuple[list[_Document], Counter[str]]:
     path = Path(source)
     try:
         exists = path.exists()
-    except OSError:
-        # Raw text longer than the OS path limit cannot be a path.
+    except OSError as error:
+        # Raw text longer than the OS path limit cannot be a path; other errors are real.
+        if error.errno != errno.ENAMETOOLONG:
+            raise
         exists = False
 
     if exists and path.is_file():

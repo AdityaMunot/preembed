@@ -91,6 +91,9 @@ def _serialized_chunks(result) -> list[dict]:
             "end_offset": metadata_list[i].end_offset
             if i < len(metadata_list)
             else None,
+            "code_language": metadata_list[i].code_language
+            if i < len(metadata_list)
+            else None,
         }
         for i, chunk in enumerate(result.chunks)
     ]
