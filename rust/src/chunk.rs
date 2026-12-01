@@ -280,7 +280,7 @@ fn split_words(text: &str, words: &[Span], chunk_size: usize, overlap: usize) ->
         if end == words.len() {
             break;
         }
-        start = (end - overlap).max(start + 1);
+        start = end.saturating_sub(overlap).max(start + 1);
     }
 
     chunks
@@ -422,6 +422,18 @@ mod tests {
                     "chunk_size {chunk_size}: {chunk:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn overlap_larger_than_shortened_chunk_keeps_all_content() {
+        let source = "````markdown\n```python\npass\n```\n````";
+
+        let chunks = chunk_text(source, 4, 3, true);
+
+        let joined = chunks.join(" ");
+        for word in source.split_whitespace() {
+            assert!(joined.contains(word), "{word} missing from {chunks:?}");
         }
     }
 

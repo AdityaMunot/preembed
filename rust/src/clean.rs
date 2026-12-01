@@ -98,13 +98,16 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                     continue;
                 }
             }
-            let escaped = text[..index]
-                .bytes()
-                .rev()
-                .take_while(|byte| *byte == b'\\')
-                .count()
-                % 2
-                == 1;
+            // Only backticks need the escape check, so each backslash run is scanned
+            // at most once.
+            let escaped = remaining.starts_with('`')
+                && text[..index]
+                    .bytes()
+                    .rev()
+                    .take_while(|byte| *byte == b'\\')
+                    .count()
+                    % 2
+                    == 1;
             if remaining.starts_with('`') && !escaped {
                 let run = remaining.len() - remaining.trim_start_matches('`').len();
                 let end = code_span_end(text, index, run).unwrap_or(index + run);
