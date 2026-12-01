@@ -4,6 +4,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-02
+
 ### Added
 - `.mdx`, `.rst`, `.adoc`, `.asciidoc`, `.org`, `.tex`, `.xhtml`, `.tsv`, and `.text` files load from folders. Skipped files are reported in a `skipped_unsupported_files` warning.
 - `Pipeline(keep=...)` and `--keep` choose which copy dedupe keeps: `first` (default), `newest`, `oldest`, or a custom function of `DocumentInfo`.
@@ -16,6 +18,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Cleaning drops elements whose class, id, aria-label, or role mark them as boilerplate (cookie and consent banners, newsletters, share and related links, sidebars, dialogs), and `<aside>` elements unless they are callouts such as notes or warnings. An attribute match never removes more than half of a document.
 - HTML `<pre>` blocks become fenced code in `clean_text(preserve_structure=True)` and `Pipeline`, keeping their indentation.
 - Oversized code blocks are split between lines, with opening and closing fences kept on chunks that contain code.
+- Because of these cleaning and chunking changes, cleaned text and chunk boundaries can differ from 0.3.0. Re-index if you compare chunks across versions.
 
 ### Fixed
 - MDX docs folders were silently skipped (crewAI's docs loaded 6 of about 48,000 files).

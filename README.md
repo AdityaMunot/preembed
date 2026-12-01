@@ -24,8 +24,6 @@ pip install preembed
 
 Wheels are published for CPython 3.10-3.14 on Linux, macOS, and Windows. To try it without installing, run `uvx preembed check path/to/docs`.
 
-This README describes the `main` branch. Loading `.mdx`, `.rst`, and `.adoc` files, `keep`, `group`, and `result.duplicates` are not in the latest release (0.3.0) yet; install from source to use them now: `pip install git+https://github.com/AdityaMunot/preembed` (requires a Rust toolchain).
-
 ## Command line
 
 ```bash
