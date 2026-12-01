@@ -101,21 +101,23 @@ Every recipe chunks at 512 `cl100k_base` tokens with 64 overlap. *Redundant* mea
 
 | recipe | seconds | chunks | tokens to embed | hit@5 | redundant in top-5 | distinct pages in top-5 |
 |---|---:|---:|---:|---:|---:|---:|
-| LangChain recursive splitter | 20.3 | 65,416 | 27.90M | 97% | 78% | 1.0 |
-| LlamaIndex SentenceSplitter | 27.2 | 70,216 | 27.97M | 97% | 78% | 1.0 |
-| chonkie TokenChunker | 7.8 | 63,689 | 29.37M | 97% | 78% | 1.0 |
-| LangChain + exact content-hash dedupe | 20.4 | 2,370 | 0.93M | 100% | 10% | 3.0 |
-| LangChain + datasketch MinHashLSH (0.9) | 36.2 | 2,221 | 0.86M | 100% | 5% | 3.2 |
-| preembed `Pipeline` | 32.0 | 2,101 | 0.80M | 100% | 6% | 3.2 |
+| LangChain recursive splitter | 16.3 | 65,416 | 27.90M | 97% | 78% | 1.0 |
+| LlamaIndex SentenceSplitter | 22.3 | 70,216 | 27.97M | 97% | 78% | 1.0 |
+| chonkie TokenChunker | 6.6 | 63,689 | 29.37M | 97% | 78% | 1.0 |
+| LangChain + exact content-hash dedupe | 16.4 | 2,370 | 0.93M | 100% | 10% | 3.0 |
+| LangChain + datasketch MinHashLSH (0.9) | 29.0 | 2,221 | 0.86M | 100% | 5% | 3.2 |
+| preembed `Pipeline` | 23.7 | 2,101 | 0.80M | 100% | 6% | 3.2 |
+| preembed `Pipeline`, latest version per page (`keep` + `group`) | 3.0 | 1,092 | 0.46M | 100% | 0% | 3.8 |
 
 - Without dedupe, 78% of top-5 results are copies, so an agent sees about one distinct page per query, and the index holds about 31x more vectors.
 - LangChain's `index()` and the LlamaIndex docstore hash content together with metadata. The source path differs between release folders, so neither removes these copies.
 - A plain content hash removes most of them. preembed keeps 11% fewer chunks than the hash and 5% fewer than MinHash, while also cleaning and scoring.
-- With `keep` and `group` set to prefer the latest release (see the main README), preembed processes only the 212 current pages and keeps 1,092 chunks, all from the latest version.
+- With `keep` and `group` preferring the latest release, preembed reads only the 212 current pages: no redundant results, and more distinct pages per query.
 
 ## Caveats
 
 - Absolute timings come from one machine and vary between runs; ratios are more stable.
 - Chunkers count size differently (characters, words, or tokens), so chunk counts are not directly comparable.
 - The baselines do less work: preembed also normalizes Unicode, tracks offsets, and scores chunks.
+- In `real_docs.py`, preembed rows include copying and reading the files from disk; the other recipes receive the text in memory.
 - BM25 keeps the retrieval test offline and deterministic. Duplicate chunks crowd an embedding retriever's results in the same way.
