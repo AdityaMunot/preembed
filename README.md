@@ -24,6 +24,8 @@ pip install preembed
 
 Wheels are published for CPython 3.10-3.14 on Linux, macOS, and Windows. To try it without installing, run `uvx preembed check path/to/docs`.
 
+This README describes the `main` branch. Loading `.mdx`, `.rst`, and `.adoc` files, `keep`, `group`, and `result.duplicates` are not in the latest release (0.3.0) yet; install from source to use them now: `pip install git+https://github.com/AdityaMunot/preembed` (requires a Rust toolchain).
+
 ## Command line
 
 ```bash
@@ -69,7 +71,7 @@ for chunk in result.scored_chunks:
 print(result.stats.duplicate_ratio)
 ```
 
-`Pipeline.stream(source, batch_size=50)` yields results batch by batch for large corpora. The stages are also available separately:
+`Pipeline.stream(source, batch_size=50)` yields results batch by batch for large corpora. It removes exact and formatting-only duplicates across batches but near duplicates only within a batch, as does `preembed export`; use `run()` when near duplicates must be removed across the whole corpus. The stages are also available separately:
 
 ```python
 from preembed import chunk_text, clean_text, dedupe_chunks, score_chunks
