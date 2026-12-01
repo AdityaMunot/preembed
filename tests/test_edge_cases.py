@@ -178,3 +178,17 @@ def test_cleaning_drops_boilerplate_by_attributes_but_keeps_callouts():
     )
 
     assert clean_text(html) == "Article text that matters. Rotate keys yearly."
+
+
+@pytest.mark.parametrize("mode", ["word", "token"])
+@pytest.mark.parametrize("overlap", [0, 2, 5])
+def test_code_chunks_keep_indentation_and_overlap_whole_lines(mode, overlap):
+    lines = "\n".join(f"    x{i} = {i}  # value" for i in range(10))
+    source = f"```python\ndef f():\n{lines}\n```"
+    tokenizer = str.split if mode == "token" else None
+
+    chunks = chunk_text(source, 12, overlap, mode=mode, tokenizer=tokenizer)
+
+    for chunk in chunks[1:]:
+        first = chunk.splitlines()[0]
+        assert first.startswith("    x") and first.endswith("value"), chunk

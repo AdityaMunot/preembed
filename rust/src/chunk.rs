@@ -1,3 +1,5 @@
+use crate::clean::{fence_open, is_fence_close};
+
 /// Byte range `[start, end)` of a word or unit inside the source text.
 pub type Span = (usize, usize);
 
@@ -26,23 +28,33 @@ pub fn chunk_spans(
 ) -> Vec<Span> {
     let mut chunks = Vec::new();
     let mut current_words: Vec<Span> = Vec::new();
-    let mut pending: Vec<Span> = split_structural_units(text, preserve_headings);
-    pending.reverse();
+    // (index into current_words where a unit starts, whether it is a code line)
+    let mut current_units: Vec<(usize, bool)> = Vec::new();
+    let mut pending: Vec<(Span, bool)> = split_structural_units(text, preserve_headings)
+        .into_iter()
+        .map(|unit| (unit, false))
+        .rev()
+        .collect();
 
-    while let Some(unit) = pending.pop() {
-        let unit_words = word_spans(text, unit);
+    while let Some((unit, is_code_line)) = pending.pop() {
+        let mut unit_words = word_spans(text, unit);
         if unit_words.is_empty() {
             continue;
+        }
+        if is_code_line {
+            // Code lines start at the line start so chunks keep their indentation.
+            unit_words[0].0 = unit.0;
         }
 
         if unit_words.len() > chunk_size {
             // Oversized code is packed line by line instead of being cut mid-line.
             if let Some(lines) = code_lines(text, unit) {
-                pending.extend(lines.into_iter().rev());
+                pending.extend(lines.into_iter().rev().map(|line| (line, true)));
                 continue;
             }
             flush_words(&mut chunks, &current_words);
             current_words.clear();
+            current_units.clear();
             chunks.extend(split_words(text, &unit_words, chunk_size, overlap));
             continue;
         }
@@ -53,9 +65,24 @@ pub fn chunk_spans(
             let keep = overlap
                 .min(chunk_size - unit_words.len())
                 .min(current_words.len());
-            current_words.drain(..current_words.len() - keep);
+            let cut = whole_line_cut(
+                &current_units,
+                current_words.len() - keep,
+                current_words.len(),
+            );
+            let starts_a_unit = current_units.iter().any(|(start, _)| *start == cut);
+            current_words.drain(..cut);
+            current_units.retain(|(start, _)| *start >= cut);
+            current_units
+                .iter_mut()
+                .for_each(|(start, _)| *start -= cut);
+            if !starts_a_unit && !current_words.is_empty() {
+                // The tail starts inside a prose unit; track that remainder as a unit.
+                current_units.insert(0, (0, false));
+            }
         }
 
+        current_units.push((current_words.len(), is_code_line));
         current_words.extend(unit_words);
     }
 
@@ -63,10 +90,23 @@ pub fn chunk_spans(
     chunks
 }
 
+/// Move an overlap cut that falls inside a code line forward to the next unit start, so
+/// overlap never begins mid-line.
+fn whole_line_cut(units: &[(usize, bool)], cut: usize, len: usize) -> usize {
+    let Some(position) = units.iter().rposition(|(start, _)| *start <= cut) else {
+        return cut;
+    };
+    let (start, is_code_line) = units[position];
+    if !is_code_line || start == cut {
+        return cut;
+    }
+    units.get(position + 1).map_or(len, |(next, _)| *next)
+}
+
 fn split_structural_units(text: &str, preserve_headings: bool) -> Vec<Span> {
     let mut units = Vec::new();
     let mut current: Option<Span> = None;
-    let mut in_code_block = false;
+    let mut fence: Option<(char, usize)> = None;
     let mut line_start = 0;
 
     for raw_line in text.split_inclusive('\n') {
@@ -75,17 +115,18 @@ fn split_structural_units(text: &str, preserve_headings: bool) -> Vec<Span> {
         let stripped = text[line_start..line_end].trim();
         line_start += raw_line.len();
 
-        if stripped.starts_with("```") {
+        if let Some((marker, length)) = fence {
             extend(&mut current, line);
-            in_code_block = !in_code_block;
-            if !in_code_block {
+            if is_fence_close(stripped, marker, length) {
+                fence = None;
                 units.extend(current.take());
             }
             continue;
         }
 
-        if in_code_block {
+        if let Some(opened) = fence_open(stripped) {
             extend(&mut current, line);
+            fence = Some(opened);
             continue;
         }
 
@@ -109,44 +150,59 @@ fn split_structural_units(text: &str, preserve_headings: bool) -> Vec<Span> {
 /// the line after it and each closing fence to the line before it, so no piece is a bare
 /// fence. `None` when the unit has no fence or only one line.
 fn code_lines(text: &str, (start, end): Span) -> Option<Vec<Span>> {
-    let mut lines: Vec<(Span, bool)> = Vec::new();
+    #[derive(PartialEq)]
+    enum Kind {
+        Open,
+        Close,
+        Line,
+    }
+
+    let mut lines: Vec<(Span, Kind)> = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
     let mut position = start;
     for raw_line in text[start..end].split_inclusive('\n') {
         let line_end = position + raw_line.trim_end_matches(['\n', '\r']).len();
         let stripped = text[position..line_end].trim();
         if !stripped.is_empty() {
-            lines.push(((position, line_end), stripped.starts_with("```")));
+            let kind = match fence {
+                Some((marker, length)) if is_fence_close(stripped, marker, length) => {
+                    fence = None;
+                    Kind::Close
+                }
+                Some(_) => Kind::Line,
+                None => match fence_open(stripped) {
+                    Some(opened) => {
+                        fence = Some(opened);
+                        Kind::Open
+                    }
+                    None => Kind::Line,
+                },
+            };
+            lines.push(((position, line_end), kind));
         }
         position += raw_line.len();
     }
-    if lines.len() < 2 || !lines.iter().any(|(_, fence)| *fence) {
+    if lines.len() < 2 || lines.iter().all(|(_, kind)| *kind == Kind::Line) {
         return None;
     }
 
     let mut merged: Vec<Span> = Vec::new();
-    let mut in_code = false;
     let mut carry: Option<usize> = None;
-    for ((line_start, line_end), fence) in lines {
-        if fence && !in_code {
-            in_code = true;
-            carry = Some(carry.unwrap_or(line_start));
-            continue;
-        }
-        if fence {
-            in_code = false;
-            match merged.last_mut() {
-                Some(last) if carry.is_none() => last.1 = line_end,
-                _ => merged.push((carry.take().unwrap_or(line_start), line_end)),
+    for ((line_start, line_end), kind) in lines {
+        match kind {
+            Kind::Open => carry = Some(carry.unwrap_or(line_start)),
+            Kind::Close if carry.is_none() && !merged.is_empty() => {
+                if let Some(last) = merged.last_mut() {
+                    last.1 = line_end;
+                }
             }
-            continue;
+            _ => merged.push((carry.take().unwrap_or(line_start), line_end)),
         }
-        merged.push((carry.take().unwrap_or(line_start), line_end));
     }
+    // A trailing unclosed opening fence has no code after it; keep it with the last line.
     if let Some(open) = carry {
-        match merged.last_mut() {
-            Some(last) => last.1 = last.1.max(open),
-            None => return None,
-        }
+        let last = merged.last_mut()?;
+        last.1 = last.1.max(open);
     }
     (merged.len() > 1).then_some(merged)
 }
@@ -190,7 +246,7 @@ fn split_words(text: &str, words: &[Span], chunk_size: usize, overlap: usize) ->
         // Leave a word for a trailing code fence so it is never a chunk on its own.
         let only_fences_left = words[end..]
             .iter()
-            .all(|&(a, b)| text[a..b].starts_with("```"));
+            .all(|&(a, b)| fence_open(&text[a..b]).is_some());
         if end < words.len() && only_fences_left && end - start > 1 {
             end -= 1;
         }
@@ -279,6 +335,44 @@ mod tests {
             .iter()
             .any(|c| c.contains("```python\nx0 = 0  # value")));
         assert!(chunks.iter().any(|c| c.contains("x11 = 11  # value\n```")));
+    }
+
+    #[test]
+    fn code_chunks_keep_indentation_and_overlap_whole_lines() {
+        let code: Vec<String> = (0..10)
+            .map(|i| format!("    x{i} = {i}  # value"))
+            .collect();
+        let source = format!("```python\ndef f():\n{}\n```", code.join("\n"));
+
+        for overlap in [0, 2, 5, 7] {
+            let chunks = chunk_text(&source, 12, overlap, true);
+            for chunk in &chunks[1..] {
+                let first = chunk.lines().next().unwrap();
+                assert!(
+                    first.starts_with("    x") && first.ends_with("value"),
+                    "overlap {overlap}: chunk starts mid-line or unindented: {chunk:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn longer_fence_is_not_closed_by_shorter_inner_fence() {
+        let inner: Vec<String> = (0..8).map(|i| format!("line {i} of the example")).collect();
+        let source = format!(
+            "````\n```python\n{}\n```\n````\n\nAfter text.",
+            inner.join("\n")
+        );
+
+        let chunks = chunk_text(&source, 12, 0, true);
+
+        assert!(chunks
+            .iter()
+            .all(|c| !c.split_whitespace().all(|w| w.starts_with('`'))));
+        assert!(
+            chunks.last().unwrap().ends_with("````\n\nAfter text.")
+                || chunks.last().unwrap() == "After text."
+        );
     }
 
     #[test]

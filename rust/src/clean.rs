@@ -66,13 +66,13 @@ pub fn normalize_structure(text: &str) -> String {
 }
 
 /// Marker character and length of a code fence opened by this (trimmed) line.
-fn fence_open(line: &str) -> Option<(char, usize)> {
+pub(crate) fn fence_open(line: &str) -> Option<(char, usize)> {
     let marker = line.chars().next().filter(|c| *c == '`' || *c == '~')?;
     let length = line.chars().take_while(|c| *c == marker).count();
     (length >= 3).then_some((marker, length))
 }
 
-fn is_fence_close(line: &str, marker: char, length: usize) -> bool {
+pub(crate) fn is_fence_close(line: &str, marker: char, length: usize) -> bool {
     line.chars().count() >= length && line.chars().all(|c| c == marker)
 }
 
@@ -80,14 +80,15 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
     let closed = closing_tag_names(text);
     let mut output = String::with_capacity(text.len());
     let mut index = 0;
-    let mut pre_depth = 0usize;
+    // Fence opened for each enclosing <pre>, longer than any backtick run inside it.
+    let mut pre_fences: Vec<String> = Vec::new();
 
     while index < text.len() {
         let remaining = &text[index..];
         let at_line_start = index == 0 || text.as_bytes()[index - 1] == b'\n';
 
         // Markdown code is copied verbatim so `a<b` or `List<T>` inside it survives.
-        if pre_depth == 0 {
+        if pre_fences.is_empty() {
             if at_line_start {
                 if let Some(end) = markdown_fence_end(text, index) {
                     output.push_str(&text[index..end]);
@@ -112,11 +113,17 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                     continue;
                 }
                 Some(Markup::Close { name, end }) => {
-                    if name == "pre" && pre_depth > 0 {
-                        pre_depth -= 1;
-                        output.push_str(if keep_blocks { "\n```\n\n" } else { " " });
+                    if name == "pre" && !pre_fences.is_empty() {
+                        let fence = pre_fences.pop().unwrap_or_default();
+                        if keep_blocks {
+                            output.push('\n');
+                            output.push_str(&fence);
+                            output.push_str("\n\n");
+                        } else {
+                            output.push(' ');
+                        }
                     } else {
-                        push_separator(&mut output, &name, keep_blocks, pre_depth > 0);
+                        push_separator(&mut output, &name, keep_blocks, !pre_fences.is_empty());
                     }
                     index = end;
                     continue;
@@ -145,10 +152,17 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                     }
                     if self_closing || is_structural(&name) || closed.contains(&name) {
                         if name == "pre" && !self_closing {
-                            pre_depth += 1;
-                            output.push_str(if keep_blocks { "\n\n```\n" } else { " " });
+                            let fence = pre_fence(text, end);
+                            if keep_blocks {
+                                output.push_str("\n\n");
+                                output.push_str(&fence);
+                                output.push('\n');
+                            } else {
+                                output.push(' ');
+                            }
+                            pre_fences.push(fence);
                         } else {
-                            push_separator(&mut output, &name, keep_blocks, pre_depth > 0);
+                            push_separator(&mut output, &name, keep_blocks, !pre_fences.is_empty());
                         }
                         index = end;
                         continue;
@@ -225,11 +239,7 @@ fn parse_markup(text: &str, index: usize) -> Option<Markup<'_>> {
     if !(after.is_whitespace() || after == '/' || after == '>') {
         return None;
     }
-    let close_offset = text[name_start..].find(['<', '>'])?;
-    if text.as_bytes()[name_start + close_offset] == b'<' {
-        return None;
-    }
-    let end = name_start + close_offset + 1;
+    let end = tag_end(text, name_start + name_len)? + 1;
     let name = text[name_start..name_start + name_len].to_ascii_lowercase();
     if closing {
         return Some(Markup::Close { name, end });
@@ -241,6 +251,41 @@ fn parse_markup(text: &str, index: usize) -> Option<Markup<'_>> {
         end,
         self_closing: inner.trim_end().ends_with('/'),
     })
+}
+
+/// Index of the `>` ending a tag whose attributes start at `from`. Quoted attribute
+/// values may contain `<` and `>`; an unquoted `<` means this is not a tag.
+fn tag_end(text: &str, from: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    let mut after_equals = false;
+    for (offset, byte) in text.as_bytes()[from..].iter().copied().enumerate() {
+        match quote {
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None => match byte {
+                b'>' => return Some(from + offset),
+                b'<' => return None,
+                b'"' | b'\'' if after_equals => quote = Some(byte),
+                _ => {}
+            },
+        }
+        if quote.is_none() && !byte.is_ascii_whitespace() {
+            after_equals = byte == b'=';
+        }
+    }
+    None
+}
+
+/// A code fence for a `<pre>` whose content starts at `start`: three backticks, or one
+/// more than the longest backtick run inside the block.
+fn pre_fence(text: &str, start: usize) -> String {
+    let close = find_ascii_case_insensitive(text, start, "</pre").unwrap_or(text.len());
+    let longest = text[start..close]
+        .split(|c: char| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    "`".repeat(longest.max(2) + 1)
 }
 
 /// Length of a tag name at the start of `text`: an ASCII letter, then letters, digits,
@@ -356,7 +401,8 @@ fn markdown_fence_end(text: &str, index: usize) -> Option<usize> {
         }
         position = line_end;
     }
-    None
+    // An unclosed fence is code through the end of the document.
+    Some(text.len())
 }
 
 /// End of an inline code span opened by a run of `run` backticks at `index`, if it closes
@@ -706,6 +752,37 @@ mod tests {
             clean_text(source),
             "Real content here for the article body. Keep tokens secret."
         );
+    }
+
+    #[test]
+    fn pre_fence_is_longer_than_backtick_runs_inside() {
+        let source = "<pre>```python\n    x = 1\n```</pre><p>After</p>";
+
+        assert_eq!(
+            clean_text_structured(source),
+            "````\n```python\n    x = 1\n```\n````\n\nAfter"
+        );
+    }
+
+    #[test]
+    fn angle_brackets_in_quoted_attributes_do_not_end_tags() {
+        assert_eq!(
+            clean_text("<p><a title=\"a < b > c\" href='x>y'>link</a> text</p>"),
+            "link text"
+        );
+        assert_eq!(
+            clean_text(
+                "<div class=\"cookie\" data-x=\"a<b\">Accept</div><p>The article body is longer than the banner.</p>"
+            ),
+            "The article body is longer than the banner."
+        );
+    }
+
+    #[test]
+    fn unclosed_markdown_fence_is_code_to_the_end() {
+        let source = "Example:\n\n~~~html\n<script>example()</script>\n<b>bold</b>";
+
+        assert_eq!(clean_text_structured(source), source);
     }
 
     #[test]
