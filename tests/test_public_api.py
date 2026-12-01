@@ -493,7 +493,7 @@ def test_pipeline_saves_markdown_report(tmp_path):
 
 def test_pipeline_saves_html_report(tmp_path):
     report_path = tmp_path / "report.html"
-    result = Pipeline(chunk_size=10, overlap=0).run("Hello <world>")
+    result = Pipeline(chunk_size=10, overlap=0).run("Hello <b>world</b>")
 
     result.save_report(str(report_path))
 
@@ -501,7 +501,7 @@ def test_pipeline_saves_html_report(tmp_path):
     assert "<!doctype html>" in content
     assert "preembed Diagnostics Report" in content
     assert "Offsets:" in content
-    assert "&lt;world&gt;" not in content
+    assert "&lt;b&gt;" not in content
 
 
 def test_pipeline_offsets_slice_structured_text_across_paragraphs():

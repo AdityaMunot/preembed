@@ -253,6 +253,48 @@ def _split_structural_units(text: str, preserve_headings: bool) -> list[_Span]:
     return units
 
 
+def _code_lines(text: str, unit: _Span) -> list[_Span] | None:
+    """Non-blank lines of a unit containing a code fence, with fences joined to code.
+
+    Opening fences join the line after them and closing fences the line before, so no
+    piece is a bare fence. None when the unit has no fence or only one line.
+    """
+    lines: list[tuple[_Span, bool]] = []
+    position = unit[0]
+    for raw_line in text[unit[0] : unit[1]].split("\n"):
+        line_end = position + len(raw_line.rstrip("\r"))
+        stripped = text[position:line_end].strip()
+        if stripped:
+            lines.append(((position, line_end), stripped.startswith("```")))
+        position += len(raw_line) + 1
+    if len(lines) < 2 or not any(fence for _, fence in lines):
+        return None
+
+    merged: list[_Span] = []
+    in_code = False
+    carry: int | None = None
+    for (line_start, line_end), fence in lines:
+        if fence and not in_code:
+            in_code = True
+            carry = line_start if carry is None else carry
+            continue
+        if fence:
+            in_code = False
+            if merged and carry is None:
+                merged[-1] = (merged[-1][0], line_end)
+            else:
+                merged.append((line_start if carry is None else carry, line_end))
+                carry = None
+            continue
+        merged.append((line_start if carry is None else carry, line_end))
+        carry = None
+    if carry is not None:
+        if not merged:
+            return None
+        merged[-1] = (merged[-1][0], max(merged[-1][1], carry))
+    return merged if len(merged) > 1 else None
+
+
 class _TokenBudget:
     """Counts tokens for spans of one source text with a caller-supplied tokenizer.
 
@@ -382,7 +424,9 @@ def _chunk_spans_by_tokens(
     current: list[_Span] = []
     current_count = 0
 
-    for unit_start, unit_end in _split_structural_units(text, preserve_headings):
+    pending = _split_structural_units(text, preserve_headings)[::-1]
+    while pending:
+        unit_start, unit_end = pending.pop()
         unit_words = [
             match.span() for match in _WORD.finditer(text, unit_start, unit_end)
         ]
@@ -391,6 +435,11 @@ def _chunk_spans_by_tokens(
 
         unit_count = budget.count(unit_words)
         if unit_count > chunk_size:
+            # Oversized code is packed line by line instead of being cut mid-line.
+            lines = _code_lines(text, (unit_start, unit_end))
+            if lines is not None:
+                pending.extend(reversed(lines))
+                continue
             _emit_token_chunk(chunks, current, chunk_size, overlap, budget)
             current, current_count = [], 0
             chunks.extend(
@@ -475,6 +524,13 @@ def _split_words_by_token_count(
                 else:
                     high = middle - 1
             end = low
+        # Leave a word for a trailing code fence so it is never a chunk on its own.
+        if (
+            end < len(words)
+            and end - start > 1
+            and all(budget.text[a:b].startswith("```") for a, b in words[end:])
+        ):
+            end -= 1
         chunks.append((words[start][0], words[end - 1][1]))
         if end == len(words):
             break

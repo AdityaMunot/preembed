@@ -135,3 +135,46 @@ def test_save_report_creates_parent_dirs(tmp_path: Path):
 def test_chunk_text_with_long_token_overlap_still_terminates():
     chunks = chunk_text("word " * 200, chunk_size=10, overlap=9)
     assert chunks
+
+
+def test_pipeline_keeps_code_indentation():
+    source = "# Example\n\n```python\ndef f():\n    if x:\n        return 1\n```\n"
+
+    [chunk] = Pipeline(chunk_size=50, overlap=0).run(source).chunks
+
+    assert "def f():\n    if x:\n        return 1" in chunk
+
+
+@pytest.mark.parametrize("mode", ["word", "token"])
+def test_oversized_code_block_splits_on_lines_with_fences_attached(mode):
+    lines = "\n".join(f"x{i} = {i}  # value" for i in range(40))
+    source = f"Intro.\n\n```python\n{lines}\n```\n\nAfter."
+    tokenizer = str.split if mode == "token" else None
+
+    chunks = chunk_text(source, 12, 2, mode=mode, tokenizer=tokenizer)
+
+    for chunk in chunks:
+        assert not set(chunk.split()) <= {"```", "```python"}
+        for line in chunk.splitlines():
+            assert not line.startswith("x") or line.endswith("value")
+    assert any("```python\nx0 = 0" in chunk for chunk in chunks)
+    assert any("x39 = 39  # value\n```" in chunk for chunk in chunks)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["if a<b and c>d then", "x < 3 and y > 2", "List<String> or Array<object>"],
+)
+def test_comparisons_and_generics_survive_cleaning(text):
+    assert clean_text(text) == text
+
+
+def test_cleaning_drops_boilerplate_by_attributes_but_keeps_callouts():
+    html = (
+        '<div class="cookie-banner">We use cookies</div>'
+        "<p>Article text that matters.</p>"
+        '<aside class="related-posts">Related posts</aside>'
+        '<aside class="note">Rotate keys yearly.</aside>'
+    )
+
+    assert clean_text(html) == "Article text that matters. Rotate keys yearly."
