@@ -112,7 +112,7 @@ Every recipe chunks at 512 `cl100k_base` tokens with 64 overlap. *Redundant* mea
 - Without dedupe, 78% of top-5 results are copies, so an agent sees about one distinct page per query, and the index holds about 31x more vectors.
 - LangChain's `index()` and the LlamaIndex docstore hash content together with metadata. The source path differs between release folders, so neither removes these copies.
 - A plain content hash removes most of them. preembed keeps 11% fewer chunks than the hash and 5% fewer than MinHash, while also cleaning and scoring.
-- With `keep` and `group` preferring the latest release, preembed reads only the 212 current pages: no redundant results, and more distinct pages per query.
+- With `keep` and `group`, preembed reads one version of each page, preferring the newest release that has it (212 files here): no redundant results and more distinct pages per query. hit@5 does not check which version was retrieved.
 
 ## Caveats
 
