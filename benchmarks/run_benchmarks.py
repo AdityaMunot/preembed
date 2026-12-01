@@ -225,8 +225,9 @@ def bench_cleaning(
     ]
     notes = [
         "Cleaning runs every document (markdown, HTML, logs) through each cleaner.",
-        "preembed additionally drops nav/footer/noscript/svg, applies NFKC and "
-        "HTML unescaping; the regex baseline only strips script/style and tags.",
+        "preembed additionally drops nav/footer/noscript/svg and elements marked "
+        "as boilerplate by class, id, or role, and applies NFKC and HTML "
+        "unescaping; the regex baseline only strips script/style and tags.",
     ]
     if comp.bs4:
         candidates.append(
@@ -678,8 +679,8 @@ def quality_metrics(
         "dropped (100% is ideal). 'original chunks removed' counts chunks dropped "
         "from original documents (repeated log lines, shared titles, etc.).",
         "Leakage is the share of output chunks containing a marker string planted "
-        "only inside that boilerplate region (lower is better). preembed does not "
-        "strip cookie banners (plain <div>s), and neither do the baselines.",
+        "only inside that boilerplate region (lower is better). preembed drops the "
+        "cookie banner by its class name; the baselines keep it.",
     ]
     return rows, notes
 
