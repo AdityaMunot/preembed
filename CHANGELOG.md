@@ -12,8 +12,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `benchmarks/real_docs.py`: benchmark on a real versioned docs folder (crewAI).
 - `llms.txt` project summary.
 
+### Changed
+- Cleaning drops elements whose class, id, aria-label, or role mark them as boilerplate (cookie and consent banners, newsletters, share and related links, sidebars, dialogs), and `<aside>` elements unless they are callouts such as notes or warnings. An attribute match never removes more than half of a document.
+- HTML `<pre>` blocks become fenced code in `clean_text(preserve_structure=True)` and `Pipeline`, keeping their indentation.
+- Oversized code blocks are split between lines, with opening and closing fences kept on chunks that contain code.
+
 ### Fixed
 - MDX docs folders were silently skipped (crewAI's docs loaded 6 of about 48,000 files).
+- `Pipeline` and `clean_text(preserve_structure=True)` removed indentation inside fenced code blocks.
+- Text that only looks like a tag was deleted: `if a<b and c>d` became `if a d`, and `x < 3 and y > 2` lost its middle. A `<` now starts a tag only for known structural or void elements, or elements closed elsewhere in the document; markdown code spans and fences are never tag-stripped.
+- Splitting an oversized code block could leave a chunk containing only a closing fence.
 
 ## [0.3.0] - 2026-11-30
 

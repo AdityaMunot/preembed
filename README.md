@@ -14,7 +14,7 @@ preembed is a Python library and CLI with a Rust core. It sits between your raw 
 
 ## Why
 
-Docs folders, scraped sites, and exports are full of repeated text. For example, the crewAI docs keep a copy of every page for each of 65 releases. Split with a standard LangChain, LlamaIndex, or chonkie splitter, they produce about 65,000 chunks, and 78% of top-5 search results repeat a higher-ranked result. preembed reduces this to about 2,100 chunks, or 1,092 when keeping one version of each page, the newest available ([benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)).
+Docs folders, scraped sites, and exports are full of repeated text. For example, the crewAI docs keep a copy of every page for each of 65 releases. Split with a standard LangChain, LlamaIndex, or chonkie splitter, they produce about 65,000 chunks, and 78% of top-5 search results repeat a higher-ranked result. preembed reduces this to about 2,100 chunks, or 1,125 when keeping one version of each page, the newest available ([benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)).
 
 ## Install
 
@@ -120,15 +120,19 @@ Without a tokenizer, sizes are whitespace-separated words. With one, every chunk
 
 | Stage | What it does |
 |---|---|
-| Clean | Strips tags and `script`, `style`, `nav`, `footer`, `noscript`, `template`, and `svg` blocks; normalizes whitespace and Unicode; keeps paragraph boundaries for chunking. |
-| Chunk | Splits on headings, code fences, and paragraphs without exceeding `chunk_size`. Each chunk is an exact slice of the cleaned text, with offsets. |
+| Clean | Strips HTML tags; `script`, `style`, `nav`, `footer`, `noscript`, `template`, and `svg` blocks; and elements whose class, id, or role mark them as cookie banners, newsletters, share or related links, or sidebars (`<aside>` unless it is a note or warning). Text that only looks like a tag (`a<b`, `List<T>`) and markdown code are kept. Normalizes whitespace and Unicode, keeping code indentation and paragraph boundaries. |
+| Chunk | Splits on headings, code fences, and paragraphs without exceeding `chunk_size`; oversized code blocks split between lines with their fences attached. Each chunk is an exact slice of the cleaned text, with offsets. |
 | Dedupe | Removes exact, formatting-only, and near-duplicate chunks (shingle Jaccard similarity, default 0.9, computed exactly). |
 | Score | Rates each chunk from 0 to 1 on length, information density, and structure, with warning labels. |
 | Report | Writes JSON, Markdown, or HTML diagnostics. |
 
 ## Benchmarks
 
-On a 2,000-document synthetic corpus, cleaning is about 9x faster than BeautifulSoup, near-duplicate removal is about 13x faster than datasketch MinHash while being exact, and the full pipeline runs in about 1.1-1.3x the time of a minimal BeautifulSoup + LangChain recipe while also removing near duplicates and scoring. Token-mode chunking is about 3x slower than chonkie because every chunk is verified. Methodology, full tables, and the real-corpus results are in [benchmarks/](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
+On a 2,000-document synthetic corpus, cleaning is about 7x faster than BeautifulSoup, near-duplicate removal is about 13x faster than datasketch MinHash while being exact, and the full pipeline takes about 1.3x the time of a minimal BeautifulSoup + LangChain recipe while also removing near duplicates and scoring. Token-mode chunking is about 3x slower than chonkie because every chunk is verified. Methodology, full tables, and the real-corpus results are in [benchmarks/](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
+
+## Versioning
+
+preembed is pre-1.0 and changing quickly: a minor release can change chunk boundaries and cleaning output. Pin an exact version in production and check the [changelog](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md) before upgrading.
 
 ## Contributing
 

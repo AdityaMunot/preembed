@@ -135,3 +135,126 @@ def test_save_report_creates_parent_dirs(tmp_path: Path):
 def test_chunk_text_with_long_token_overlap_still_terminates():
     chunks = chunk_text("word " * 200, chunk_size=10, overlap=9)
     assert chunks
+
+
+def test_pipeline_keeps_code_indentation():
+    source = "# Example\n\n```python\ndef f():\n    if x:\n        return 1\n```\n"
+
+    [chunk] = Pipeline(chunk_size=50, overlap=0).run(source).chunks
+
+    assert "def f():\n    if x:\n        return 1" in chunk
+
+
+@pytest.mark.parametrize("mode", ["word", "token"])
+def test_oversized_code_block_splits_on_lines_with_fences_attached(mode):
+    lines = "\n".join(f"x{i} = {i}  # value" for i in range(40))
+    source = f"Intro.\n\n```python\n{lines}\n```\n\nAfter."
+    tokenizer = str.split if mode == "token" else None
+
+    chunks = chunk_text(source, 12, 2, mode=mode, tokenizer=tokenizer)
+
+    for chunk in chunks:
+        assert not set(chunk.split()) <= {"```", "```python"}
+        for line in chunk.splitlines():
+            assert not line.startswith("x") or line.endswith("value")
+    assert any("```python\nx0 = 0" in chunk for chunk in chunks)
+    assert any("x39 = 39  # value\n```" in chunk for chunk in chunks)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["if a<b and c>d then", "x < 3 and y > 2", "List<String> or Array<object>"],
+)
+def test_comparisons_and_generics_survive_cleaning(text):
+    assert clean_text(text) == text
+
+
+def test_cleaning_drops_boilerplate_by_attributes_but_keeps_callouts():
+    html = (
+        '<div class="cookie-banner">We use cookies</div>'
+        "<p>Article text that matters.</p>"
+        '<aside class="related-posts">Related posts</aside>'
+        '<aside class="note">Rotate keys yearly.</aside>'
+    )
+
+    assert clean_text(html) == "Article text that matters. Rotate keys yearly."
+
+
+@pytest.mark.parametrize("mode", ["word", "token"])
+@pytest.mark.parametrize("overlap", [0, 2, 5])
+def test_code_chunks_keep_indentation_and_overlap_whole_lines(mode, overlap):
+    lines = "\n".join(f"    x{i} = {i}  # value" for i in range(10))
+    source = f"```python\ndef f():\n{lines}\n```"
+    tokenizer = str.split if mode == "token" else None
+
+    chunks = chunk_text(source, 12, overlap, mode=mode, tokenizer=tokenizer)
+
+    for chunk in chunks[1:]:
+        first = chunk.splitlines()[0]
+        assert first.startswith("    x") and first.endswith("value"), chunk
+
+
+def test_pre_fence_accounts_for_entity_encoded_backticks():
+    cleaned = clean_text(
+        "<pre>&#96;&#96;&#96;\n    x = 1</pre><p>After</p>", preserve_structure=True
+    )
+
+    assert cleaned == "````\n```\n    x = 1\n````\n\nAfter"
+
+
+def test_shortening_before_a_trailing_fence_respects_the_token_budget():
+    from preembed import text as text_module
+
+    def tokenizer(text: str) -> list[str]:
+        # "a b" on its own is four tokens; with a following fence it is two.
+        if text == "a b":
+            return ["a", "b", "b", "b"]
+        return (
+            ["AB"] + text.replace("a b", "", 1).split()
+            if "a b" in text
+            else text.split()
+        )
+
+    class OptimisticBudget(text_module._TokenBudget):
+        """Offset estimates that undercount, as tiktoken offsets can."""
+
+        @property
+        def has_offsets(self) -> bool:
+            return True
+
+        def count(self, words):
+            return len(words)
+
+    source = "a b ``` ```"
+    words = [(0, 1), (2, 3), (4, 7), (8, 11)]
+    budget = OptimisticBudget(source, tokenizer)
+
+    spans = text_module._split_words_by_token_count(words, 3, 0, budget)
+
+    assert all(budget.exact([w for w in words if s <= w[0] < e]) <= 3 for s, e in spans)
+
+
+def test_cleaning_edge_cases_from_review():
+    article = "<p>" + "The article body is the main content of this page. " * 3 + "</p>"
+    commented = '<div class="cookie"><!-- <div> -->COOKIE_LEAK</div>' + article
+    escaped = "Use \\`track()\\` here.<script>track()</script>"
+
+    assert "COOKIE_LEAK" not in clean_text(commented)
+    assert "track()</script>" not in clean_text(escaped)
+    assert clean_text(escaped).startswith("Use \\`track()\\` here.")
+
+
+@pytest.mark.parametrize("mode", ["word", "token"])
+def test_nested_fence_example_never_yields_delimiter_only_chunks(mode):
+    code = "\n".join(
+        f"step_{i} = run(task_{i}, retries=3, timeout=30, log=True)" for i in range(6)
+    )
+    source = f"````markdown\n```python\n{code}\n```\n````"
+    tokenizer = str.split if mode == "token" else None
+
+    for size in range(3, 20):
+        for chunk in chunk_text(source, size, 0, mode=mode, tokenizer=tokenizer):
+            assert not all(word.startswith("`") for word in chunk.split()), (
+                size,
+                chunk,
+            )

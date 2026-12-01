@@ -27,11 +27,27 @@ pub fn clean_text_structured(text: &str) -> String {
 }
 
 /// Collapse whitespace within lines and keep at most one blank line between blocks.
+///
+/// Lines inside fenced code blocks keep their indentation; only trailing whitespace is
+/// removed.
 pub fn normalize_structure(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut pending_blank = false;
+    let mut fence: Option<(char, usize)> = None;
 
     for line in text.lines() {
+        if let Some((marker, length)) = fence {
+            let trimmed = line.trim();
+            output.push('\n');
+            if is_fence_close(trimmed, marker, length) {
+                output.push_str(trimmed);
+                fence = None;
+            } else {
+                output.push_str(line.trim_end());
+            }
+            continue;
+        }
+
         let normalized = normalize_whitespace(line);
         if normalized.is_empty() {
             pending_blank = !output.is_empty();
@@ -42,45 +58,131 @@ pub fn normalize_structure(text: &str) -> String {
         }
         output.push_str(&normalized);
         pending_blank = false;
+        fence = fence_open(&normalized);
     }
 
+    output.truncate(output.trim_end().len());
     output
 }
 
+/// Marker character and length of a code fence opened by this (trimmed) line.
+pub(crate) fn fence_open(line: &str) -> Option<(char, usize)> {
+    let marker = line.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let length = line.chars().take_while(|c| *c == marker).count();
+    // A backtick fence's info string cannot contain backticks (``` `x` ``` is inline code).
+    let info_has_backtick = marker == '`' && line[length..].contains('`');
+    (length >= 3 && !info_has_backtick).then_some((marker, length))
+}
+
+pub(crate) fn is_fence_close(line: &str, marker: char, length: usize) -> bool {
+    line.chars().count() >= length && line.chars().all(|c| c == marker)
+}
+
 fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
+    let closed = closing_tag_names(text);
     let mut output = String::with_capacity(text.len());
     let mut index = 0;
+    // Fence opened for each enclosing <pre>, longer than any backtick run inside it.
+    let mut pre_fences: Vec<String> = Vec::new();
 
     while index < text.len() {
         let remaining = &text[index..];
+        let at_line_start = index == 0 || text.as_bytes()[index - 1] == b'\n';
 
-        if remaining.starts_with('<') {
-            let Some(tag_end_offset) = remaining.find('>') else {
-                output.push_str(remaining);
-                break;
-            };
-
-            let tag_end = index + tag_end_offset;
-            let tag = &text[index + 1..tag_end];
-
-            if let Some(name) = noise_block_name(tag) {
-                let close = find_block_end(text, tag_end + 1, name);
-                // Unclosed script/style hides everything after it; unclosed layout tags hide nothing.
-                let end = close.or_else(|| SCRIPT_TAGS.contains(&name).then_some(text.len()));
-                if let Some(end) = end {
+        // Markdown code is copied verbatim so `a<b` or `List<T>` inside it survives.
+        if pre_fences.is_empty() {
+            if at_line_start {
+                if let Some(end) = markdown_fence_end(text, index) {
+                    output.push_str(&text[index..end]);
                     index = end;
-                    output.push_str(tag_separator(name, keep_blocks));
                     continue;
                 }
             }
-
-            let separator = tag_separator(tag, keep_blocks);
-            // Adjacent line-level tags (e.g. `</li><li>`) must not stack into a paragraph break.
-            if !(separator == "\n" && output.ends_with('\n')) {
-                output.push_str(separator);
+            // Only backticks need the escape check, so each backslash run is scanned
+            // at most once.
+            let escaped = remaining.starts_with('`')
+                && text[..index]
+                    .bytes()
+                    .rev()
+                    .take_while(|byte| *byte == b'\\')
+                    .count()
+                    % 2
+                    == 1;
+            if remaining.starts_with('`') && !escaped {
+                let run = remaining.len() - remaining.trim_start_matches('`').len();
+                let end = code_span_end(text, index, run).unwrap_or(index + run);
+                output.push_str(&text[index..end]);
+                index = end;
+                continue;
             }
-            index = tag_end + 1;
-            continue;
+        }
+
+        if remaining.starts_with('<') {
+            match parse_markup(text, index) {
+                Some(Markup::Comment { end }) => {
+                    output.push(' ');
+                    index = end;
+                    continue;
+                }
+                Some(Markup::Close { name, end }) => {
+                    if name == "pre" && !pre_fences.is_empty() {
+                        let fence = pre_fences.pop().unwrap_or_default();
+                        if keep_blocks {
+                            output.push('\n');
+                            output.push_str(&fence);
+                            output.push_str("\n\n");
+                        } else {
+                            output.push(' ');
+                        }
+                    } else {
+                        push_separator(&mut output, &name, keep_blocks, !pre_fences.is_empty());
+                    }
+                    index = end;
+                    continue;
+                }
+                Some(Markup::Open {
+                    name,
+                    inner,
+                    end,
+                    self_closing,
+                }) => {
+                    if let Some(kind) = noise_kind(inner, &name, self_closing) {
+                        let close = find_block_end(text, end, &name);
+                        // Unclosed script/style hides everything after it; other unclosed
+                        // blocks hide nothing.
+                        let block_end = close
+                            .or_else(|| SCRIPT_TAGS.contains(&name.as_str()).then_some(text.len()));
+                        // An attribute match never removes most of the page (e.g. a
+                        // `has-sidebar` wrapper around the whole article).
+                        let allowed = kind == NoiseKind::Tag
+                            || block_end.is_some_and(|stop| (stop - index) * 2 <= text.len());
+                        if let (Some(stop), true) = (block_end, allowed) {
+                            output.push_str(tag_separator(&name, keep_blocks));
+                            index = stop;
+                            continue;
+                        }
+                    }
+                    if self_closing || is_structural(&name) || closed.contains(&name) {
+                        if name == "pre" && !self_closing {
+                            let fence = pre_fence(text, end);
+                            if keep_blocks {
+                                output.push_str("\n\n");
+                                output.push_str(&fence);
+                                output.push('\n');
+                            } else {
+                                output.push(' ');
+                            }
+                            pre_fences.push(fence);
+                        } else {
+                            push_separator(&mut output, &name, keep_blocks, !pre_fences.is_empty());
+                        }
+                        index = end;
+                        continue;
+                    }
+                    // Not markup: comparisons such as `a<b and c>d` stay text.
+                }
+                None => {}
+            }
         }
 
         let character = remaining
@@ -92,6 +194,251 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
     }
 
     output
+}
+
+fn push_separator(output: &mut String, name: &str, keep_blocks: bool, in_pre: bool) {
+    let separator = tag_separator(name, keep_blocks);
+    // Inline tags inside <pre> (syntax highlighting) must not add spaces to code.
+    let separator = if in_pre && separator == " " {
+        ""
+    } else {
+        separator
+    };
+    // Adjacent line-level tags (e.g. `</li><li>`) must not stack into a paragraph break.
+    if !(separator == "\n" && output.ends_with('\n')) {
+        output.push_str(separator);
+    }
+}
+
+enum Markup<'a> {
+    Comment {
+        end: usize,
+    },
+    Open {
+        name: String,
+        inner: &'a str,
+        end: usize,
+        self_closing: bool,
+    },
+    Close {
+        name: String,
+        end: usize,
+    },
+}
+
+/// Parse `<...>` at `index` if it is shaped like markup: a comment, a declaration, or a
+/// tag whose name is followed by whitespace, `/`, or `>` with no `<` before the `>`.
+fn parse_markup(text: &str, index: usize) -> Option<Markup<'_>> {
+    let rest = &text[index + 1..];
+    if rest.starts_with("!--") {
+        let end = text[index..]
+            .find("-->")
+            .map_or(text.len(), |offset| index + offset + 3);
+        return Some(Markup::Comment { end });
+    }
+    if rest.starts_with('!') || rest.starts_with('?') {
+        let end = index + text[index..].find('>')? + 1;
+        return Some(Markup::Comment { end });
+    }
+
+    let closing = rest.starts_with('/');
+    let name_start = index + 1 + usize::from(closing);
+    let name_len = tag_name_len(&text[name_start..]);
+    if name_len == 0 {
+        return None;
+    }
+    let after = text[name_start + name_len..].chars().next()?;
+    if !(after.is_whitespace() || after == '/' || after == '>') {
+        return None;
+    }
+    let end = tag_end(text, name_start + name_len)? + 1;
+    let name = text[name_start..name_start + name_len].to_ascii_lowercase();
+    if closing {
+        return Some(Markup::Close { name, end });
+    }
+    let inner = &text[index + 1..end - 1];
+    Some(Markup::Open {
+        name,
+        inner,
+        end,
+        self_closing: inner.trim_end().ends_with('/'),
+    })
+}
+
+/// Index of the `>` ending a tag whose attributes start at `from`. Quoted attribute
+/// values may contain `<` and `>`; an unquoted `<` means this is not a tag.
+fn tag_end(text: &str, from: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    let mut after_equals = false;
+    for (offset, byte) in text.as_bytes()[from..].iter().copied().enumerate() {
+        match quote {
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None => match byte {
+                b'>' => return Some(from + offset),
+                b'<' => return None,
+                b'"' | b'\'' if after_equals => quote = Some(byte),
+                _ => {}
+            },
+        }
+        if quote.is_none() && !byte.is_ascii_whitespace() {
+            after_equals = byte == b'=';
+        }
+    }
+    None
+}
+
+/// A code fence for a `<pre>` whose content starts at `start`: three backticks, or one
+/// more than the longest backtick run inside the block.
+fn pre_fence(text: &str, start: usize) -> String {
+    let close = find_ascii_case_insensitive(text, start, "</pre").unwrap_or(text.len());
+    // Entities are decoded after cleaning, so encoded backticks count too.
+    let content = ["&#96;", "&#096;", "&#x60;", "&#X60;", "&grave;"]
+        .iter()
+        .fold(text[start..close].to_string(), |content, entity| {
+            content.replace(entity, "`")
+        });
+    let longest = content
+        .split(|c: char| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    "`".repeat(longest.max(2) + 1)
+}
+
+/// Length of a tag name at the start of `text`: an ASCII letter, then letters, digits,
+/// `-`, or `:`.
+fn tag_name_len(text: &str) -> usize {
+    let mut chars = text.char_indices();
+    match chars.next() {
+        Some((_, c)) if c.is_ascii_alphabetic() => {}
+        _ => return 0,
+    }
+    chars
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '-' || *c == ':'))
+        .map_or(text.len(), |(offset, _)| offset)
+}
+
+/// Lowercase names of every closing tag in the text, used to tell real inline tags
+/// (`<b>bold</b>`) from text that only looks like one (`a<b and c>d`).
+fn closing_tag_names(text: &str) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    let mut position = 0;
+    while let Some(offset) = text[position..].find("</") {
+        let start = position + offset + 2;
+        let len = tag_name_len(&text[start..]);
+        if len > 0 {
+            names.insert(text[start..start + len].to_ascii_lowercase());
+        }
+        position = start;
+    }
+    names
+}
+
+/// Void, optional-end, and block-level elements count as markup even when unclosed.
+fn is_structural(name: &str) -> bool {
+    const ELEMENTS: [&str; 58] = [
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "source",
+        "track",
+        "wbr",
+        "html",
+        "head",
+        "body",
+        "p",
+        "li",
+        "dt",
+        "dd",
+        "tr",
+        "td",
+        "th",
+        "thead",
+        "tbody",
+        "tfoot",
+        "colgroup",
+        "option",
+        "optgroup",
+        "div",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "ul",
+        "ol",
+        "dl",
+        "table",
+        "section",
+        "article",
+        "header",
+        "footer",
+        "nav",
+        "aside",
+        "main",
+        "pre",
+        "blockquote",
+        "figure",
+        "figcaption",
+        "form",
+        "title",
+        "noscript",
+        "script",
+        "style",
+        "template",
+        "svg",
+    ];
+    ELEMENTS.contains(&name)
+}
+
+/// End of a fenced code block starting at the line beginning at `index`, if it is
+/// closed.
+fn markdown_fence_end(text: &str, index: usize) -> Option<usize> {
+    let first_end = text[index..].find('\n').map_or(text.len(), |o| index + o);
+    let (marker, length) = fence_open(text[index..first_end].trim())?;
+    let mut position = first_end;
+    while position < text.len() {
+        let line_start = position + 1;
+        let line_end = text[line_start.min(text.len())..]
+            .find('\n')
+            .map_or(text.len(), |o| line_start + o);
+        if line_start >= text.len() {
+            break;
+        }
+        if is_fence_close(text[line_start..line_end].trim(), marker, length) {
+            return Some(line_end);
+        }
+        position = line_end;
+    }
+    // An unclosed fence is code through the end of the document.
+    Some(text.len())
+}
+
+/// End of an inline code span opened by a run of `run` backticks at `index`, if it closes
+/// with the same run before the paragraph ends.
+fn code_span_end(text: &str, index: usize, run: usize) -> Option<usize> {
+    let mut position = index + run;
+    loop {
+        let offset = text[position..].find('`')?;
+        let start = position + offset;
+        if text[position..start].contains("\n\n") {
+            return None;
+        }
+        let length = text[start..].len() - text[start..].trim_start_matches('`').len();
+        if length == run {
+            return Some(start + run);
+        }
+        position = start + length;
+    }
 }
 
 fn tag_separator(tag: &str, keep_blocks: bool) -> &'static str {
@@ -145,14 +492,146 @@ const SCRIPT_TAGS: [&str; 2] = ["script", "style"];
 const NOISE_TAGS: [&str; 7] = [
     "script", "style", "noscript", "template", "svg", "nav", "footer",
 ];
+/// class/id/aria-label tokens that mark page chrome rather than content.
+const BOILERPLATE_TOKENS: [&str; 23] = [
+    "cookie",
+    "cookies",
+    "consent",
+    "gdpr",
+    "newsletter",
+    "subscribe",
+    "related",
+    "share",
+    "sharing",
+    "social",
+    "advert",
+    "advertisement",
+    "ad",
+    "ads",
+    "sponsor",
+    "sponsored",
+    "promo",
+    "popup",
+    "modal",
+    "breadcrumb",
+    "breadcrumbs",
+    "sidebar",
+    "toc",
+];
+const BOILERPLATE_ROLES: [&str; 6] = [
+    "navigation",
+    "banner",
+    "contentinfo",
+    "search",
+    "dialog",
+    "alertdialog",
+];
+/// Docs sites render notes and warnings as `<aside>`; those are content.
+const CALLOUT_TOKENS: [&str; 14] = [
+    "note",
+    "notice",
+    "tip",
+    "tips",
+    "hint",
+    "info",
+    "important",
+    "warning",
+    "caution",
+    "danger",
+    "alert",
+    "callout",
+    "admonition",
+    "example",
+];
+/// Never removed for their attributes, so a page-level class cannot drop the page.
+const PROTECTED_TAGS: [&str; 4] = ["html", "body", "main", "article"];
 
-fn noise_block_name(tag: &str) -> Option<&'static str> {
-    if tag.trim_end().ends_with('/') {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoiseKind {
+    /// Always-noise element such as `<script>` or `<nav>`.
+    Tag,
+    /// Element classified as boilerplate by its attributes.
+    Attributes,
+}
+
+fn noise_kind(inner: &str, name: &str, self_closing: bool) -> Option<NoiseKind> {
+    if self_closing {
         return None;
     }
-    NOISE_TAGS
-        .into_iter()
-        .find(|name| is_opening_tag(tag, name))
+    if NOISE_TAGS.contains(&name) {
+        return Some(NoiseKind::Tag);
+    }
+    if PROTECTED_TAGS.contains(&name) {
+        return None;
+    }
+
+    let mut tokens = Vec::new();
+    let mut boilerplate_role = false;
+    for (attribute, value) in attributes(inner) {
+        match attribute.as_str() {
+            "role" => {
+                boilerplate_role |= BOILERPLATE_ROLES.contains(&value.trim());
+                // role="note" / "doc-tip" mark callouts.
+                tokens.extend(
+                    value
+                        .split(|c: char| !c.is_ascii_alphanumeric())
+                        .filter(|token| !token.is_empty())
+                        .map(str::to_string),
+                );
+            }
+            "class" | "id" | "aria-label" => tokens.extend(
+                value
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .filter(|token| !token.is_empty())
+                    .map(str::to_string),
+            ),
+            _ => {}
+        }
+    }
+
+    let has = |list: &[&str]| tokens.iter().any(|token| list.contains(&token.as_str()));
+    let noise = if name == "aside" {
+        !has(&CALLOUT_TOKENS)
+    } else {
+        boilerplate_role || has(&BOILERPLATE_TOKENS)
+    };
+    noise.then_some(NoiseKind::Attributes)
+}
+
+/// Lowercased `(name, value)` attribute pairs of a tag's inner text.
+fn attributes(inner: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    let mut rest = inner
+        .trim_start()
+        .trim_start_matches(|c: char| !c.is_whitespace() && c != '/' && c != '>');
+
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        let name_len = rest
+            .find(|c: char| c.is_whitespace() || c == '=' || c == '/')
+            .unwrap_or(rest.len());
+        if name_len == 0 {
+            break;
+        }
+        let name = rest[..name_len].to_ascii_lowercase();
+        rest = rest[name_len..].trim_start();
+        let mut value = String::new();
+        if let Some(after) = rest.strip_prefix('=') {
+            let after = after.trim_start();
+            if let Some(quote) = after.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                let body = &after[1..];
+                let close = body.find(quote).unwrap_or(body.len());
+                value = body[..close].to_ascii_lowercase();
+                rest = body.get(close + 1..).unwrap_or("");
+            } else {
+                let stop = after.find(char::is_whitespace).unwrap_or(after.len());
+                value = after[..stop].to_ascii_lowercase();
+                rest = &after[stop..];
+            }
+        }
+        pairs.push((name, value));
+    }
+    pairs
 }
 
 fn find_block_end(text: &str, start: usize, tag: &str) -> Option<usize> {
@@ -168,7 +647,17 @@ fn find_block_end(text: &str, start: usize, tag: &str) -> Option<usize> {
     let mut position = start;
     while let Some(open_offset) = text[position..].find('<') {
         let tag_start = position + open_offset;
-        let tag_end = tag_start + text[tag_start..].find('>')?;
+        if text[tag_start..].starts_with("<!--") {
+            position = text[tag_start..]
+                .find("-->")
+                .map_or(text.len(), |offset| tag_start + offset + 3);
+            continue;
+        }
+        // Quoted attribute values may contain `<` and `>`; a bare `<` is not a tag.
+        let Some(tag_end) = tag_end(text, tag_start + 1) else {
+            position = tag_start + 1;
+            continue;
+        };
         let inner = &text[tag_start + 1..tag_end];
 
         if is_closing_tag(inner, tag) {
@@ -241,7 +730,137 @@ mod tests {
 
         assert_eq!(
             clean_text_structured(source),
-            "# Title\n\nFirst para\nline two\n\n```\ncode here\n```"
+            "# Title\n\nFirst para\nline two\n\n```\ncode  here\n```"
+        );
+    }
+
+    #[test]
+    fn structured_clean_keeps_code_indentation() {
+        let source = "Intro   text\n\n```python\ndef f():\n    if x:\n\n        return 1   \n```\n\nAfter   text";
+
+        assert_eq!(
+            clean_text_structured(source),
+            "Intro text\n\n```python\ndef f():\n    if x:\n\n        return 1\n```\n\nAfter text"
+        );
+    }
+
+    #[test]
+    fn html_pre_becomes_fenced_code_without_highlighting_spaces() {
+        let source = "<p>Example</p><pre><code><span>def</span> f():\n    <span>return</span> a<span>.</span>b</code></pre><p>Done</p>";
+
+        assert_eq!(
+            clean_text_structured(source),
+            "Example\n\n```\ndef f():\n    return a.b\n```\n\nDone"
+        );
+    }
+
+    #[test]
+    fn comparisons_and_generics_are_not_tags() {
+        assert_eq!(clean_text("if a<b and c>d then x"), "if a<b and c>d then x");
+        assert_eq!(clean_text("x < 3 and y > 2"), "x < 3 and y > 2");
+        assert_eq!(
+            clean_text("List<String> and Array<object>"),
+            "List<String> and Array<object>"
+        );
+        assert_eq!(clean_text("<p>a <b>bold</b> word</p>"), "a bold word");
+    }
+
+    #[test]
+    fn markdown_code_is_never_tag_stripped() {
+        let source = "Use `a<b>c` here.\n\n```\nif a<b and c>d:\n    pass\n```";
+
+        assert_eq!(
+            clean_text_structured(source),
+            "Use `a<b>c` here.\n\n```\nif a<b and c>d:\n    pass\n```"
+        );
+    }
+
+    #[test]
+    fn boilerplate_attributes_and_asides_are_dropped_but_callouts_kept() {
+        let source = concat!(
+            "<div class=\"cookie-banner\">We use cookies</div>",
+            "<p>Real content here for the article body.</p>",
+            "<aside class=\"related-posts\">Related posts</aside>",
+            "<aside>Sidebar promo</aside>",
+            "<aside aria-label=\"Note\" class=\"callout\">Keep tokens secret.</aside>",
+            "<section id=\"newsletter\">Subscribe now</section>",
+            "<div role=\"dialog\">Sign up</div>"
+        );
+
+        assert_eq!(
+            clean_text(source),
+            "Real content here for the article body. Keep tokens secret."
+        );
+    }
+
+    #[test]
+    fn pre_fence_is_longer_than_backtick_runs_inside() {
+        let source = "<pre>```python\n    x = 1\n```</pre><p>After</p>";
+
+        assert_eq!(
+            clean_text_structured(source),
+            "````\n```python\n    x = 1\n```\n````\n\nAfter"
+        );
+    }
+
+    #[test]
+    fn angle_brackets_in_quoted_attributes_do_not_end_tags() {
+        assert_eq!(
+            clean_text("<p><a title=\"a < b > c\" href='x>y'>link</a> text</p>"),
+            "link text"
+        );
+        assert_eq!(
+            clean_text(
+                "<div class=\"cookie\" data-x=\"a<b\">Accept</div><p>The article body is longer than the banner.</p>"
+            ),
+            "The article body is longer than the banner."
+        );
+    }
+
+    #[test]
+    fn unclosed_markdown_fence_is_code_to_the_end() {
+        let source = "Example:\n\n~~~html\n<script>example()</script>\n<b>bold</b>";
+
+        assert_eq!(clean_text_structured(source), source);
+    }
+
+    #[test]
+    fn inline_triple_backtick_span_is_not_a_fence() {
+        let source = "```x``` is inline\n<div class=\"cookie-consent\">Accept</div><p>The article body that should be kept intact.</p>";
+
+        assert_eq!(
+            clean_text(source),
+            "```x``` is inline The article body that should be kept intact."
+        );
+    }
+
+    #[test]
+    fn removed_block_end_ignores_markup_inside_quoted_attributes() {
+        let source = "<div class=\"cookie\"><a title=\"x>y</div>\">COOKIE_LEAK</a></div><p>The article body is much longer than the banner text, so the guard allows removal.</p>";
+
+        assert_eq!(
+            clean_text(source),
+            "The article body is much longer than the banner text, so the guard allows removal."
+        );
+    }
+
+    #[test]
+    fn aside_with_note_role_is_kept() {
+        let source = "<p>Install the package and configure it.</p><aside role=\"note\">Rotate keys yearly.</aside>";
+
+        assert_eq!(
+            clean_text(source),
+            "Install the package and configure it. Rotate keys yearly."
+        );
+    }
+
+    #[test]
+    fn attribute_match_never_removes_most_of_the_page() {
+        let source = "<div class=\"layout has-sidebar\"><p>The whole article lives in this wrapper.</p></div>";
+
+        assert_eq!(
+            clean_text(source),
+            "The whole article lives in this wrapper."
         );
     }
 
