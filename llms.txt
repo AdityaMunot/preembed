@@ -2,7 +2,7 @@
 
 > Python library and CLI (Rust core) that cleans, chunks, deduplicates, and scores documents before they are embedded for RAG. It removes exact, formatting-only, and near-duplicate chunks, strips HTML boilerplate, and reports corpus quality so it can gate CI.
 
-Use it when a RAG or agent pipeline ingests a folder of documents (docs sites, scraped HTML, exports, logs) and retrieval returns repeated or boilerplate chunks, or when the same pages exist in several versions or locations.
+Use it when a RAG pipeline ingests folders of documents (docs sites, scraped HTML, exports, logs) that contain repeated, versioned, or boilerplate text.
 
 - Install: `pip install preembed` (Python 3.10+, wheels for Linux, macOS, Windows). Try without installing: `uvx preembed check path/to/docs`.
 - Inputs: a folder or file of `.md`, `.txt`, `.html`, `.log`, `.json`, `.csv` files, or a raw string. `.mdx`, `.rst`, `.adoc` and other docs formats load from the next release (`pip install git+https://github.com/AdityaMunot/preembed` until then; needs a Rust toolchain).
@@ -23,9 +23,9 @@ CLI: `preembed check SOURCE` prints a quality summary and exits 0 (pass), 1 (thr
 
 ## Docs
 
-- [README](https://github.com/AdityaMunot/preembed/blob/main/README.md): install, CLI, Pipeline, primitives, token budgets, dedupe keep policy and version grouping
-- [Integrations](https://github.com/AdityaMunot/preembed/blob/main/docs/integrations.md): LangChain text splitter and document transformer, LlamaIndex node parser and dedupe/score filter for ingestion pipelines
-- [Benchmarks](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md): speed and quality against BeautifulSoup, LangChain, LlamaIndex, chonkie, semchunk, datasketch; real-corpus results on the crewAI docs
+- [README](https://github.com/AdityaMunot/preembed/blob/main/README.md): install, CLI, Python API, versioned sources, configuration
+- [Integrations](https://github.com/AdityaMunot/preembed/blob/main/docs/integrations.md): LangChain and LlamaIndex adapters
+- [Benchmarks](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md): speed and quality against common alternatives, synthetic and real corpora
 - [Changelog](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md)
 
 ## Optional

@@ -2,46 +2,36 @@
 
 ## Setup
 
+Requires Python 3.10+ and a Rust toolchain ([rustup](https://rustup.rs/)).
+
 ```bash
-python -m venv .venv
-.venv/bin/python -m pip install -e ".[dev]"
-.venv/bin/python -m maturin develop --release
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev,lint]"
+maturin develop --release
 ```
 
-Rust toolchain (`cargo`, `rustc`) must be on `PATH`. Install via [rustup](https://rustup.rs/) if missing.
-
-## Tests
+## Checks
 
 ```bash
-.venv/bin/python -m pytest
+pytest
 cargo test --manifest-path rust/Cargo.toml
-cargo bench --manifest-path rust/Cargo.toml --bench primitives   # Rust microbenchmarks
-```
-
-Add or update tests for every behavior change.
-
-## Style
-
-```bash
 ruff check python tests examples benchmarks
-ruff format python tests examples benchmarks
-cargo fmt --manifest-path rust/Cargo.toml
+ruff format --check python tests examples benchmarks
+mypy python
+cargo fmt --manifest-path rust/Cargo.toml --check
 cargo clippy --manifest-path rust/Cargo.toml --all-targets -- -D warnings
 ```
 
-- Public Python API docstrings: one concise line.
-- No "what" comments. Keep "why" comments only.
-- Type-hint everything in public modules.
-- Performance-critical work belongs in Rust; orchestration and validation in Python.
+CI runs all of these on every pull request.
 
-## Pull Requests
+## Guidelines
 
-- Tests required for every behavior change.
+- Add tests for every behavior change.
+- Keep performance-critical code in Rust and orchestration and validation in Python.
+- Type-hint public Python APIs and keep docstrings to one line.
+- Comment why, not what.
 - Do not commit build artifacts (`rust/target/`, `*.so`, wheels).
-- Do not commit secrets or local `.env` files.
-- Do not push, publish, or create remote resources without explicit maintainer approval.
-- Do not bypass safety checks (`--no-verify`, force pushes).
 
 ## Scope
 
-`preembed` is a document-preparation toolkit. It is not a full RAG framework. Do not add embedders, retrievers, or vector store integrations.
+preembed prepares documents for embedding. Embedders, retrievers, and vector store integrations are out of scope.
