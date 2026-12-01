@@ -110,6 +110,44 @@ for batch in Pipeline().stream("huge_corpus/", batch_size=50):
 
 Documents are read and processed one batch at a time. Exact and normalized duplicates are removed across batches (near-duplicates within a batch); the cross-batch filter keeps a 16-byte hash per unique chunk, so memory grows with unique chunks, not with document size. A batch whose chunks were all duplicates is still yielded with no chunks, `duplicate_ratio == 1.0`, and the warning `all_chunks_duplicate`.
 
+### Choosing which copy survives dedupe
+
+When the same page exists in several places (release folders, mirrors, exports), dedupe keeps one copy. `keep` picks which:
+
+```python
+Pipeline(keep="first")    # default: input order (sorted paths)
+Pipeline(keep="newest")   # newest file modification time
+Pipeline(keep="oldest")   # oldest file modification time
+
+import re
+from preembed import DocumentInfo
+
+def by_release(doc: DocumentInfo):
+    # "edge/..." beats every release; "v1.10/..." beats "v1.9/..."
+    top = doc.name.split("/", 1)[0]
+    return (1, ()) if top == "edge" else (0, tuple(int(n) for n in re.findall(r"\d+", top)))
+
+result = Pipeline(keep=by_release).run("docs/")
+```
+
+A custom `keep` function receives a `DocumentInfo` (`name`, `path`, `modified`) and returns any sortable key; the highest key wins and ties keep input order. Output order does not change, only which copy survives. A git clone or copy writes every file within seconds, so when all modification times fall within a minute, `newest`/`oldest` fall back to input order and add a `keep_policy_unreliable` warning; use a function keyed on the path (or on dates you read from the file) instead. With `stream()`, files are processed in `keep` order.
+
+`keep` only chooses among chunks that are duplicates. Older versions also contain text the latest version changed or deleted, and that text is not a duplicate of anything, so it survives. To index one version of each page, tell preembed which files are versions of the same document with `group`:
+
+```python
+def page(doc: DocumentInfo):
+    # "v1.15/concepts/agents.mdx" -> "concepts/agents.mdx"; None = not grouped
+    parts = doc.name.split("/", 1)
+    return parts[1] if len(parts) == 2 else None
+
+result = Pipeline(keep=by_release, group=page).run("docs/")
+result.superseded  # {"v1.10/concepts/agents.mdx": "edge/concepts/agents.mdx", ...}
+```
+
+Only the version `keep` prefers is read and processed; the others are skipped whole and listed in `result.superseded`. On the crewAI docs (65 release folders) this kept 100% of chunks from the latest version for pages that still exist, versus 52% with dedupe alone, and ran about 10x faster because superseded files are never chunked.
+
+`result.duplicates` lists every removed chunk with the copy kept in its place and the kind: `exact`, `normalized` (formatting only), or `near_duplicate` (the text differs, so the copies may disagree). On the CLI, `preembed check` prints the counts per kind and the most different near-duplicate pairs, `--keep` accepts `first`, `newest`, `oldest`, `my_policy.py:by_release`, or `package.module:function`, and `--group my_policy.py:page` takes a group function the same way.
+
 ### Custom scoring
 
 ```python
@@ -179,7 +217,7 @@ dedupe_chunks(chunks, return_stats=False, near_duplicate_threshold=0.9) -> list[
 score_chunks(chunks, tokenizer=None) -> list[Chunk]
 
 # Pipeline
-Pipeline(chunk_size=512, overlap=64, clean=True, dedupe=True, score=True, tokenizer=None)
+Pipeline(chunk_size=512, overlap=64, clean=True, dedupe=True, score=True, tokenizer=None, keep="first", group=None)
 Pipeline.run(source, progress=None) -> PipelineResult
 Pipeline.stream(source, batch_size=50, progress=None) -> Iterator[PipelineResult]
 
@@ -196,8 +234,11 @@ clear_scorers(); clear_cleaners(); clear_score_rules()
 preembed check SOURCE [--chunk-size N] [--overlap N] [--no-clean] [--no-dedupe]
                       [--min-score F] [--max-low-quality-ratio F] [--max-duplicate-ratio F]
                       [--report PATH] [--format text|json] [--tokenizer tiktoken:ENCODING]
+                      [--keep first|newest|oldest|FILE.py:FUNCTION|MODULE:FUNCTION]
+                      [--group FILE.py:FUNCTION|MODULE:FUNCTION]
 preembed export SOURCE -o OUT.jsonl [--chunk-size N] [--overlap N] [--no-clean]
                       [--no-dedupe] [--min-score F] [--tokenizer tiktoken:ENCODING]
+                      [--keep POLICY] [--group FUNCTION]
 ```
 
 Chunk offsets (`start_offset`/`end_offset`) index into `clean_text(document, preserve_structure=True)`, or the raw document when `clean=False`.

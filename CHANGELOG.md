@@ -8,6 +8,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Folder loading reads docs-site formats: `.mdx`, `.rst`, `.adoc`/`.asciidoc`, `.org`, `.tex`, `.xhtml`, `.tsv`, and `.text`.
 - Folder runs report files they skip as a `skipped_unsupported_files: N (.ext=count, ...)` pipeline warning, shown by `preembed check`.
 - `benchmarks/real_docs.py`: real-corpus benchmark on a versioned docs folder (crewAI docs) against LangChain, LlamaIndex, chonkie, exact hashing and MinHash, with BM25 retrieval redundancy.
+- `Pipeline(keep=...)` / `--keep` chooses which copy dedupe keeps: `first` (default, unchanged behavior), `newest`, `oldest` (file modification time), or a custom function of `DocumentInfo` (CLI: `FILE.py:FUNCTION` or `MODULE:FUNCTION`).
+- `Pipeline(group=...)` / `--group`: a function that marks files as versions of one document (e.g. one page across release folders). Only the version `keep` prefers is processed; the rest are listed in `PipelineResult.superseded`.
+- `PipelineResult.duplicates` lists each removed chunk with its kind (`exact`, `normalized`, `near_duplicate`) and the chunk kept instead; `preembed check` prints counts per kind and the most different near-duplicate pairs.
 
 ### Fixed
 - Docs folders written in MDX (Mintlify, Docusaurus) were silently skipped: crewAI's docs loaded 6 of about 48,000 files.

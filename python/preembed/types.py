@@ -56,6 +56,28 @@ class ChunkMetadata:
 
 
 @dataclass(slots=True)
+class DocumentInfo:
+    """What a custom ``keep`` policy sees about each document."""
+
+    name: str
+    # None for raw-text input.
+    path: str | None = None
+    # File modification time (POSIX seconds); None for raw-text input.
+    modified: float | None = None
+
+
+@dataclass(slots=True)
+class DuplicateInfo:
+    """A chunk removed by dedupe and the chunk kept in its place."""
+
+    # "exact", "normalized" (formatting only), or "near_duplicate" (content differs)
+    kind: str
+    similarity: float
+    removed: ChunkMetadata
+    kept: ChunkMetadata
+
+
+@dataclass(slots=True)
 class PipelineStats:
     total_documents: int = 0
     total_chunks: int = 0
@@ -83,6 +105,9 @@ class PipelineResult:
     stats: PipelineStats
     chunk_metadata: list[ChunkMetadata] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    duplicates: list[DuplicateInfo] = field(default_factory=list)
+    # Superseded document name -> name of the version kept (Pipeline.group).
+    superseded: dict[str, str] = field(default_factory=dict)
 
     def save_report(self, path: str) -> None:
         from pathlib import Path

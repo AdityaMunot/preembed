@@ -4,14 +4,28 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Hashable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from .text import chunk_spans, clean_text, dedupe_chunks, score_chunks
-from .types import Chunk, ChunkMetadata, PipelineResult, PipelineStats, Tokenizer
+from .types import (
+    Chunk,
+    ChunkMetadata,
+    DocumentInfo,
+    DuplicateInfo,
+    PipelineResult,
+    PipelineStats,
+    Tokenizer,
+)
 
 ProgressCallback = Callable[[str, int, int], None]  # (stage, current, total)
+# "first", "newest", "oldest", or a function DocumentInfo -> sort key (highest wins).
+KeepPolicy = str | Callable[[DocumentInfo], Any]
+KEEP_POLICIES = ("first", "newest", "oldest")
+# DocumentInfo -> key; documents sharing a non-None key are versions of one document.
+GroupFunction = Callable[[DocumentInfo], Hashable | None]
 
 _MAX_FOLDER_DEPTH = 8
 _SUPPORTED_SUFFIXES = frozenset(
@@ -37,6 +51,9 @@ _SUPPORTED_SUFFIXES = frozenset(
     }
 )
 _SKIPPED_SUFFIX_EXAMPLES = 5
+# Files written within this many seconds of each other were likely checked out or
+# copied together, so their modification times say nothing about real edits.
+_MEANINGFUL_MTIME_SPAN = 60.0
 
 
 @dataclass(slots=True)
@@ -51,6 +68,15 @@ class Pipeline:
     # When set, chunk_size/overlap are measured in this tokenizer's tokens and
     # Chunk.tokens reports real token counts; otherwise both use whitespace words.
     tokenizer: Tokenizer | None = None
+    # Which copy dedupe keeps when chunks from different documents duplicate each
+    # other: "first" (input order), "newest" / "oldest" (file modification time),
+    # or a function DocumentInfo -> sort key where the highest key wins. Ties keep
+    # input order.
+    keep: KeepPolicy = "first"
+    # Optional: documents with the same group key are versions of one document
+    # (e.g. one page across release folders). Only the version `keep` prefers is
+    # processed; the others are skipped whole and listed in result.superseded.
+    group: GroupFunction | None = None
 
     def run(
         self,
@@ -65,23 +91,51 @@ class Pipeline:
 
         documents, skipped = _load_documents(source)
         warnings: list[str] = _skipped_warnings(skipped)
+        ranks, superseded, selected = self._apply_keep(
+            [document.info() for document in documents], warnings
+        )
+        documents = [documents[i] for i in selected]
+        if ranks is not None:
+            ranks = [ranks[i] for i in selected]
         all_chunks: list[str] = []
         all_metadata: list[ChunkMetadata] = []
+        chunk_document: list[int] = []
 
         for doc_index, document in enumerate(documents):
             if progress:
                 progress("clean", doc_index + 1, len(documents))
-            chunks, metadata = self._chunk(document.name, self._prepare(document.text))
+            chunks, metadata = self._chunk(
+                document.name, self._prepare(document.read())
+            )
             all_chunks.extend(chunks)
             all_metadata.extend(metadata)
+            chunk_document.extend([doc_index] * len(chunks))
 
         duplicate_ratio = 0.0
+        duplicates: list[DuplicateInfo] = []
         if self.dedupe:
             if progress:
                 progress("dedupe", 0, 1)
-            dedupe_result = dedupe_chunks(all_chunks, return_stats=True)
-            all_metadata = [all_metadata[i] for i in dedupe_result.retained_indices]
-            all_chunks = dedupe_result.retained_chunks
+            # Dedupe keeps the earliest copy, so feed preferred documents first and
+            # restore input order afterwards.
+            order = list(range(len(all_chunks)))
+            if ranks is not None:
+                order.sort(key=lambda i: ranks[chunk_document[i]])
+            dedupe_result = dedupe_chunks(
+                [all_chunks[i] for i in order], return_stats=True
+            )
+            duplicates = [
+                DuplicateInfo(
+                    kind=entry["kind"],
+                    similarity=entry["similarity"],
+                    removed=all_metadata[order[entry["index"]]],
+                    kept=all_metadata[order[entry["retained_index"]]],
+                )
+                for entry in dedupe_result.duplicate_metadata
+            ]
+            kept = sorted(order[i] for i in dedupe_result.retained_indices)
+            all_metadata = [all_metadata[i] for i in kept]
+            all_chunks = [all_chunks[i] for i in kept]
             duplicate_ratio = dedupe_result.duplicate_ratio
 
         if progress:
@@ -119,6 +173,8 @@ class Pipeline:
             stats=stats,
             chunk_metadata=all_metadata,
             warnings=warnings,
+            duplicates=duplicates,
+            superseded=superseded,
         )
 
     def stream(
@@ -146,51 +202,65 @@ class Pipeline:
         else:
             raise ValueError("Pipeline.stream() requires a file or directory path")
 
-        total_files = len(file_list)
-        seen_raw: set[bytes] = set()
-        seen_norm: set[bytes] = set()
+        def doc_name(file_path: Path) -> str:
+            return (
+                file_path.relative_to(path).as_posix()
+                if path.is_dir()
+                else file_path.name
+            )
+
         # Reported on the first yielded batch, or alone if no batch produces chunks.
         pending_warnings = _skipped_warnings(skipped)
+        ranks, pending_superseded, selected = self._apply_keep(
+            [_file_info(doc_name(f), f) for f in file_list], pending_warnings
+        )
+        if ranks is not None:
+            # Batches are deduped against earlier batches, so process preferred
+            # files first. Output then follows the keep policy's order.
+            selected.sort(key=ranks.__getitem__)
+        file_list = [file_list[i] for i in selected]
+
+        total_files = len(file_list)
+        # Content hash -> (kept chunk, kind, similarity) to report when a later chunk
+        # matches it. Removed chunks are cached as aliases of their keeper, carrying
+        # the relationship found when they were removed.
+        seen_raw: dict[bytes, tuple[ChunkMetadata, str, float]] = {}
+        seen_norm: dict[bytes, tuple[ChunkMetadata, str, float]] = {}
 
         for batch_start in range(0, total_files, batch_size):
             batch_files = file_list[batch_start : batch_start + batch_size]
             batch_chunks: list[str] = []
             batch_metadata: list[ChunkMetadata] = []
+            batch_duplicates: list[DuplicateInfo] = []
 
             for i, file_path in enumerate(batch_files):
                 if progress:
                     progress("clean", batch_start + i + 1, total_files)
-                doc_name = (
-                    file_path.relative_to(path).as_posix()
-                    if path.is_dir()
-                    else file_path.name
-                )
                 text = _read_text_file(file_path)
-                chunks, metadata = self._chunk(doc_name, self._prepare(text))
+                chunks, metadata = self._chunk(doc_name(file_path), self._prepare(text))
                 batch_chunks.extend(chunks)
                 batch_metadata.extend(metadata)
 
             produced_count = len(batch_chunks)
 
             # Cross-batch dedupe: filter exact and normalized duplicates from prior batches.
-            if self.dedupe and (seen_raw or seen_norm):
+            if self.dedupe and seen_raw:
                 filtered_chunks = []
                 filtered_metadata = []
                 for chunk, meta in zip(batch_chunks, batch_metadata):
-                    raw_h = _content_hash(chunk)
-                    norm_h = _normalized_hash(chunk)
-                    if raw_h not in seen_raw and norm_h not in seen_norm:
+                    match = seen_raw.get(_content_hash(chunk))
+                    if match is None:
+                        match = seen_norm.get(_normalized_hash(chunk))
+                    if match is None:
                         filtered_chunks.append(chunk)
                         filtered_metadata.append(meta)
+                    else:
+                        kept_meta, kind, similarity = match
+                        batch_duplicates.append(
+                            DuplicateInfo(kind, similarity, meta, kept_meta)
+                        )
                 batch_chunks = filtered_chunks
                 batch_metadata = filtered_metadata
-
-            # Record ALL batch chunks before within-batch dedupe so removed duplicates
-            # are also tracked for cross-batch filtering in subsequent batches.
-            if self.dedupe:
-                for chunk in batch_chunks:
-                    seen_raw.add(_content_hash(chunk))
-                    seen_norm.add(_normalized_hash(chunk))
 
             # Within-batch dedupe via Rust.
             if self.dedupe and batch_chunks:
@@ -199,6 +269,32 @@ class Pipeline:
                 if progress:
                     progress("dedupe", batch_num, total_batches)
                 dedupe_result = dedupe_chunks(batch_chunks, return_stats=True)
+                keeper = list(range(len(batch_chunks)))
+                relation = [("exact", 1.0)] * len(batch_chunks)
+                for entry in dedupe_result.duplicate_metadata:
+                    keeper[entry["index"]] = entry["retained_index"]
+                    relation[entry["index"]] = (entry["kind"], entry["similarity"])
+                    batch_duplicates.append(
+                        DuplicateInfo(
+                            kind=entry["kind"],
+                            similarity=entry["similarity"],
+                            removed=batch_metadata[entry["index"]],
+                            kept=batch_metadata[entry["retained_index"]],
+                        )
+                    )
+                # Track removed chunks too (mapped to their keeper) so later batches
+                # filter them as well.
+                for i, chunk in enumerate(batch_chunks):
+                    kept_meta = batch_metadata[keeper[i]]
+                    kind, similarity = relation[i]
+                    # A normalized-hash match differs from this chunk in formatting.
+                    norm_kind = "normalized" if kind == "exact" else kind
+                    seen_raw.setdefault(
+                        _content_hash(chunk), (kept_meta, kind, similarity)
+                    )
+                    seen_norm.setdefault(
+                        _normalized_hash(chunk), (kept_meta, norm_kind, similarity)
+                    )
                 batch_metadata = [
                     batch_metadata[i] for i in dedupe_result.retained_indices
                 ]
@@ -212,6 +308,7 @@ class Pipeline:
             batch_warnings = [] if batch_chunks else ["all_chunks_duplicate"]
             batch_warnings = pending_warnings + batch_warnings
             pending_warnings = []
+            batch_superseded, pending_superseded = pending_superseded, {}
 
             batch_num = batch_start // batch_size + 1
             total_batches = -(-total_files // batch_size)
@@ -243,9 +340,11 @@ class Pipeline:
                 ),
                 chunk_metadata=batch_metadata,
                 warnings=batch_warnings,
+                duplicates=batch_duplicates,
+                superseded=batch_superseded,
             )
 
-        if pending_warnings:
+        if pending_warnings or pending_superseded:
             yield PipelineResult(
                 chunks=[],
                 scored_chunks=[],
@@ -258,6 +357,7 @@ class Pipeline:
                 ),
                 chunk_metadata=[],
                 warnings=pending_warnings,
+                superseded=pending_superseded,
             )
 
     def _prepare(self, text: str) -> str:
@@ -294,26 +394,136 @@ class Pipeline:
             raise ValueError("overlap must be greater than or equal to 0")
         if self.overlap >= self.chunk_size:
             raise ValueError("overlap must be smaller than chunk_size")
+        if isinstance(self.keep, str):
+            if self.keep not in KEEP_POLICIES:
+                raise ValueError(
+                    f"keep must be one of {', '.join(KEEP_POLICIES)} or a function, "
+                    f"got {self.keep!r}"
+                )
+        elif not callable(self.keep):
+            raise TypeError("keep must be a policy name or a callable")
+        if self.group is not None and not callable(self.group):
+            raise TypeError("group must be a callable or None")
+
+    def _apply_keep(
+        self, infos: list[DocumentInfo], warnings: list[str]
+    ) -> tuple[list[int] | None, dict[str, str], list[int]]:
+        """Rank documents and drop superseded versions.
+
+        Returns per-document ranks (None for input order), superseded names
+        mapped to the version kept, and the indices of documents to process.
+        """
+        ranks: list[int] | None = None
+        if self.dedupe or self.group is not None:
+            ranks, keep_warnings = self._keep_ranks(infos)
+            warnings.extend(keep_warnings)
+        if self.group is None:
+            return ranks, {}, list(range(len(infos)))
+
+        def rank(i: int) -> int:
+            return i if ranks is None else ranks[i]
+
+        keys: list[Hashable | None] = []
+        best: dict[Hashable, int] = {}
+        for i, info in enumerate(infos):
+            try:
+                key = self.group(info)
+                if key is not None and (key not in best or rank(i) < rank(best[key])):
+                    best[key] = i
+            except Exception as exc:
+                raise ValueError(
+                    f"group function failed for {info.name!r}: {exc}"
+                ) from exc
+            keys.append(key)
+        selected: list[int] = []
+        superseded: dict[str, str] = {}
+        for i, key in enumerate(keys):
+            if key is None or best[key] == i:
+                selected.append(i)
+            else:
+                superseded[infos[i].name] = infos[best[key]].name
+        return ranks, superseded, selected
+
+    def _keep_ranks(
+        self, infos: list[DocumentInfo]
+    ) -> tuple[list[int] | None, list[str]]:
+        """Preference rank per document (0 = kept first), or None for input order."""
+        if self.keep == "first" or len(infos) < 2:
+            return None, []
+        warnings: list[str] = []
+        if isinstance(self.keep, str):
+            times = [info.modified for info in infos]
+            known = [t for t in times if t is not None]
+            if not known or max(known) - min(known) < _MEANINGFUL_MTIME_SPAN:
+                warnings.append(
+                    f"keep_policy_unreliable: modification times of all {len(infos)} "
+                    "files fall within a minute (typical of a git clone or copy), "
+                    f"so keep={self.keep!r} falls back to input order; use a "
+                    "custom keep function instead"
+                )
+                return None, warnings
+            sign = 1.0 if self.keep == "newest" else -1.0
+            # Documents without a time rank last under both policies.
+            keys: list[Any] = [(t is not None, sign * (t or 0.0)) for t in times]
+        else:
+            keys = []
+            for info in infos:
+                try:
+                    keys.append(self.keep(info))
+                except Exception as exc:
+                    raise ValueError(
+                        f"keep function failed for {info.name!r}: {exc}"
+                    ) from exc
+        try:
+            # sorted() is stable with reverse=True, so ties keep input order.
+            order = sorted(range(len(infos)), key=keys.__getitem__, reverse=True)
+        except TypeError as exc:
+            raise ValueError(
+                f"keep function returned incomparable keys: {exc}"
+            ) from exc
+        ranks = [0] * len(infos)
+        for position, index in enumerate(order):
+            ranks[index] = position
+        return ranks, warnings
 
 
 @dataclass(slots=True)
 class _Document:
     name: str
-    text: str
+    # None for files; read on demand so superseded versions are never loaded.
+    text: str | None = None
+    path: Path | None = None
+
+    def read(self) -> str:
+        if self.text is not None:
+            return self.text
+        assert self.path is not None
+        return _read_text_file(self.path)
+
+    def info(self) -> DocumentInfo:
+        if self.path is None:
+            return DocumentInfo(name=self.name)
+        return _file_info(self.name, self.path)
+
+
+def _file_info(name: str, path: Path) -> DocumentInfo:
+    try:
+        modified: float | None = path.stat().st_mtime
+    except OSError:
+        modified = None
+    return DocumentInfo(name=name, path=str(path), modified=modified)
 
 
 def _load_documents(source: str) -> tuple[list[_Document], Counter[str]]:
     path = Path(source)
 
     if path.exists() and path.is_file():
-        return [_Document(name=path.name, text=_read_text_file(path))], Counter()
+        return [_Document(name=path.name, path=path)], Counter()
 
     if path.exists() and path.is_dir():
         files, skipped = _list_folder(path)
         documents = [
-            _Document(
-                name=file.relative_to(path).as_posix(), text=_read_text_file(file)
-            )
+            _Document(name=file.relative_to(path).as_posix(), path=file)
             for file in files
         ]
         return documents, skipped
