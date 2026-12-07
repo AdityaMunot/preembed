@@ -46,21 +46,27 @@ jobs:
           if-no-files-found: error
 
   build-macos-wheels:
-    name: Build macOS ${{ matrix.target }} wheels (Python ${{ matrix.python-version }})
+    name: Build macOS ${{ matrix.target }} wheels
     runs-on: macos-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
         # Intel wheels are cross-compiled on Apple Silicon runners; macos-13 runners were unreliable.
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
 
+    # One job per target builds every Python version: ten parallel macOS jobs exceeded the
+    # account's macOS runner capacity, and jobs left waiting were cancelled.
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: |
+            3.10
+            3.11
+            3.12
+            3.13
+            3.14
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -69,11 +75,11 @@ jobs:
         with:
           target: ${{ matrix.target }}
           command: build
-          args: --release --out dist -i python${{ matrix.python-version }}
+          args: --release --out dist -i python3.10 python3.11 python3.12 python3.13 python3.14
 
       - uses: actions/upload-artifact@v4
         with:
-          name: wheels-macos-${{ matrix.target }}-py${{ matrix.python-version }}
+          name: wheels-macos-${{ matrix.target }}
           path: dist/*.whl
           if-no-files-found: error
 
