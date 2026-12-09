@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -131,6 +132,31 @@ def test_pipeline_handles_broken_symlink(tmp_path: Path):
     assert "broken.txt" not in sources
 
 
+def test_pipeline_does_not_follow_symlinks_out_of_the_folder(tmp_path: Path, caplog):
+    caplog.set_level(logging.DEBUG, logger="preembed")
+    corpus = tmp_path / "corpus"
+    secrets = tmp_path / "secrets"
+    corpus.mkdir()
+    secrets.mkdir()
+    (secrets / "key.txt").write_text("secret token " * 30, encoding="utf-8")
+    (corpus / "real.txt").write_text("real content " * 30, encoding="utf-8")
+    (corpus / "inside.txt").symlink_to(corpus / "real.txt")
+    (corpus / "outside.txt").symlink_to(secrets / "key.txt")
+    (corpus / "linked_dir").symlink_to(secrets, target_is_directory=True)
+    (corpus / "loop").symlink_to(corpus, target_is_directory=True)
+
+    pipeline = Pipeline(dedupe=False)
+    for result in (pipeline.run(str(corpus)), *pipeline.stream(str(corpus))):
+        sources = {m.source_document for m in result.chunk_metadata}
+        assert sources == {"real.txt", "inside.txt"}
+    skipped = {
+        Path(r.document).name
+        for r in caplog.records
+        if getattr(r, "event", "") == "document_symlink"
+    }
+    assert skipped == {"outside.txt", "linked_dir", "loop"}
+
+
 def test_report_json_with_special_chars(tmp_path: Path):
     src = tmp_path / "input.txt"
     src.write_text(
@@ -159,6 +185,15 @@ def test_report_markdown_with_special_chars(tmp_path: Path):
     assert target.exists()
     text = target.read_text(encoding="utf-8")
     assert "# preembed Diagnostics Report" in text
+
+
+def test_markdown_report_fence_contains_backticks_in_chunks(tmp_path: Path):
+    result = Pipeline(dedupe=False).run("intro ```` and ``` " * 20)
+    target = tmp_path / "report.md"
+    result.save_report(str(target))
+    text = target.read_text(encoding="utf-8")
+    assert "`````text\n" in text
+    assert "\n```text\n" not in text
 
 
 def test_report_html_with_special_chars(tmp_path: Path):

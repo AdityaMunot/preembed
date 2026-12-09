@@ -28,6 +28,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `keep="newest"` and `"oldest"` rank a document by its frontmatter date (`updated`, `lastmod`, `last_modified`, or `date`) in preference to file modification time, so they work on git clones. The `keep_policy_unreliable` warning now appears only when all of these dates and times fall within a minute.
 - `Pipeline.run` dedupes with the native index `stream()` uses instead of `dedupe_chunks`, so chunk text is no longer copied back to Python. Output is unchanged; peak memory on 1 GB of synthetic documents fell from 11.6 GB to 6.2 GB.
 
+### Security
+- Folder loading no longer follows symlinked directories, and reads a symlinked file only if it resolves inside the folder, so a corpus cannot pull in files such as `~/.ssh` keys.
+- Fixed quadratic-or-worse time on hostile input: unclosed `<nav>`/`<aside>`-style blocks, nested `<pre>` tags, and `<!`/`<?` without `>` in HTML cleaning; long TOML table headers and long quoted lines in frontmatter.
+- `clean_text` and `chunk_text` accept strings with lone surrogates (e.g. from `surrogateescape`) instead of raising `PreembedError`; `clean_text` replaces them with U+FFFD and chunks stay slices of the input.
+- Markdown reports fence chunk text with a fence longer than any backtick run in it, so chunks cannot break out of their code block.
+- Added `SECURITY.md` (reporting, threat model, audit notes), cargo-fuzz targets in `rust/fuzz/`, and a weekly fuzz workflow.
+
 ### Fixed
 - `Pipeline.run` raised `OSError: File name too long` for raw text longer than the operating system's path limit.
 - `Pipeline.run("")`, `preembed.compare.baseline_chunks("")` and `preembed check ""` treated the empty string as the current directory; it is now empty text (a usage error on the CLI, and `ValueError` from `Pipeline.stream("")`).

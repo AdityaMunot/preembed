@@ -130,7 +130,7 @@ result.superseded   # skipped versions -> version kept
 result.duplicates   # removed chunks: kind (exact, normalized, near_duplicate) and the copy kept
 ```
 
-On the CLI: `--keep newest` or `--keep policy.py:release`, and `--group policy.py:page`. `newest` and `oldest` prefer a frontmatter date (`updated`, `lastmod`, `last_modified`, or `date`) over the modification time. Files from a fresh git clone share nearly the same modification time, so without frontmatter dates they fall back to input order and add a warning; use a function instead. Functions can read parsed frontmatter from `DocumentInfo.frontmatter`.
+On the CLI: `--keep newest` or `--keep policy.py:release`, and `--group policy.py:page`. `newest` and `oldest` prefer a frontmatter date (`updated`, `lastmod`, `last_modified`, or `date`) over the modification time. Files from a fresh git clone share nearly the same modification time, so without frontmatter dates they fall back to input order and add a warning; use a function instead. Functions can read parsed frontmatter from `DocumentInfo.frontmatter`. `FILE.py:FUNCTION` runs that file's code, so only pass files you trust.
 
 One unreadable file aborts a run by default. `Pipeline(on_error="skip")` (`--on-error skip` on the CLI) skips failing documents and adds a `skipped_failed_documents` warning; `on_error="collect"` also lists them in `result.errors` as `DocumentError(name, error_type, message)`. `stats.total_documents` counts only documents that were processed.
 

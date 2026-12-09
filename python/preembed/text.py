@@ -126,7 +126,9 @@ def clean_text(text: str, *, preserve_structure: bool = False) -> str:
 
     native = _core.clean_text_structured if preserve_structure else _core.clean_text
     result = _native_call(
-        native, unicodedata.normalize("NFKC", text), context="clean_text"
+        native,
+        unicodedata.normalize("NFKC", _replace_surrogates(text)),
+        context="clean_text",
     )
     # Decode entities only after tags are stripped so escaped markup survives as text.
     unescaped = _unescape_if_needed(result)
@@ -142,6 +144,17 @@ def clean_text(text: str, *, preserve_structure: bool = False) -> str:
         result = _clean_rule_set.apply(result)
 
     return result
+
+
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _replace_surrogates(text: str) -> str:
+    """Replace lone surrogates (e.g. from ``surrogateescape`` decoding) with U+FFFD.
+
+    Rust strings must be valid UTF-8. One code point stays one code point, so offsets hold.
+    """
+    return _SURROGATE.sub("\ufffd", text) if _SURROGATE.search(text) else text
 
 
 def _unescape_if_needed(text: str) -> str:
@@ -193,7 +206,7 @@ def chunk_spans(
 
     return _native_call(
         _core.chunk_text_spans,
-        text,
+        _replace_surrogates(text),
         chunk_size,
         overlap,
         preserve_headings,

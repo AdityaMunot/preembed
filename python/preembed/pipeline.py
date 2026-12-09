@@ -1083,6 +1083,9 @@ def _failed_warning(failures: list[DocumentError]) -> str:
 
 def _iter_files(root: Path, *, max_depth: int):
     # Bounded BFS that skips hidden files/dirs to avoid scanning caches and dotfolders.
+    # Symlinked directories are not followed (no loops or escapes), and symlinked files
+    # are read only if they resolve inside root, so a corpus cannot pull in e.g. ~/.ssh.
+    real_root = root.resolve()
     stack: list[tuple[Path, int]] = [(root, 0)]
     while stack:
         current, depth = stack.pop()
@@ -1093,11 +1096,26 @@ def _iter_files(root: Path, *, max_depth: int):
         for entry in entries:
             if entry.name.startswith("."):
                 continue
+            if entry.is_symlink():
+                if entry.is_dir() or not _inside(entry, real_root):
+                    _logger.debug(
+                        "skipped symlink %s",
+                        entry,
+                        extra={"event": "document_symlink", "document": str(entry)},
+                    )
+                    continue
             if entry.is_dir():
                 if depth < max_depth:
                     stack.append((entry, depth + 1))
             elif entry.is_file():
                 yield entry
+
+
+def _inside(path: Path, real_root: Path) -> bool:
+    try:
+        return path.resolve().is_relative_to(real_root)
+    except (OSError, RuntimeError):
+        return False
 
 
 def _read_file(path: Path, readers: Mapping[str, Reader]) -> tuple[str, bool]:

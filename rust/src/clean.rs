@@ -80,10 +80,13 @@ pub(crate) fn is_fence_close(line: &str, marker: char, length: usize) -> bool {
 
 fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
     let closed = closing_tag_names(text);
+    let last_gt = text.rfind('>');
     let mut output = String::with_capacity(text.len());
     let mut index = 0;
     // Fence opened for each enclosing <pre>, longer than any backtick run inside it.
     let mut pre_fences: Vec<String> = Vec::new();
+    let mut pre_scan = PreScan::default();
+    let mut block_budget = BLOCK_SCAN_BUDGET_FACTOR * text.len() + BLOCK_SCAN_BUDGET_MIN;
 
     while index < text.len() {
         let remaining = &text[index..];
@@ -118,7 +121,7 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
         }
 
         if remaining.starts_with('<') {
-            match parse_markup(text, index) {
+            match parse_markup(text, index, last_gt) {
                 Some(Markup::Comment { end }) => {
                     output.push(' ');
                     index = end;
@@ -147,7 +150,7 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                     self_closing,
                 }) => {
                     if let Some(kind) = noise_kind(inner, &name, self_closing) {
-                        let close = find_block_end(text, end, &name);
+                        let close = find_block_end(text, end, &name, &mut block_budget);
                         // Unclosed script/style hides everything after it; other unclosed
                         // blocks hide nothing.
                         let block_end = close
@@ -164,7 +167,7 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                     }
                     if self_closing || is_structural(&name) || closed.contains(&name) {
                         if name == "pre" && !self_closing {
-                            let fence = pre_fence(text, end);
+                            let fence = pre_scan.fence(text, end);
                             if keep_blocks {
                                 output.push_str("\n\n");
                                 output.push_str(&fence);
@@ -228,7 +231,9 @@ enum Markup<'a> {
 
 /// Parse `<...>` at `index` if it is shaped like markup: a comment, a declaration, or a
 /// tag whose name is followed by whitespace, `/`, or `>` with no `<` before the `>`.
-fn parse_markup(text: &str, index: usize) -> Option<Markup<'_>> {
+/// `last_gt` is the position of the last `>` in `text`, so a declaration with no `>`
+/// after it is rejected without rescanning the rest of the text.
+fn parse_markup(text: &str, index: usize, last_gt: Option<usize>) -> Option<Markup<'_>> {
     let rest = &text[index + 1..];
     if rest.starts_with("!--") {
         let end = text[index..]
@@ -237,6 +242,9 @@ fn parse_markup(text: &str, index: usize) -> Option<Markup<'_>> {
         return Some(Markup::Comment { end });
     }
     if rest.starts_with('!') || rest.starts_with('?') {
+        if last_gt.is_none_or(|position| position < index) {
+            return None;
+        }
         let end = index + text[index..].find('>')? + 1;
         return Some(Markup::Comment { end });
     }
@@ -288,22 +296,63 @@ fn tag_end(text: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// A code fence for a `<pre>` whose content starts at `start`: three backticks, or one
-/// more than the longest backtick run inside the block.
-fn pre_fence(text: &str, start: usize) -> String {
-    let close = find_ascii_case_insensitive(text, start, "</pre").unwrap_or(text.len());
-    // Entities are decoded after cleaning, so encoded backticks count too.
-    let content = ["&#96;", "&#096;", "&#x60;", "&#X60;", "&grave;"]
-        .iter()
-        .fold(text[start..close].to_string(), |content, entity| {
-            content.replace(entity, "`")
-        });
-    let longest = content
-        .split(|c: char| c != '`')
-        .map(str::len)
-        .max()
-        .unwrap_or(0);
-    "`".repeat(longest.max(2) + 1)
+/// Backtick runs of the `<pre>` content region ending at the next `</pre`, shared by
+/// every `<pre>` that opens inside it, so nested or unclosed `<pre>` tags do not rescan
+/// the rest of the text.
+#[derive(Default)]
+struct PreScan {
+    /// `[start, close)` of the scanned region.
+    start: usize,
+    close: usize,
+    /// Byte start of each backtick run, and the longest run from it to `close`.
+    runs: Vec<(usize, usize)>,
+}
+
+impl PreScan {
+    /// A code fence for a `<pre>` whose content starts at `start`: three backticks, or one
+    /// more than the longest backtick run inside the block.
+    fn fence(&mut self, text: &str, start: usize) -> String {
+        // Every start inside the region shares its first `</pre`.
+        if start < self.start || start > self.close {
+            self.scan(text, start);
+        }
+        let first = self.runs.partition_point(|(position, _)| *position < start);
+        let longest = self.runs.get(first).map_or(0, |(_, longest)| *longest);
+        "`".repeat(longest.max(2) + 1)
+    }
+
+    fn scan(&mut self, text: &str, start: usize) {
+        let close = find_ascii_case_insensitive(text, start, "</pre").unwrap_or(text.len());
+        // Entities are decoded after cleaning, so encoded backticks count too.
+        const ENTITIES: [&str; 5] = ["&#96;", "&#096;", "&#x60;", "&#X60;", "&grave;"];
+        let content = &text[start..close];
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut run: Option<(usize, usize)> = None;
+        let mut position = 0;
+        while position < content.len() {
+            let rest = &content[position..];
+            let width = if rest.starts_with('`') {
+                1
+            } else {
+                ENTITIES
+                    .iter()
+                    .find(|entity| rest.starts_with(*entity))
+                    .map_or(0, |entity| entity.len())
+            };
+            if width == 0 {
+                runs.extend(run.take());
+                position += rest.chars().next().map_or(1, char::len_utf8);
+                continue;
+            }
+            run.get_or_insert((start + position, 0)).1 += 1;
+            position += width;
+        }
+        runs.extend(run);
+        for i in (0..runs.len().saturating_sub(1)).rev() {
+            runs[i].1 = runs[i].1.max(runs[i + 1].1);
+        }
+        *self = Self { start, close, runs };
+    }
 }
 
 /// Length of a tag name at the start of `text`: an ASCII letter, then letters, digits,
@@ -634,7 +683,13 @@ fn attributes(inner: &str) -> Vec<(String, String)> {
     pairs
 }
 
-fn find_block_end(text: &str, start: usize, tag: &str) -> Option<usize> {
+/// Bytes that searches for the end of non-script noise blocks may scan, per byte of input
+/// plus a floor. Each unclosed `<nav>` would otherwise rescan the rest of the text, which is
+/// quadratic; once the budget is spent, remaining blocks are treated as unclosed and kept.
+const BLOCK_SCAN_BUDGET_FACTOR: usize = 16;
+const BLOCK_SCAN_BUDGET_MIN: usize = 1 << 20;
+
+fn find_block_end(text: &str, start: usize, tag: &str, budget: &mut usize) -> Option<usize> {
     if SCRIPT_TAGS.contains(&tag) {
         // Raw-text elements end at the first closing tag; their content is not parsed as markup.
         let close_prefix = format!("</{}", tag);
@@ -645,33 +700,43 @@ fn find_block_end(text: &str, start: usize, tag: &str) -> Option<usize> {
 
     let mut depth = 1usize;
     let mut position = start;
-    while let Some(open_offset) = text[position..].find('<') {
+    let result = loop {
+        if *budget == 0 {
+            return None;
+        }
+        let Some(open_offset) = text[position..].find('<') else {
+            break None;
+        };
         let tag_start = position + open_offset;
+        let scanned_from = position;
         if text[tag_start..].starts_with("<!--") {
             position = text[tag_start..]
                 .find("-->")
                 .map_or(text.len(), |offset| tag_start + offset + 3);
+            *budget = budget.saturating_sub(position - scanned_from);
             continue;
         }
         // Quoted attribute values may contain `<` and `>`; a bare `<` is not a tag.
         let Some(tag_end) = tag_end(text, tag_start + 1) else {
             position = tag_start + 1;
+            *budget = budget.saturating_sub(position - scanned_from);
             continue;
         };
+        *budget = budget.saturating_sub(tag_end + 1 - scanned_from);
         let inner = &text[tag_start + 1..tag_end];
 
         if is_closing_tag(inner, tag) {
             depth -= 1;
             if depth == 0 {
-                return Some(tag_end + 1);
+                break Some(tag_end + 1);
             }
         } else if is_opening_tag(inner, tag) && !inner.trim_end().ends_with('/') {
             depth += 1;
         }
         position = tag_end + 1;
-    }
-
-    None
+    };
+    *budget = budget.saturating_sub(text.len() - position);
+    result
 }
 
 fn is_closing_tag(tag: &str, expected: &str) -> bool {
@@ -922,5 +987,35 @@ mod tests {
             clean_text("<h1>Title</h1><p>Alpha</p>\n\nBeta"),
             "Title Alpha Beta"
         );
+    }
+
+    /// Runs `clean` on `unit` repeated until the input is about 1 MB. Each of these
+    /// shapes made cleaning quadratic (seconds to hours); linear work stays far
+    /// below the bound.
+    fn assert_linear(unit: &str, clean: fn(&str) -> String) {
+        let text = unit.repeat(1_000_000 / unit.len());
+        let started = std::time::Instant::now();
+        clean(&text);
+        let elapsed = started.elapsed();
+        assert!(elapsed.as_secs() < 10, "{unit:?} took {elapsed:?}");
+    }
+
+    #[test]
+    fn unclosed_noise_blocks_are_not_rescanned() {
+        assert_linear("<nav>", clean_text);
+        assert_linear("<nav><nav></nav>", clean_text_structured);
+        assert_linear("<div class=\"sidebar\">", clean_text);
+    }
+
+    #[test]
+    fn unclosed_declarations_are_not_rescanned() {
+        assert_linear("<!", clean_text);
+        assert_linear("<?", clean_text);
+    }
+
+    #[test]
+    fn nested_pre_tags_are_not_rescanned() {
+        assert_linear("<pre>", clean_text_structured);
+        assert_linear("<pre>`` &#96;", clean_text_structured);
     }
 }
