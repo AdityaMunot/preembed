@@ -25,19 +25,19 @@ def test_corpus_generator_is_deterministic(bench):
     assert len(first) == 40
     duplicates = [doc for doc in first if doc.duplicate_of]
     assert len(duplicates) == 10
-    assert {doc.duplicate_kind for doc in duplicates} == {
-        "exact",
-        "reformatted",
-        "near",
-    }
+    assert {doc.duplicate_kind for doc in duplicates} == set(corpus.DUPLICATE_KINDS)
     exact = next(doc for doc in duplicates if doc.duplicate_kind == "exact")
     source = next(doc for doc in first if doc.name == exact.duplicate_of)
     assert exact.text == source.text
     html_docs = [doc for doc in first if doc.kind == "html"]
     assert html_docs
-    assert all(
-        marker in html_docs[0].text for marker in corpus.BOILERPLATE_MARKERS.values()
-    )
+    present = {
+        category
+        for category, marker in corpus.BOILERPLATE_MARKERS.items()
+        if marker in html_docs[0].text
+    }
+    assert present >= {"nav", "footer", "script", "style"}
+    assert len(present & {"cookie_banner", "cookie_banner_heldout"}) == 1
 
 
 def test_run_benchmarks_on_tiny_corpus_without_competitors(bench, tmp_path, capsys):
@@ -213,9 +213,95 @@ def test_real_docs_redundancy_counts_only_returned_results(
     text = "alpha beta gamma delta epsilon zeta"
     chunks = [("v1/en/a.mdx", text), ("v2/en/a.mdx", text)]
 
-    metrics = real_docs.retrieval_metrics(chunks, [("alpha beta", "a.mdx")], 5)
+    metrics = real_docs.retrieval_metrics(chunks, [("alpha beta", "v2/en/a.mdx")], 5)
 
     assert metrics["redundant_share_top_k"] == 0.5
+
+
+def test_real_docs_hit_requires_the_queried_version(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    real_docs = importlib.import_module("real_docs")
+    chunks = [
+        ("v1/en/a.mdx", "agents plan work and call tools"),
+        ("edge/en/b.mdx", "flows route events between steps"),
+    ]
+
+    metrics = real_docs.retrieval_metrics(
+        chunks, [("agents call tools", "edge/en/a.mdx")], 1
+    )
+
+    assert metrics["hit_at_k"] == 0.0
+    assert metrics["hit_at_k_any_version"] == 1.0
+
+
+def test_corpus_duplicate_kinds_match_their_labels(bench):
+    import random
+
+    corpus, _ = bench
+    [source] = corpus.generate_corpus(1, seed=3, duplicate_rate=0)
+    words = source.text.split()
+
+    for kind, differs in corpus.DUPLICATE_KINDS.items():
+        copy = corpus.make_duplicate(random.Random(0), source.text, kind)
+        assert (copy.split() != words) is differs, kind
+
+    def changed(kind: str) -> int:
+        copy = corpus.make_duplicate(random.Random(0), source.text, kind).split()
+        return sum(a != b for a, b in zip(copy, words, strict=True))
+
+    assert changed("near") < changed("near_5pct") < changed("near_15pct")
+
+
+def test_corpus_cookie_banner_labels_match_the_cleaner(bench):
+    from preembed import clean_text
+
+    corpus, _ = bench
+    markers = corpus.BOILERPLATE_MARKERS
+    banners = corpus.COOKIE_BANNERS_IN_VOCABULARY + corpus.COOKIE_BANNERS_HELD_OUT
+    docs = [
+        doc
+        for doc in corpus.generate_corpus(200, duplicate_rate=0)
+        if doc.kind == "html"
+    ]
+    seen = set()
+
+    for doc in docs:
+        held_out = markers["cookie_banner_heldout"] in doc.text
+        seen.update(banner for banner in banners if f"<div {banner}>" in doc.text)
+        cleaned = clean_text(doc.text)
+        assert (markers["cookie_banner_heldout"] in cleaned) is held_out
+        assert markers["cookie_banner"] not in cleaned
+
+    assert seen == set(banners)
+
+
+def test_corpus_unicode_option_adds_non_ascii_words(bench):
+    corpus, _ = bench
+    plain = corpus.generate_corpus(20, seed=5)
+    mixed = corpus.generate_corpus(20, seed=5, unicode=True)
+
+    assert all(doc.text.isascii() for doc in plain)
+    assert [doc.name for doc in mixed] == [doc.name for doc in plain]
+    text = "".join(doc.text for doc in mixed)
+    assert {"é", "東", "🚀"} <= set(text)
+
+
+def test_minhash_baseline_uses_preembed_shingles(bench):
+    from preembed import dedupe_chunks
+
+    _, run_benchmarks = bench
+    base = [f"Word{i}, item" if i % 2 else f"term{i}" for i in range(60)]
+    for edits in (1, 2, 4):
+        variant = list(base)
+        for position in range(edits):
+            variant[10 + 15 * position] = "CHANGED"
+        left, right = " ".join(base), " ".join(variant).upper()
+        similarity = run_benchmarks.jaccard(
+            run_benchmarks.preembed_shingles(left),
+            run_benchmarks.preembed_shingles(right),
+        )
+        removed = len(dedupe_chunks([left, right], near_duplicate_threshold=0.9)) == 1
+        assert removed is (similarity >= 0.9), (edits, similarity)
 
 
 def test_scale_wikitext_parser_converts_padded_headings(
@@ -253,3 +339,84 @@ def test_real_docs_loader_lists_folder_with_default_readers(
     assert real_docs.load_docs(tmp_path, "en") == [
         ("v1/en/agents.mdx", "Agents call tools.")
     ]
+
+
+def test_generalization_counts_chunks_removed_by_dedupe(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+):
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    generalization = importlib.import_module("generalization")
+    page = "# Agents\n\n" + "Agents plan work and call tools to finish tasks. " * 20
+    (tmp_path / "a.md").write_text(page, encoding="utf-8")
+    (tmp_path / "copy.md").write_text(page, encoding="utf-8")
+    (tmp_path / "b.md").write_text("Flows route events between steps.", "utf-8")
+
+    row = generalization.measure(tmp_path, None)
+
+    assert row["files"] == 3
+    assert row["removed"] == row["chunks_without_dedupe"] - row["chunks_with_dedupe"]
+    assert row["removed"] > 0
+    assert row["removed_by_kind"] == {"exact": row["removed"]}
+
+
+def _html_tag_stack_errors(text: str) -> list[str]:
+    from html.parser import HTMLParser
+
+    void = {"meta", "br", "img", "link", "hr", "input"}
+
+    class Checker(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[str] = []
+            self.errors: list[str] = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag not in void:
+                self.stack.append(tag)
+
+        def handle_endtag(self, tag):
+            if not self.stack or self.stack.pop() != tag:
+                self.errors.append(tag)
+
+    checker = Checker()
+    checker.feed(text)
+    checker.close()
+    return checker.errors + checker.stack
+
+
+@pytest.mark.parametrize("kind", ["sentence_edit", "reorder"])
+def test_corpus_html_mutations_keep_markup_intact(bench, kind):
+    import random
+    import re
+
+    corpus, _ = bench
+    markers = corpus.BOILERPLATE_MARKERS
+    sources = [
+        doc
+        for doc in corpus.generate_corpus(80, duplicate_rate=0)
+        if doc.kind == "html"
+    ]
+    assert sources
+    changed = 0
+    for seed, source in enumerate(sources):
+        copy = corpus.make_duplicate(random.Random(seed), source.text, kind)
+        changed += copy != source.text
+
+        assert _html_tag_stack_errors(copy) == []
+        for tag, category in (
+            ("nav", "nav"),
+            ("footer", "footer"),
+            ("style", "style"),
+            ("script", "script"),
+        ):
+            inside = re.findall(f"<{tag}[^>]*>(.*?)</{tag}>", copy, re.S)
+            assert any(markers[category] in part for part in inside), (kind, tag)
+        banners = re.findall(r"<div [^>]*>We use cookies(.*?)</div>", copy, re.S)
+        assert len(banners) == 1 and "bpcookie" in banners[0]
+        # The skeleton outside <main> is untouched.
+        outside = re.compile(r"<main>.*</main>", re.S)
+        assert outside.sub("", copy) == outside.sub("", source.text)
+        # Same elements, only their text or order may differ.
+        tags = sorted(re.findall(r"</?\w+", copy))
+        assert tags == sorted(re.findall(r"</?\w+", source.text))
+    assert changed == len(sources)

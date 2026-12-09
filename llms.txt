@@ -26,7 +26,7 @@ CLI: `preembed check SOURCE` prints a quality summary and exits 0 (pass), 1 (thr
 - [Documentation site](https://adityamunot.github.io/preembed/): guides for every stage, Python API and CLI reference
 - [README](https://github.com/AdityaMunot/preembed/blob/main/README.md): install, CLI, Python API, versioned sources, configuration
 - [Integrations](https://github.com/AdityaMunot/preembed/blob/main/docs/integrations.md): LangChain and LlamaIndex adapters
-- [Benchmarks](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md): speed and quality against common alternatives, synthetic and real corpora
+- [Benchmarks](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md): speed and quality against common alternatives, synthetic and real corpora. Gains depend on duplication: large on versioned or scraped docs, near zero on clean single-version docs. Near duplicates are verified Jaccard at 0.9 on 3-word shingles (light edits, not paraphrases).
 - [Changelog](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md)
 
 ## Optional

@@ -1,8 +1,10 @@
 """Deterministic synthetic corpus for preembed benchmarks.
 
 Generates a mix of markdown docs, HTML pages wrapped in boilerplate, noisy logs,
-and injected duplicates (exact, reformatted, near). Ground truth is returned with
-the documents so quality metrics can be computed without manual labelling.
+and injected duplicates of increasing difficulty (see ``DUPLICATE_KINDS``). Ground
+truth is returned with the documents so quality metrics can be computed without
+manual labelling. ``unicode=True`` (``--unicode``) mixes accented, CJK and emoji
+words into the originals so non-ASCII code paths are exercised.
 
 Usage:
     python benchmarks/corpus.py --docs 2000 --out benchmarks/.corpus/demo
@@ -13,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -50,7 +53,44 @@ BOILERPLATE_MARKERS = {
     "script": "bpscript7f3a",
     "style": "bpstyle7f3a",
     "cookie_banner": "bpcookie7f3a",
+    "cookie_banner_heldout": "bpcookieheld7f3a",
 }
+
+# Cookie/consent banner attributes seen on real sites. The first group contains a
+# token from preembed's boilerplate vocabulary; the held-out group does not, so
+# leakage there shows how the cleaner does on markup it was not tuned for.
+COOKIE_BANNERS_IN_VOCABULARY = (
+    'class="cookie-banner"',
+    'id="cookie-consent"',
+    'class="consent"',
+    'class="gdpr-notice"',
+)
+COOKIE_BANNERS_HELD_OUT = (
+    'class="cc-window cc-banner"',
+    'id="onetrust-banner-sdk"',
+    'id="CybotCookiebotDialog"',
+    'class="qc-cmp2-container"',
+    'class="truste_overlay"',
+)
+
+# Duplicate document kinds, cycled in this order. Values: does the duplicate's
+# text differ from its source beyond whitespace?
+DUPLICATE_KINDS = {
+    "exact": False,
+    "reformatted": False,
+    "near": True,
+    "near_5pct": True,
+    "near_15pct": True,
+    "sentence_edit": True,
+    "reorder": True,
+}
+_SUBSTITUTION_RATES = {"near": 0.01, "near_5pct": 0.05, "near_15pct": 0.15}
+
+_UNICODE_WORDS = (
+    "café naïve résumé façade Größe Straße über señal canción Ærø "
+    "東京 データ 検索 埋め込み 向量 数据库 검색 임베딩 Москва данные "
+    "αλγόριθμος مرحبا שלום 🚀 ✨ 📄 👩‍💻"
+).split()
 
 _WORDS = (
     "the a an of to in for on with by from as at into about over under between "
@@ -109,6 +149,7 @@ def generate_corpus(
     *,
     seed: int = DEFAULT_SEED,
     duplicate_rate: float = DEFAULT_DUPLICATE_RATE,
+    unicode: bool = False,
 ) -> list[Document]:
     """Return ``num_docs`` documents; ``duplicate_rate`` of them are injected copies."""
     if num_docs <= 0:
@@ -120,28 +161,28 @@ def generate_corpus(
     num_originals = max(1, num_docs - int(num_docs * duplicate_rate))
     num_duplicates = num_docs - num_originals
 
+    # Separate streams so the options do not change which originals are generated.
+    unicode_rng = random.Random(seed + 1)
     originals: list[Document] = []
     for index in range(num_originals):
         roll = rng.random()
         if roll < 0.4:
             name, text, kind = f"doc_{index:05d}.md", _markdown_doc(rng), "markdown"
         elif roll < 0.8:
-            name, text, kind = f"doc_{index:05d}.html", _html_doc(rng), "html"
+            text = _html_doc(rng, banner_index=index)
+            name, kind = f"doc_{index:05d}.html", "html"
         else:
             name, text, kind = f"doc_{index:05d}.log", _log_doc(rng), "log"
+        if unicode:
+            text = _add_unicode_words(unicode_rng, text)
         originals.append(Document(name, text, kind))
 
-    duplicate_kinds = ("exact", "reformatted", "near")
+    duplicate_kinds = tuple(DUPLICATE_KINDS)
     duplicates: list[Document] = []
     for index in range(num_duplicates):
         source = rng.choice(originals)
         duplicate_kind = duplicate_kinds[index % len(duplicate_kinds)]
-        if duplicate_kind == "exact":
-            text = source.text
-        elif duplicate_kind == "reformatted":
-            text = _reformat(source.text)
-        else:
-            text = _perturb_words(rng, source.text)
+        text = make_duplicate(rng, source.text, duplicate_kind)
         duplicates.append(
             Document(
                 name=f"dup_{index:05d}{Path(source.name).suffix}",
@@ -153,6 +194,21 @@ def generate_corpus(
         )
 
     return originals + duplicates
+
+
+def make_duplicate(rng: random.Random, text: str, kind: str) -> str:
+    """Return a ``kind`` duplicate (a key of ``DUPLICATE_KINDS``) of ``text``."""
+    if kind == "exact":
+        return text
+    if kind == "reformatted":
+        return _reformat(text)
+    if kind in _SUBSTITUTION_RATES:
+        return _perturb_words(rng, text, _SUBSTITUTION_RATES[kind])
+    if kind == "sentence_edit":
+        return _edit_sentences(rng, text)
+    if kind == "reorder":
+        return _reorder_paragraphs(rng, text)
+    raise ValueError(f"unknown duplicate kind: {kind!r}")
 
 
 def write_corpus(documents: list[Document], directory: Path) -> Path:
@@ -235,12 +291,18 @@ def _markdown_doc(rng: random.Random) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-def _html_doc(rng: random.Random) -> str:
+def _html_doc(rng: random.Random, banner_index: int = 0) -> str:
     nav = BOILERPLATE_MARKERS["nav"]
     footer = BOILERPLATE_MARKERS["footer"]
     script = BOILERPLATE_MARKERS["script"]
     style = BOILERPLATE_MARKERS["style"]
-    cookie = BOILERPLATE_MARKERS["cookie_banner"]
+    banners = COOKIE_BANNERS_IN_VOCABULARY + COOKIE_BANNERS_HELD_OUT
+    banner = banners[banner_index % len(banners)]
+    cookie = BOILERPLATE_MARKERS[
+        "cookie_banner"
+        if banner in COOKIE_BANNERS_IN_VOCABULARY
+        else "cookie_banner_heldout"
+    ]
     title = " ".join(rng.choices(_WORDS, k=4)).title()
     body = []
     for _ in range(rng.randint(3, 7)):
@@ -263,7 +325,7 @@ def _html_doc(rng: random.Random) -> str:
 </head>
 <body>
 <nav class="top-nav"><a href="/">Home</a> <a href="/products">Products</a> <a href="/pricing">Pricing</a> <a href="/docs">Docs</a> <a href="/login">Sign in</a> <span>{nav}</span></nav>
-<div class="cookie-banner">We use cookies to improve your experience. Accept all cookies {cookie}</div>
+<div {banner}>We use cookies to improve your experience. Accept all cookies {cookie}</div>
 <main>
 <h1>{title}</h1>
 {main}
@@ -307,12 +369,105 @@ def _reformat(text: str) -> str:
     return "\r\n".join(line + "  " for line in text.split("\n"))
 
 
-def _perturb_words(rng: random.Random, text: str) -> str:
-    # Substitute ~1% of vocabulary words in place so chunk boundaries stay aligned.
+def _perturb_words(rng: random.Random, text: str, rate: float = 0.01) -> str:
+    # Substitute ``rate`` of vocabulary words in place so chunk boundaries stay aligned.
     tokens = text.split(" ")
     for index, token in enumerate(tokens):
-        if token in _WORD_SET and rng.random() < 0.01:
+        if token in _WORD_SET and rng.random() < rate:
             tokens[index] = rng.choice(_WORDS)
+    return " ".join(tokens)
+
+
+_HTML_PARAGRAPH = re.compile(r"^(<p>)(.*)(</p>)$")
+
+
+def _text_lines(lines: list[str], is_html: bool) -> dict[int, tuple[str, str, str]]:
+    """Editable prose lines as ``index -> (prefix, text, suffix)``.
+
+    HTML: only the text inside single-line ``<p>`` elements. Markdown and logs:
+    lines outside code fences that are not headings, list items or markup.
+    """
+    found: dict[int, tuple[str, str, str]] = {}
+    in_fence = False
+    for index, line in enumerate(lines):
+        if is_html:
+            match = _HTML_PARAGRAPH.match(line)
+            if match:
+                found[index] = (match.group(1), match.group(2), match.group(3))
+            continue
+        if line.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence and line and not line.startswith(("#", "-", "<", " ")):
+            found[index] = ("", line, "")
+    return found
+
+
+def _edit_sentences(rng: random.Random, text: str) -> str:
+    # Delete or insert a sentence in about a fifth of the prose lines, which
+    # shifts chunk boundaries and shingles after each edit. Markup, headings,
+    # lists, code and boilerplate are left untouched.
+    lines = text.split("\n")
+    prose = _text_lines(lines, _is_html(text))
+    candidates = [i for i, (_, body, _) in prose.items() if len(body.split()) >= 12]
+    edited = [i for i in candidates if rng.random() < 0.2]
+    if not edited and candidates:
+        edited = [rng.choice(candidates)]
+    for index in edited:
+        prefix, body, suffix = prose[index]
+        sentences = body.split(". ")
+        position = rng.randrange(len(sentences))
+        if rng.random() < 0.5 and len(sentences) > 1:
+            del sentences[position]
+        else:
+            sentences.insert(position, _sentence(rng).rstrip(".?!"))
+        lines[index] = prefix + ". ".join(sentences) + suffix
+    return "\n".join(lines)
+
+
+def _reorder_paragraphs(rng: random.Random, text: str) -> str:
+    # HTML: shuffle whole <h2> sections inside <main>, keeping the page skeleton
+    # and boilerplate in place. Markdown: shuffle blank-line separated blocks
+    # after the title. Logs (no blank lines): shuffle line order.
+    if _is_html(text):
+        lines = text.split("\n")
+        # <main>, then <h1>, then sections up to </main>.
+        first = lines.index("<main>") + 2
+        last = lines.index("</main>")
+        sections: list[list[str]] = []
+        for line in lines[first:last]:
+            if line.startswith("<h2>") or not sections:
+                sections.append([])
+            sections[-1].append(line)
+        _shuffle_moved(rng, sections)
+        body = [line for section in sections for line in section]
+        return "\n".join(lines[:first] + body + lines[last:])
+    separator = "\n\n" if "\n\n" in text else "\n"
+    blocks = text.rstrip("\n").split(separator)
+    head, rest = blocks[:1], blocks[1:]
+    _shuffle_moved(rng, rest)
+    return separator.join(head + rest) + "\n"
+
+
+def _shuffle_moved(rng: random.Random, items: list) -> None:
+    # Shuffle in place; rotate if the shuffle left the order unchanged.
+    original = list(items)
+    rng.shuffle(items)
+    if items == original and len(set(map(str, items))) > 1:
+        items.append(items.pop(0))
+
+
+def _is_html(text: str) -> bool:
+    return text.startswith("<!DOCTYPE html>")
+
+
+def _add_unicode_words(rng: random.Random, text: str) -> str:
+    # Insert a non-ASCII word after about 8% of vocabulary words (never inside
+    # markup), so text keeps its structure but exercises Unicode paths.
+    tokens = text.split(" ")
+    for index, token in enumerate(tokens):
+        if token in _WORD_SET and rng.random() < 0.08:
+            tokens[index] = f"{token} {rng.choice(_UNICODE_WORDS)}"
     return " ".join(tokens)
 
 
@@ -328,11 +483,19 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULT_DUPLICATE_RATE,
         help="fraction of documents that are injected duplicates",
     )
+    parser.add_argument(
+        "--unicode",
+        action="store_true",
+        help="mix accented, CJK and emoji words into the documents",
+    )
     parser.add_argument("--out", type=Path, required=True, help="output directory")
     args = parser.parse_args(argv)
 
     documents = generate_corpus(
-        args.docs, seed=args.seed, duplicate_rate=args.duplicate_rate
+        args.docs,
+        seed=args.seed,
+        duplicate_rate=args.duplicate_rate,
+        unicode=args.unicode,
     )
     write_corpus(documents, args.out)
     total_bytes = sum(len(document.text.encode()) for document in documents)

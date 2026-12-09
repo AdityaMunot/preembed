@@ -14,7 +14,7 @@ preembed is a Python library and CLI with a Rust core. It sits between your raw 
 
 ## Why
 
-Docs folders, scraped sites, and exports are full of repeated text. For example, the crewAI docs keep a copy of every page for each of 65 releases. Split with a standard LangChain, LlamaIndex, or chonkie splitter, they produce about 65,000 chunks, and 78% of top-5 search results repeat a higher-ranked result. preembed reduces this to about 1,900 chunks, or 1,118 when keeping one version of each page, the newest available ([benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)).
+How much preembed helps depends on how much repeated text your corpus has. Versioned docs folders, scraped sites, and exports often have a lot. For example, the crewAI docs keep a copy of every page for each of 65 releases. Split with a standard LangChain, LlamaIndex, or chonkie splitter, they produce about 65,000 chunks, 78% of top-5 search results repeat a higher-ranked result, and only 74 to 82% of queries find the current release's page in the top 5. preembed reduces this to about 1,900 chunks, or 1,118 when keeping one version of each page, the newest available, and finds the current page for every query ([benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)). On clean single-version docs such as FastAPI's and pydantic's, dedupe removes 0 to 3% of chunks, and preembed mainly cleans and scores ([generalization](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#generalization-clean-single-version-docs)).
 
 ## Install
 
@@ -166,13 +166,13 @@ Without a tokenizer, sizes are whitespace-separated words. With one, every chunk
 |---|---|
 | Clean | Replaces leading YAML or TOML frontmatter with its title, description, and summary as plain text (`frontmatter="strip"` drops it, `"keep"` leaves it). Strips HTML tags; `script`, `style`, `nav`, `footer`, `noscript`, `template`, and `svg` blocks; and elements whose class, id, or role mark them as cookie banners, newsletters, share or related links, or sidebars (`<aside>` unless it is a note or warning). Text that only looks like a tag (`a<b`, `List<T>`) and markdown code are kept. Normalizes whitespace and Unicode, keeping code indentation and paragraph boundaries. |
 | Chunk | Splits on headings, code fences, and paragraphs without exceeding `chunk_size`; oversized code blocks split between lines with their fences attached, and pieces from inside a block carry its language in `code_language`. Each chunk is an exact slice of the cleaned text, not the raw file: cleaning (including Unicode NFKC normalization) can change characters, and offsets index the cleaned text. |
-| Dedupe | Removes exact, formatting-only, and near-duplicate chunks (shingle Jaccard similarity, default 0.9, computed exactly). |
+| Dedupe | Removes exact, formatting-only, and near-duplicate chunks. Near duplicates use verified Jaccard similarity at threshold 0.9 (the default) on 3-word shingles: this catches light edits, not paraphrases. |
 | Score | Rates each chunk from 0 to 1 on length, information density, and structure, with warning labels. |
 | Report | Writes JSON, Markdown, or HTML diagnostics. |
 
 ## Benchmarks
 
-On a 2,000-document synthetic corpus, cleaning is about 8x faster than BeautifulSoup, near-duplicate removal is about 13x faster than datasketch MinHash while being exact, and the full pipeline takes about 1.3x the time of a minimal BeautifulSoup + LangChain recipe while also removing near duplicates and scoring. Token-mode chunking is about 3x slower than chonkie because every chunk is verified. Methodology, full tables, and the real-corpus results are in [benchmarks/](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
+How much preembed removes depends on the corpus: most of a versioned docs folder, close to nothing on clean single-version docs. On a 2,000-document synthetic corpus, cleaning is about 8x faster than BeautifulSoup (`html.parser`) and about 5x faster than a stdlib regex tag stripper. Near-duplicate removal (verified Jaccard at threshold 0.9 on 3-word shingles; catches light edits, not paraphrases) is about 14x faster than datasketch MinHashLSH on the same shingles. It removed 94% of copies with 1% of words changed but only 27% with 5% changed. The full pipeline takes about 1.3x the time of a minimal BeautifulSoup + LangChain recipe while also removing near duplicates and scoring. Token-mode chunking is about 3x slower than chonkie because every chunk is verified. Methodology, full tables, and the real-corpus results are in [benchmarks/](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
 
 ## Versioning
 
