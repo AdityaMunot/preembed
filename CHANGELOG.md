@@ -6,17 +6,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Added
 - `Pipeline(on_error="skip" | "collect")` and `--on-error skip` keep going when a document cannot be read or processed (OSError, `PreembedError`, `ValueError` for that document) instead of aborting. Skipped documents are summarized in a `skipped_failed_documents` warning; `"collect"` also lists them in `PipelineResult.errors` as `DocumentError`. `stats.total_documents` counts documents actually processed. The default `"raise"` is unchanged.
-<<<<<<< HEAD
-<<<<<<< HEAD
 - HTML reports (`save_report("report.html")`, `preembed check --report report.html`) are now a standalone dashboard: inline-SVG score and chunk size histograms, a duplicate-removal breakdown, and a per-document table. No JavaScript or external assets. The per-chunk details list is capped at 200 chunks (JSON and Markdown are unchanged).
-=======
-=======
 - `ScoreConfig`: tune the built-in scorer's component weights, length and density thresholds, warning penalties, and boilerplate terms via `score_chunks(config=...)` and `Pipeline(score_config=...)`. The default reproduces the existing scores exactly.
->>>>>>> 4d86aa5 (Add configurable ScoreConfig for the built-in chunk scorer)
->>>>>>> 33100e3 (Add configurable ScoreConfig for the built-in chunk scorer)
-=======
-- `ScoreConfig`: tune the built-in scorer's component weights, length and density thresholds, warning penalties, and boilerplate terms via `score_chunks(config=...)` and `Pipeline(score_config=...)`. The default reproduces the existing scores exactly.
->>>>>>> 9b696eb (Address review: reject str terms, dedupe boilerplate terms, decouple duplicate warning)
 - `Chunk.code_language` and `ChunkMetadata.code_language` (also in `preembed export` records): the language of the fenced code block a chunk starts inside, so pieces from the middle of a split code block keep it. Chunk text and boundaries are unchanged.
 
 ### Changed
