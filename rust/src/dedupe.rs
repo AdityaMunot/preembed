@@ -287,13 +287,16 @@ impl DedupeIndex {
     /// Returns the duplicate match for `chunk`, or retains it and returns `None`.
     pub fn check_and_add(&mut self, chunk: &str) -> Option<IndexMatch> {
         let normalized = self.normalize(chunk);
-        let query = if self.config.near_duplicates {
-            shingle_set(&normalized)
-        } else {
-            Vec::new()
-        };
         let normalized_key = self.normalized_key(&normalized);
-        self.check_and_add_prepared(chunk, normalized_key, query)
+        let near = self.config.near_duplicates;
+        // Shingles are built only if the exact and normalized lookups miss.
+        self.check_and_add_prepared(chunk, normalized_key, || {
+            if near {
+                shingle_set(&normalized)
+            } else {
+                Vec::new()
+            }
+        })
     }
 
     /// [`check_and_add`](Self::check_and_add) for each chunk in order.
@@ -335,7 +338,7 @@ impl DedupeIndex {
         chunks
             .iter()
             .zip(prepared)
-            .map(|(chunk, (key, set))| self.check_and_add_prepared(chunk, key, set))
+            .map(|(chunk, (key, set))| self.check_and_add_prepared(chunk, key, || set))
             .collect()
     }
 
@@ -355,7 +358,7 @@ impl DedupeIndex {
         &mut self,
         chunk: &str,
         normalized_key: Option<u128>,
-        query: Vec<u64>,
+        query: impl FnOnce() -> Vec<u64>,
     ) -> Option<IndexMatch> {
         let config = &self.config;
         let exact_key = config.exact.then(|| hash128(chunk));
@@ -375,6 +378,7 @@ impl DedupeIndex {
             });
         }
 
+        let query = query();
         let prefix = self.prefix(&query);
         if let Some((id, similarity)) = self.find_near(&query, &prefix) {
             return Some(IndexMatch {
