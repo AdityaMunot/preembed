@@ -254,3 +254,21 @@ def test_stream_reuses_one_thread_pool_and_shuts_it_down(tmp_path, monkeypatch):
 
     assert pools[1]._shutdown
     assert not any(thread.is_alive() for thread in pools[1]._threads)
+
+
+def test_raise_stops_the_failing_group_at_the_failure(tmp_path):
+    for i in range(32):
+        (tmp_path / f"d{i:02}.md").write_text(f"Document {i}. {TEXT}")
+    read = []
+
+    def reader(path):
+        read.append(path.name)
+        if path.name == "d00.md":
+            raise PermissionError(13, "Permission denied")
+        return path.read_text()
+
+    with pytest.raises(PermissionError):
+        Pipeline(readers={".md": reader}, max_workers=2).run(str(tmp_path))
+
+    # d00-d07 form one job; the documents after the failure in it are not read.
+    assert not set(read) & {f"d{i:02}.md" for i in range(1, 8)}

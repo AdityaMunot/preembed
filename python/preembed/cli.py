@@ -651,6 +651,13 @@ def _stream_summary(
                 warnings=rescored.warnings,
             )
             count(wordless, -1)
+            # Rescoring can insert a warning before others, so the chunk's warnings
+            # take their new positions instead of keeping the old ones.
+            here = (_input_order(wordless.source_document), wordless.chunk_index or 0)
+            for warning in fixed.warnings:
+                seen = first_seen.get(warning)
+                if seen is not None and seen[:2] == here:
+                    del first_seen[warning]
             count(fixed, 1)
             worst = heapq.nsmallest(
                 _WORST_CHUNK_COUNT,
