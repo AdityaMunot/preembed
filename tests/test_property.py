@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from hypothesis import given, settings, assume
 from hypothesis import strategies as st
 
@@ -192,3 +194,72 @@ def test_token_budget_holds_even_with_wrong_token_spans(
     for chunk in chunks:
         assert chunk in text
         assert len(chunk) <= chunk_size
+
+
+# --- adversarial HTML ---
+
+# Generous: linear work on these inputs takes milliseconds, the quadratic paths this
+# guards against took seconds to hours.
+_TIME_BOUND = 2.0
+
+# Caps one repeated fragment (an anchor can be 20,000 chars) so inputs stay small.
+_MAX_REPEATED_CHARS = 200_000
+
+_TAGS = st.sampled_from(
+    ["div", "nav", "aside", "footer", "pre", "code", "script", "style", "p", "b", "a"]
+)
+_FRAGMENTS = st.one_of(
+    _TAGS.map("<{}>".format),
+    _TAGS.map("</{}>".format),
+    _TAGS.map("<{} ".format),
+    st.sampled_from(
+        ["<!--", "-->", "<!", "<?", "<", ">", "`", "```\n", "&#96;", "&amp", "\n\n"]
+    ),
+    st.text(max_size=20),
+    st.integers(0, 200).map(lambda n: f'<a href="{"x" * n * 100}">'),
+    st.integers(0, 50).map(lambda n: "\ud800\udfff"[n % 2] * (n + 1)),
+)
+_ADVERSARIAL_HTML = st.one_of(
+    st.lists(_FRAGMENTS, max_size=200).map("".join),
+    # Deep nesting, and many copies of one unclosed fragment.
+    st.tuples(_TAGS, st.integers(1, 5000)).map(
+        lambda pair: f"<{pair[0]}>" * pair[1] + "x" + f"</{pair[0]}>" * pair[1]
+    ),
+    st.tuples(_FRAGMENTS, st.integers(1, 20000)).map(
+        lambda pair: pair[0] * min(pair[1], _MAX_REPEATED_CHARS // max(len(pair[0]), 1))
+    ),
+)
+
+
+@given(text=_ADVERSARIAL_HTML, preserve_structure=st.booleans())
+@settings(max_examples=150, deadline=None)
+def test_clean_text_handles_adversarial_html_quickly(
+    text: str, preserve_structure: bool
+):
+    started = time.perf_counter()
+    result = clean_text(text, preserve_structure=preserve_structure)
+    assert time.perf_counter() - started < _TIME_BOUND
+    assert isinstance(result, str)
+
+
+@given(
+    text=_ADVERSARIAL_HTML,
+    chunk_size=st.integers(min_value=1, max_value=300),
+    overlap=st.integers(min_value=0, max_value=299),
+    preserve_headings=st.booleans(),
+)
+@settings(max_examples=150, deadline=None)
+def test_chunk_text_handles_adversarial_html_quickly(
+    text: str, chunk_size: int, overlap: int, preserve_headings: bool
+):
+    assume(overlap < chunk_size)
+    started = time.perf_counter()
+    chunks = chunk_text(
+        text,
+        chunk_size=chunk_size,
+        overlap=overlap,
+        preserve_headings=preserve_headings,
+    )
+    assert time.perf_counter() - started < _TIME_BOUND
+    for chunk in chunks:
+        assert chunk in text

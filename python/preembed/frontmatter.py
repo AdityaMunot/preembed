@@ -15,7 +15,8 @@ DATE_KEYS = ("updated", "lastmod", "last_modified", "date")
 _YAML_KEY = re.compile(r"^([A-Za-z0-9_][\w.-]*)\s*:(?:\s+(.*))?$")
 _TOML_KEY = re.compile(r"^([A-Za-z0-9_][\w.-]*)\s*=\s*(.*)$")
 _TOML_MULTILINE = ('"""', "'''")
-_TOML_TABLE = re.compile(r"^\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$")
+# The name is stripped in code: `\s*([^\]]+?)\s*` backtracks cubically on long lines.
+_TOML_TABLE = re.compile(r"^\[\[?([^\]]+)\]\]?\s*(?:#.*)?$")
 _DATE = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2})"
     r"(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?"
@@ -136,7 +137,7 @@ def _parse_toml(lines: list[str]) -> dict[str, Any]:
         line = line.strip()
         header = _TOML_TABLE.match(line)
         if header is not None:
-            table = header.group(1)
+            table = header.group(1).strip()
             values.setdefault(table, "")
             continue
         match = _TOML_KEY.match(line)
@@ -217,8 +218,11 @@ def _strip_comment(value: str) -> str:
 
 
 def _escaped(value: str, index: int) -> bool:
-    backslashes = len(value[:index]) - len(value[:index].rstrip("\\"))
-    return backslashes % 2 == 1
+    # Walks back from index; slicing the prefix would make long quoted lines quadratic.
+    start = index
+    while start and value[start - 1] == "\\":
+        start -= 1
+    return (index - start) % 2 == 1
 
 
 def _unquote(value: str) -> str:

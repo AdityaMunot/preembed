@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import asdict
 from html import escape
 from collections import Counter
@@ -311,15 +312,16 @@ def _save_markdown(result, path: str) -> None:
     lines.extend(["", "## Chunks", ""])
 
     for i, chunk in enumerate(data["chunks"], start=1):
+        fence = _markdown_fence(chunk["text"])
         lines.extend(
             [
                 f"### Chunk {i}",
                 "",
                 f"- {_chunk_summary(chunk)}",
                 "",
-                "```text",
+                f"{fence}text",
                 chunk["text"],
-                "```",
+                fence,
                 "",
             ]
         )
@@ -339,6 +341,12 @@ def _timing(metrics) -> str:
     stages = ("load", "clean", "chunk", "dedupe", "score")
     parts = ", ".join(f"{s} {getattr(metrics, f'{s}_seconds'):.2f}s" for s in stages)
     return f"{metrics.total_seconds:.2f}s ({parts})"
+
+
+def _markdown_fence(text: str) -> str:
+    """A backtick fence longer than any backtick run in ``text``, so it cannot close early."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
 
 
 @_register({".html", ".htm"})

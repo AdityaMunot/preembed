@@ -125,7 +125,7 @@ def _add_pipeline_args(parser: argparse.ArgumentParser, source: bool = True) -> 
             "which copy dedupe keeps: first (input order), newest or oldest (file "
             "modification time), or a custom function as FILE.py:FUNCTION or "
             "MODULE:FUNCTION that takes a preembed.DocumentInfo and returns a "
-            "sort key, highest kept (default: first)"
+            "sort key, highest kept; FILE.py is executed (default: first)"
         ),
     )
     parser.add_argument(
@@ -141,7 +141,8 @@ def _add_pipeline_args(parser: argparse.ArgumentParser, source: bool = True) -> 
         help=(
             "FILE.py:FUNCTION or MODULE:FUNCTION mapping a preembed.DocumentInfo "
             "to a key; files sharing a key are versions of one document and only "
-            "the one --keep prefers is processed"
+            "the one --keep prefers is processed. FILE.py is executed: only pass "
+            "code you trust"
         ),
     )
     parser.add_argument(

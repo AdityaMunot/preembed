@@ -1,0 +1,40 @@
+[package]
+name = "preembed_core-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+preembed_core = { path = ".." }
+
+# A standalone workspace keeps this crate out of `cargo test` for preembed_core.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "clean"
+path = "fuzz_targets/clean.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chunk"
+path = "fuzz_targets/chunk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dedupe"
+path = "fuzz_targets/dedupe.rs"
+test = false
+doc = false
+bench = false

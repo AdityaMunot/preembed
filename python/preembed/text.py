@@ -125,7 +125,7 @@ def clean_text(text: str, *, preserve_structure: bool = False) -> str:
         raise TypeError("preserve_structure must be a boolean.")
 
     native = _core.clean_text_structured if preserve_structure else _core.clean_text
-    result = _native_call(
+    result = _native_text_call(
         native, unicodedata.normalize("NFKC", text), context="clean_text"
     )
     # Decode entities only after tags are stripped so escaped markup survives as text.
@@ -142,6 +142,24 @@ def clean_text(text: str, *, preserve_structure: bool = False) -> str:
         result = _clean_rule_set.apply(result)
 
     return result
+
+
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def _native_text_call(fn, text: str, *args, context: str):
+    """``_native_call(fn, text, *args)``, retried with lone surrogates (e.g. from
+    ``surrogateescape`` decoding) replaced by U+FFFD if Rust rejects them.
+
+    Rust strings must be valid UTF-8. One code point stays one code point, so offsets
+    hold. Retrying instead of checking first keeps the common case free.
+    """
+    try:
+        return _native_call(fn, text, *args, context=context)
+    except PreembedError as error:
+        if not isinstance(error.__cause__, UnicodeEncodeError):
+            raise
+    return _native_call(fn, _SURROGATE.sub("\ufffd", text), *args, context=context)
 
 
 def _unescape_if_needed(text: str) -> str:
@@ -191,7 +209,7 @@ def chunk_spans(
             text, chunk_size, overlap, preserve_headings, tokenizer
         )
 
-    return _native_call(
+    return _native_text_call(
         _core.chunk_text_spans,
         text,
         chunk_size,

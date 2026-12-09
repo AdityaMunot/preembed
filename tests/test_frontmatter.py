@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -251,3 +252,24 @@ def test_toml_multiline_string_inside_table_stays_in_table(tmp_path: Path):
         "title": "T",
         "params": '# note\ntext = """\ndate = 1\n"""',
     }
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        # Long table header line: the old header regex backtracked cubically.
+        f"+++\n[{' ' * 5000}a{' ' * 5000}\nk = 1\n+++",
+        # Long line of quoted values: escape checks copied the line prefix each time.
+        "---\nk: " + '"a" ' * 300_000 + "\n---",
+    ],
+)
+def test_hostile_frontmatter_parses_in_linear_time(block):
+    started = time.perf_counter()
+    result = _run(f"{block}\n{BODY}")
+    assert time.perf_counter() - started < 2.0
+    assert result.chunks[0].startswith("Agents")
+
+
+def test_toml_table_name_is_trimmed(tmp_path: Path):
+    values = _parsed(tmp_path, '+++\n[  params  ] # c\ndate = "2030-01-01"\n+++')
+    assert set(values) == {"params"}

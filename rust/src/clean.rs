@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 pub fn normalize_whitespace(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let mut needs_space = false;
@@ -79,38 +81,21 @@ pub(crate) fn is_fence_close(line: &str, marker: char, length: usize) -> bool {
 }
 
 fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
-    let closed = closing_tag_names(text);
+    let mut lookups = Lookups::new(text);
     let mut output = String::with_capacity(text.len());
     let mut index = 0;
-    // Fence opened for each enclosing <pre>, longer than any backtick run inside it.
-    let mut pre_fences: Vec<String> = Vec::new();
+    // Depth of open <pre> elements. Only the outermost one in structured mode gets a
+    // fence, inserted when it closes so it can be sized over the whole block.
+    let mut pre_depth = 0usize;
+    // (output position of the opening fence, raw content start) of the outermost <pre>.
+    let mut pre_open: Option<(usize, usize)> = None;
 
     while index < text.len() {
         let remaining = &text[index..];
-        let at_line_start = index == 0 || text.as_bytes()[index - 1] == b'\n';
 
         // Markdown code is copied verbatim so `a<b` or `List<T>` inside it survives.
-        if pre_fences.is_empty() {
-            if at_line_start {
-                if let Some(end) = markdown_fence_end(text, index) {
-                    output.push_str(&text[index..end]);
-                    index = end;
-                    continue;
-                }
-            }
-            // Only backticks need the escape check, so each backslash run is scanned
-            // at most once.
-            let escaped = remaining.starts_with('`')
-                && text[..index]
-                    .bytes()
-                    .rev()
-                    .take_while(|byte| *byte == b'\\')
-                    .count()
-                    % 2
-                    == 1;
-            if remaining.starts_with('`') && !escaped {
-                let run = remaining.len() - remaining.trim_start_matches('`').len();
-                let end = code_span_end(text, index, run).unwrap_or(index + run);
+        if pre_depth == 0 {
+            if let Some(end) = lookups.markdown_code_end(index) {
                 output.push_str(&text[index..end]);
                 index = end;
                 continue;
@@ -118,24 +103,27 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
         }
 
         if remaining.starts_with('<') {
-            match parse_markup(text, index) {
+            match parse_markup(&mut lookups, index) {
                 Some(Markup::Comment { end }) => {
                     output.push(' ');
                     index = end;
                     continue;
                 }
                 Some(Markup::Close { name, end }) => {
-                    if name == "pre" && !pre_fences.is_empty() {
-                        let fence = pre_fences.pop().unwrap_or_default();
-                        if keep_blocks {
-                            output.push('\n');
-                            output.push_str(&fence);
-                            output.push_str("\n\n");
-                        } else {
+                    if name == "pre" && pre_depth > 0 {
+                        pre_depth -= 1;
+                        if !keep_blocks {
                             output.push(' ');
+                        } else if pre_depth > 0 {
+                            output.push('\n');
+                        } else if let Some(open) = pre_open.take() {
+                            let fence = insert_pre_fence(&mut output, text, open, index);
+                            output.push('\n');
+                            push_fence(&mut output, fence);
+                            output.push_str("\n\n");
                         }
                     } else {
-                        push_separator(&mut output, &name, keep_blocks, !pre_fences.is_empty());
+                        push_separator(&mut output, &name, keep_blocks, pre_depth > 0);
                     }
                     index = end;
                     continue;
@@ -146,8 +134,13 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                     end,
                     self_closing,
                 }) => {
-                    if let Some(kind) = noise_kind(inner, &name, self_closing) {
-                        let close = find_block_end(text, end, &name);
+                    // Attributes are only classified for tags that could be removed: an
+                    // unclosable tag falls back to text, and reparsing the attributes of
+                    // every such candidate nested in quotes would be quadratic.
+                    let removable = NOISE_TAGS.contains(&name.as_str()) || lookups.closable(&name);
+                    let kind = removable.then(|| noise_kind(inner, &name, self_closing));
+                    if let Some(kind) = kind.flatten() {
+                        let close = lookups.block_end(end, &name);
                         // Unclosed script/style hides everything after it; other unclosed
                         // blocks hide nothing.
                         let block_end = close
@@ -162,19 +155,20 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                             continue;
                         }
                     }
-                    if self_closing || is_structural(&name) || closed.contains(&name) {
+                    if self_closing || is_structural(&name) || lookups.closed.contains(&name) {
                         if name == "pre" && !self_closing {
-                            let fence = pre_fence(text, end);
-                            if keep_blocks {
-                                output.push_str("\n\n");
-                                output.push_str(&fence);
+                            if !keep_blocks {
+                                output.push(' ');
+                            } else if pre_depth > 0 {
                                 output.push('\n');
                             } else {
-                                output.push(' ');
+                                output.push_str("\n\n");
+                                pre_open = Some((output.len(), end));
+                                output.push('\n');
                             }
-                            pre_fences.push(fence);
+                            pre_depth += 1;
                         } else {
-                            push_separator(&mut output, &name, keep_blocks, !pre_fences.is_empty());
+                            push_separator(&mut output, &name, keep_blocks, pre_depth > 0);
                         }
                         index = end;
                         continue;
@@ -185,15 +179,53 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
             }
         }
 
+        // Plain text: copy through to the next byte that can start markup or code, or to
+        // a line start (where a Markdown fence can open).
         let character = remaining
             .chars()
             .next()
             .expect("remaining text is not empty");
-        output.push(character);
-        index += character.len_utf8();
+        let mut end = index + character.len_utf8();
+        if character != '\n' {
+            end = text.as_bytes()[end..]
+                .iter()
+                .position(|byte| matches!(byte, b'<' | b'`' | b'\n'))
+                .map_or(text.len(), |offset| end + offset);
+            if text.as_bytes().get(end) == Some(&b'\n') {
+                end += 1;
+            }
+        }
+        output.push_str(&text[index..end]);
+        index = end;
     }
 
+    if let Some(open) = pre_open {
+        // An unclosed <pre> is code through the end; it keeps only its opening fence.
+        insert_pre_fence(&mut output, text, open, text.len());
+    }
     output
+}
+
+/// Insert the opening fence of the outermost `<pre>` at `fence_at` in `output` and return
+/// its length: three backticks, or one more than the longest backtick run in the block's
+/// raw content or in what was emitted for it (removed markup can join runs).
+fn insert_pre_fence(
+    output: &mut String,
+    text: &str,
+    (fence_at, content_start): (usize, usize),
+    content_end: usize,
+) -> usize {
+    let longest = longest_backtick_run(&text[content_start..content_end])
+        .max(longest_backtick_run(&output[fence_at..]));
+    let fence = longest.max(2) + 1;
+    let tail = output.split_off(fence_at);
+    push_fence(output, fence);
+    output.push_str(&tail);
+    fence
+}
+
+fn push_fence(output: &mut String, length: usize) {
+    output.extend(std::iter::repeat_n('`', length));
 }
 
 fn push_separator(output: &mut String, name: &str, keep_blocks: bool, in_pre: bool) {
@@ -228,7 +260,8 @@ enum Markup<'a> {
 
 /// Parse `<...>` at `index` if it is shaped like markup: a comment, a declaration, or a
 /// tag whose name is followed by whitespace, `/`, or `>` with no `<` before the `>`.
-fn parse_markup(text: &str, index: usize) -> Option<Markup<'_>> {
+fn parse_markup<'a>(lookups: &mut Lookups<'a>, index: usize) -> Option<Markup<'a>> {
+    let text = lookups.text;
     let rest = &text[index + 1..];
     if rest.starts_with("!--") {
         let end = text[index..]
@@ -237,7 +270,15 @@ fn parse_markup(text: &str, index: usize) -> Option<Markup<'_>> {
         return Some(Markup::Comment { end });
     }
     if rest.starts_with('!') || rest.starts_with('?') {
-        let end = index + text[index..].find('>')? + 1;
+        // Once a search finds no `>`, none follows any later `<` either: skip the rescan.
+        if lookups.no_gt_from.is_some_and(|position| position <= index) {
+            return None;
+        }
+        let Some(offset) = text[index..].find('>') else {
+            lookups.no_gt_from = Some(index);
+            return None;
+        };
+        let end = index + offset + 1;
         return Some(Markup::Comment { end });
     }
 
@@ -251,7 +292,7 @@ fn parse_markup(text: &str, index: usize) -> Option<Markup<'_>> {
     if !(after.is_whitespace() || after == '/' || after == '>') {
         return None;
     }
-    let end = tag_end(text, name_start + name_len)? + 1;
+    let end = lookups.tag_end(name_start + name_len)? + 1;
     let name = text[name_start..name_start + name_len].to_ascii_lowercase();
     if closing {
         return Some(Markup::Close { name, end });
@@ -265,18 +306,89 @@ fn parse_markup(text: &str, index: usize) -> Option<Markup<'_>> {
     })
 }
 
-/// Index of the `>` ending a tag whose attributes start at `from`. Quoted attribute
-/// values may contain `<` and `>`; an unquoted `<` means this is not a tag.
-fn tag_end(text: &str, from: usize) -> Option<usize> {
+/// Indexes over the whole text, built once per clean, so finding where a tag, a noise
+/// block, or a code span ends is a lookup instead of a rescan of the rest of the text.
+/// Every query is O(log n) amortized, so cleaning is O(n log n) on any input.
+struct Lookups<'a> {
+    text: &'a str,
+    /// Lowercase names of every closing tag in the text.
+    closed: HashSet<String>,
+    /// Names of closing tags with whitespace after the `<`; computed on first use.
+    spaced_closes: Option<HashSet<String>>,
+    /// A position with no `>` after it, once a declaration search has found one.
+    no_gt_from: Option<usize>,
+    /// Bytes scanned by direct searches so far. Normal documents finish with direct
+    /// searches; once they pass `direct_limit` (hostile input that rescans), the indexes
+    /// below are built and every later search is an O(log n) lookup.
+    direct_scanned: usize,
+    direct_limit: usize,
+    tag_index: Option<TagIndex>,
+    /// `tag_end` result for each scan start and each position after a closing quote.
+    tag_ends: HashMap<usize, Option<usize>>,
+    /// Opening and closing tags tokenized so far, in order, and where tokenizing resumes.
+    tags: Vec<Tag>,
+    tags_scanned: usize,
+    /// End of the Markdown code and of the script/style text the tag stream is in, and
+    /// its `<pre>` depth (Markdown is not code inside `<pre>`).
+    code_until: usize,
+    raw_text_until: usize,
+    tag_pre_depth: usize,
+    blocks: Option<HashMap<String, NameTokens>>,
+    code_runs: Option<CodeRuns>,
+}
+
+struct Tag {
+    start: usize,
+    end: usize,
+    /// Byte range of the tag name.
+    name: (usize, usize),
+    /// +1 for an opening tag, -1 for a closing tag.
+    delta: i8,
+}
+
+/// Bytes of direct searching allowed per byte of text (plus a floor) before switching to
+/// indexes. Only speed depends on it: both ways give the same results.
+const DIRECT_SCAN_FACTOR: usize = 4;
+const DIRECT_SCAN_FLOOR: usize = 1 << 16;
+
+struct TagIndex {
+    /// Where an attribute scan outside quotes stops (`<`, `>`) or opens a quote (`"` or
+    /// `'` after `=`, ignoring whitespace).
+    events: Vec<usize>,
+    double_quotes: Vec<usize>,
+    single_quotes: Vec<usize>,
+}
+
+/// Opening (+1) and closing (-1) tags of one name, in document order.
+struct NameTokens {
+    starts: Vec<usize>,
+    ends: Vec<usize>,
+    deltas: Vec<i8>,
+    /// For each token index `i`, the first `m > i` whose depth (sum of deltas before `m`)
+    /// is below depth `i`, i.e. one past the close that balances a block opened before
+    /// token `i`. Built on first use.
+    next_lower: Vec<usize>,
+}
+
+struct CodeRuns {
+    /// Starts of maximal backtick runs, by run length.
+    by_length: HashMap<usize, Vec<usize>>,
+    /// Positions of `\n\n`.
+    paragraph_breaks: Vec<usize>,
+}
+
+/// `tag_end` by scanning forward, and the number of bytes scanned.
+fn tag_end_direct(text: &str, from: usize) -> (Option<usize>, usize) {
     let mut quote: Option<u8> = None;
     let mut after_equals = false;
-    for (offset, byte) in text.as_bytes()[from..].iter().copied().enumerate() {
+    let bytes = &text.as_bytes()[from..];
+    for (offset, byte) in bytes.iter().copied().enumerate() {
         match quote {
             Some(open) if byte == open => quote = None,
             Some(_) => {}
             None => match byte {
-                b'>' => return Some(from + offset),
-                b'<' => return None,
+                b'>' => return (Some(from + offset), offset + 1),
+                b'<' => return (None, offset + 1),
                 b'"' | b'\'' if after_equals => quote = Some(byte),
                 _ => {}
             },
@@ -285,25 +397,466 @@ fn tag_end(text: &str, from: usize) -> Option<usize> {
             after_equals = byte == b'=';
         }
     }
-    None
+    (None, bytes.len())
 }
 
-/// A code fence for a `<pre>` whose content starts at `start`: three backticks, or one
-/// more than the longest backtick run inside the block.
-fn pre_fence(text: &str, start: usize) -> String {
-    let close = find_ascii_case_insensitive(text, start, "</pre").unwrap_or(text.len());
-    // Entities are decoded after cleaning, so encoded backticks count too.
-    let content = ["&#96;", "&#096;", "&#x60;", "&#X60;", "&grave;"]
-        .iter()
-        .fold(text[start..close].to_string(), |content, entity| {
-            content.replace(entity, "`")
-        });
-    let longest = content
-        .split(|c: char| c != '`')
-        .map(str::len)
-        .max()
-        .unwrap_or(0);
-    "`".repeat(longest.max(2) + 1)
+/// `code_span_end` by scanning forward, and the number of bytes scanned.
+fn code_span_end_direct(text: &str, index: usize, run: usize) -> (Option<usize>, usize) {
+    let mut position = index + run;
+    loop {
+        let Some(offset) = text[position..].find('`') else {
+            return (None, text.len() - index);
+        };
+        let start = position + offset;
+        if text[position..start].contains("\n\n") {
+            return (None, start - index);
+        }
+        let length = text[start..].len() - text[start..].trim_start_matches('`').len();
+        if length == run {
+            return (Some(start + run), start + run - index);
+        }
+        position = start + length;
+    }
+}
+
+fn first_at_or_after(sorted: &[usize], position: usize) -> Option<usize> {
+    sorted
+        .get(sorted.partition_point(|&value| value < position))
+        .copied()
+}
+
+impl TagIndex {
+    fn new(text: &str) -> Self {
+        let mut events = Vec::new();
+        let mut double_quotes = Vec::new();
+        let mut single_quotes = Vec::new();
+        let mut after_equals = false;
+        for (position, byte) in text.bytes().enumerate() {
+            match byte {
+                b'<' | b'>' => events.push(position),
+                b'"' | b'\'' => {
+                    if after_equals {
+                        events.push(position);
+                    }
+                    if byte == b'"' {
+                        double_quotes.push(position);
+                    } else {
+                        single_quotes.push(position);
+                    }
+                }
+                _ => {}
+            }
+            if !byte.is_ascii_whitespace() {
+                after_equals = byte == b'=';
+            }
+        }
+        Self {
+            events,
+            double_quotes,
+            single_quotes,
+        }
+    }
+}
+
+impl<'a> Lookups<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            closed: closing_tag_names(text),
+            spaced_closes: None,
+            no_gt_from: None,
+            direct_scanned: 0,
+            direct_limit: DIRECT_SCAN_FACTOR * text.len() + DIRECT_SCAN_FLOOR,
+            tag_index: None,
+            tag_ends: HashMap::new(),
+            tags: Vec::new(),
+            tags_scanned: 0,
+            code_until: 0,
+            raw_text_until: 0,
+            tag_pre_depth: 0,
+            blocks: None,
+            code_runs: None,
+        }
+    }
+
+    /// Whether a closing tag named `name` can exist, i.e. `block_end` can find one: `<`,
+    /// optional whitespace, `/`, then the name.
+    fn closable(&mut self, name: &str) -> bool {
+        if self.closed.contains(name) {
+            return true;
+        }
+        let text = self.text;
+        // Names closed only with whitespace after the `<`, collected on first use.
+        self.spaced_closes
+            .get_or_insert_with(|| {
+                let mut names = HashSet::new();
+                let mut position = 0;
+                while let Some(offset) = text[position..].find('<') {
+                    position += offset + 1;
+                    if !text[position..].starts_with(char::is_whitespace) {
+                        continue;
+                    }
+                    if let Some(rest) = text[position..].trim_start().strip_prefix('/') {
+                        let len = tag_name_len(rest);
+                        if len > 0 {
+                            names.insert(rest[..len].to_ascii_lowercase());
+                        }
+                    }
+                }
+                names
+            })
+            .contains(name)
+    }
+
+    /// Counts a direct search of `bytes` bytes; true once indexes should take over.
+    fn charge(&mut self, bytes: usize) -> bool {
+        self.direct_scanned += bytes;
+        self.direct_scanned > self.direct_limit
+    }
+
+    /// Index of the `>` ending a tag whose attributes start at `from`. Quoted attribute
+    /// values may contain `<` and `>`; an unquoted `<` means this is not a tag.
+    ///
+    /// `text[from - 1]` must not be whitespace or `=` (it is a tag name byte or `<`), so
+    /// whether a quote opens depends only on its position, and the result only on `from`.
+    fn tag_end(&mut self, from: usize) -> Option<usize> {
+        if self.tag_index.is_none() {
+            let (result, scanned) = tag_end_direct(self.text, from);
+            if self.charge(scanned) {
+                self.tag_index = Some(TagIndex::new(self.text));
+            }
+            return result;
+        }
+        let bytes = self.text.as_bytes();
+        let index = self.tag_index.as_ref()?;
+        // Fast path for tags without quoted attributes: nothing worth remembering.
+        let first = first_at_or_after(&index.events, from)?;
+        match bytes[first] {
+            b'>' => return Some(first),
+            b'<' => return None,
+            _ => {}
+        }
+        let mut visited = Vec::new();
+        let mut position = from;
+        let result = loop {
+            if let Some(&known) = self.tag_ends.get(&position) {
+                break known;
+            }
+            visited.push(position);
+            let Some(event) = first_at_or_after(&index.events, position) else {
+                break None;
+            };
+            let quotes = match bytes[event] {
+                b'>' => break Some(event),
+                b'<' => break None,
+                b'"' => &index.double_quotes,
+                _ => &index.single_quotes,
+            };
+            let Some(close) = first_at_or_after(quotes, event + 1) else {
+                break None;
+            };
+            position = close + 1;
+        };
+        for position in visited {
+            self.tag_ends.insert(position, result);
+        }
+        result
+    }
+
+    /// End of the noise block whose opening tag `tag` ends at `start`: just past the
+    /// closing tag that balances it.
+    fn block_end(&mut self, start: usize, tag: &str) -> Option<usize> {
+        let text = self.text;
+        if SCRIPT_TAGS.contains(&tag) {
+            // Raw-text elements end at the first closing tag; their content is not parsed
+            // as markup.
+            let close_prefix = format!("</{}", tag);
+            let close_start = find_ascii_case_insensitive(text, start, &close_prefix)?;
+            let close_end_offset = text[close_start..].find('>')?;
+            return Some(close_start + close_end_offset + 1);
+        }
+        if self.blocks.is_none() {
+            // Direct search over the tag stream; nested or unclosed blocks that would make
+            // repeated searches expensive switch to the per-name index.
+            let found = self.block_end_direct(start, tag);
+            if !self.charge(found.1) {
+                return found.0;
+            }
+            self.blocks = Some(self.group_tags());
+        }
+        let tokens = self.blocks.as_mut()?.get_mut(tag)?;
+        if tokens.next_lower.is_empty() {
+            tokens.next_lower = next_lower_depth(&tokens.deltas);
+        }
+        let first = tokens.starts.partition_point(|&position| position < start);
+        let past_close = tokens.next_lower[first];
+        (past_close != usize::MAX).then(|| tokens.ends[past_close - 1])
+    }
+
+    /// `block_end` by walking the tag stream from `start`, and the bytes walked.
+    fn block_end_direct(&mut self, start: usize, tag: &str) -> (Option<usize>, usize) {
+        while self.tags.last().is_none_or(|last| last.start < start) && self.next_tag() {}
+        let mut next = self.tags.partition_point(|token| token.start < start);
+        let mut depth = 1isize;
+        loop {
+            if next == self.tags.len() && !self.next_tag() {
+                return (None, self.text.len() - start);
+            }
+            let token = &self.tags[next];
+            if self.text[token.name.0..token.name.1].eq_ignore_ascii_case(tag) {
+                depth += isize::from(token.delta);
+                if depth == 0 {
+                    return (Some(token.end), token.end - start);
+                }
+            }
+            next += 1;
+        }
+    }
+
+    /// Tokenize the next opening or closing tag into `tags`, skipping comments, bare
+    /// `<`, declarations, and self-closing tags (which never change nesting depth).
+    /// Returns false at the end of the text.
+    ///
+    /// Tags inside Markdown code and script/style text are still tokenized, but `<!--`
+    /// there is text, as it is for the cleaning loop, so it cannot hide later tags.
+    fn next_tag(&mut self) -> bool {
+        let text = self.text;
+        let bytes = text.as_bytes();
+        while self.tags_scanned < text.len() {
+            let position = self.tags_scanned;
+            let in_code = position < self.code_until || position < self.raw_text_until;
+            if !in_code && self.tag_pre_depth == 0 {
+                if let Some(end) = self.markdown_code_end(position) {
+                    self.code_until = end;
+                }
+            }
+            if bytes[position] != b'<' {
+                // Skip to the next `<` or backtick, or to the next line start.
+                self.tags_scanned = if bytes[position] == b'\n' {
+                    position + 1
+                } else {
+                    bytes[position + 1..]
+                        .iter()
+                        .position(|byte| matches!(byte, b'<' | b'`' | b'\n'))
+                        .map_or(text.len(), |offset| {
+                            let next = position + 1 + offset;
+                            next + usize::from(bytes[next] == b'\n')
+                        })
+                };
+                continue;
+            }
+            let tag_start = position;
+            let in_code = tag_start < self.code_until || tag_start < self.raw_text_until;
+            if !in_code && text[tag_start..].starts_with("<!--") {
+                self.tags_scanned = text[tag_start..]
+                    .find("-->")
+                    .map_or(text.len(), |offset| tag_start + offset + 3);
+                continue;
+            }
+            // Quoted attribute values may contain `<` and `>`; a bare `<` is not a tag.
+            let Some(tag_end) = self.tag_end(tag_start + 1) else {
+                self.tags_scanned = tag_start + 1;
+                continue;
+            };
+            self.tags_scanned = tag_end + 1;
+            let inner_start = tag_start + 1;
+            let inner = &text[inner_start..tag_end];
+            let trimmed = inner.trim_start();
+            let offset = inner_start + inner.len() - trimmed.len();
+            let (name, delta) = if let Some(rest) = trimmed.strip_prefix('/') {
+                let name = rest.split(|c: char| c.is_whitespace() || c == '>').next();
+                ((offset + 1, name.unwrap_or("").len()), -1)
+            } else if trimmed.starts_with(['!', '?']) || trimmed.trim_end().ends_with('/') {
+                continue;
+            } else {
+                let name = trimmed
+                    .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+                    .next();
+                ((offset, name.unwrap_or("").len()), 1)
+            };
+            if name.1 == 0 {
+                continue;
+            }
+            let name_text = &text[name.0..name.0 + name.1];
+            if name_text.eq_ignore_ascii_case("pre") {
+                self.tag_pre_depth = if delta > 0 {
+                    self.tag_pre_depth + 1
+                } else {
+                    self.tag_pre_depth.saturating_sub(1)
+                };
+            }
+            let raw_text = SCRIPT_TAGS
+                .iter()
+                .find(|tag| name_text.eq_ignore_ascii_case(tag));
+            if let (Some(tag), true) = (raw_text, delta > 0 && tag_end >= self.raw_text_until) {
+                // Script/style text runs to the first closing tag, as the cleaning loop
+                // removes it.
+                self.raw_text_until =
+                    find_ascii_case_insensitive(text, tag_end + 1, &format!("</{tag}"))
+                        .unwrap_or(text.len());
+            }
+            self.tags.push(Tag {
+                start: tag_start,
+                end: tag_end + 1,
+                name: (name.0, name.0 + name.1),
+                delta,
+            });
+            return true;
+        }
+        self.tags_scanned = text.len();
+        false
+    }
+
+    /// Every opening and closing tag in the text, grouped by lowercase name.
+    fn group_tags(&mut self) -> HashMap<String, NameTokens> {
+        while self.next_tag() {}
+        let mut names: HashMap<String, NameTokens> = HashMap::new();
+        for token in &self.tags {
+            let name = self.text[token.name.0..token.name.1].to_ascii_lowercase();
+            let tokens = names.entry(name).or_insert_with(|| NameTokens {
+                starts: Vec::new(),
+                ends: Vec::new(),
+                deltas: Vec::new(),
+                next_lower: Vec::new(),
+            });
+            tokens.starts.push(token.start);
+            tokens.ends.push(token.end);
+            tokens.deltas.push(token.delta);
+        }
+        names
+    }
+
+    /// End of the Markdown code (a fenced block at a line start, or an unescaped inline
+    /// code span) starting at `index`, copied verbatim by the cleaning loop.
+    fn markdown_code_end(&mut self, index: usize) -> Option<usize> {
+        let text = self.text;
+        let at_line_start = index == 0 || text.as_bytes()[index - 1] == b'\n';
+        // A fence line starts with a backtick or tilde after any indentation; checking
+        // that first avoids scanning every line to its end.
+        if at_line_start
+            && text[index..]
+                .chars()
+                .find(|c| !c.is_whitespace() || *c == '\n')
+                .is_some_and(|c| c == '`' || c == '~')
+        {
+            if let Some(end) = markdown_fence_end(text, index) {
+                return Some(end);
+            }
+        }
+        let remaining = &text[index..];
+        if !remaining.starts_with('`') {
+            return None;
+        }
+        // Only backticks need the escape check, so each backslash run is scanned at most
+        // once.
+        let backslashes = text[..index]
+            .bytes()
+            .rev()
+            .take_while(|byte| *byte == b'\\')
+            .count();
+        if backslashes % 2 == 1 {
+            return None;
+        }
+        let run = remaining.len() - remaining.trim_start_matches('`').len();
+        Some(self.code_span_end(index, run).unwrap_or(index + run))
+    }
+
+    /// End of an inline code span opened by a run of `run` backticks at `index`, if it
+    /// closes with a run of the same length before the paragraph ends.
+    fn code_span_end(&mut self, index: usize, run: usize) -> Option<usize> {
+        let text = self.text;
+        if self.code_runs.is_none() {
+            let (result, scanned) = code_span_end_direct(text, index, run);
+            if self.charge(scanned) {
+                self.code_runs = Some(CodeRuns::new(text));
+            }
+            return result;
+        }
+        let runs = self.code_runs.get_or_insert_with(|| CodeRuns::new(text));
+        let from = index + run;
+        let close = first_at_or_after(runs.by_length.get(&run)?, from)?;
+        let paragraph_ends = first_at_or_after(&runs.paragraph_breaks, from)
+            .is_some_and(|position| position + 2 <= close);
+        (!paragraph_ends).then_some(close + run)
+    }
+}
+
+impl CodeRuns {
+    fn new(text: &str) -> Self {
+        let bytes = text.as_bytes();
+        let mut by_length: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut paragraph_breaks = Vec::new();
+        let mut position = 0;
+        while position < bytes.len() {
+            if bytes[position] == b'`' {
+                let start = position;
+                while position < bytes.len() && bytes[position] == b'`' {
+                    position += 1;
+                }
+                by_length.entry(position - start).or_default().push(start);
+                continue;
+            }
+            if bytes[position] == b'\n' && bytes.get(position + 1) == Some(&b'\n') {
+                paragraph_breaks.push(position);
+            }
+            position += 1;
+        }
+        Self {
+            by_length,
+            paragraph_breaks,
+        }
+    }
+}
+
+/// `result[i]` is the first `m > i` with `depth[m] < depth[i]`, or `usize::MAX`, where
+/// `depth[k]` is the sum of `deltas[..k]` (so `result` has `deltas.len() + 1` entries).
+fn next_lower_depth(deltas: &[i8]) -> Vec<usize> {
+    let mut depth = Vec::with_capacity(deltas.len() + 1);
+    depth.push(0i64);
+    for &delta in deltas {
+        depth.push(depth[depth.len() - 1] + i64::from(delta));
+    }
+    let mut result = vec![usize::MAX; depth.len()];
+    let mut stack: Vec<usize> = Vec::new();
+    for i in (0..depth.len()).rev() {
+        while stack.last().is_some_and(|&top| depth[top] >= depth[i]) {
+            stack.pop();
+        }
+        if let Some(&top) = stack.last() {
+            result[i] = top;
+        }
+        stack.push(i);
+    }
+    result
+}
+
+/// Longest run of backticks in `text`, counting encoded backticks: entities are decoded
+/// after cleaning.
+fn longest_backtick_run(text: &str) -> usize {
+    const ENTITIES: [&str; 5] = ["&#96;", "&#096;", "&#x60;", "&#X60;", "&grave;"];
+    let (mut longest, mut run, mut position) = (0, 0, 0);
+    while position < text.len() {
+        let rest = &text[position..];
+        let width = if rest.starts_with('`') {
+            1
+        } else if rest.starts_with('&') {
+            ENTITIES
+                .iter()
+                .find(|entity| rest.starts_with(*entity))
+                .map_or(0, |entity| entity.len())
+        } else {
+            0
+        };
+        if width == 0 {
+            run = 0;
+            position += rest.chars().next().map_or(1, char::len_utf8);
+            continue;
+        }
+        run += 1;
+        longest = longest.max(run);
+        position += width;
+    }
+    longest
 }
 
 /// Length of a tag name at the start of `text`: an ASCII letter, then letters, digits,
@@ -321,8 +874,8 @@ fn tag_name_len(text: &str) -> usize {
 
 /// Lowercase names of every closing tag in the text, used to tell real inline tags
 /// (`<b>bold</b>`) from text that only looks like one (`a<b and c>d`).
-fn closing_tag_names(text: &str) -> std::collections::HashSet<String> {
-    let mut names = std::collections::HashSet::new();
+fn closing_tag_names(text: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
     let mut position = 0;
     while let Some(offset) = text[position..].find("</") {
         let start = position + offset + 2;
@@ -421,24 +974,6 @@ fn markdown_fence_end(text: &str, index: usize) -> Option<usize> {
     }
     // An unclosed fence is code through the end of the document.
     Some(text.len())
-}
-
-/// End of an inline code span opened by a run of `run` backticks at `index`, if it closes
-/// with the same run before the paragraph ends.
-fn code_span_end(text: &str, index: usize, run: usize) -> Option<usize> {
-    let mut position = index + run;
-    loop {
-        let offset = text[position..].find('`')?;
-        let start = position + offset;
-        if text[position..start].contains("\n\n") {
-            return None;
-        }
-        let length = text[start..].len() - text[start..].trim_start_matches('`').len();
-        if length == run {
-            return Some(start + run);
-        }
-        position = start + length;
-    }
 }
 
 fn tag_separator(tag: &str, keep_blocks: bool) -> &'static str {
@@ -632,73 +1167,6 @@ fn attributes(inner: &str) -> Vec<(String, String)> {
         pairs.push((name, value));
     }
     pairs
-}
-
-fn find_block_end(text: &str, start: usize, tag: &str) -> Option<usize> {
-    if SCRIPT_TAGS.contains(&tag) {
-        // Raw-text elements end at the first closing tag; their content is not parsed as markup.
-        let close_prefix = format!("</{}", tag);
-        let close_start = find_ascii_case_insensitive(text, start, &close_prefix)?;
-        let close_end_offset = text[close_start..].find('>')?;
-        return Some(close_start + close_end_offset + 1);
-    }
-
-    let mut depth = 1usize;
-    let mut position = start;
-    while let Some(open_offset) = text[position..].find('<') {
-        let tag_start = position + open_offset;
-        if text[tag_start..].starts_with("<!--") {
-            position = text[tag_start..]
-                .find("-->")
-                .map_or(text.len(), |offset| tag_start + offset + 3);
-            continue;
-        }
-        // Quoted attribute values may contain `<` and `>`; a bare `<` is not a tag.
-        let Some(tag_end) = tag_end(text, tag_start + 1) else {
-            position = tag_start + 1;
-            continue;
-        };
-        let inner = &text[tag_start + 1..tag_end];
-
-        if is_closing_tag(inner, tag) {
-            depth -= 1;
-            if depth == 0 {
-                return Some(tag_end + 1);
-            }
-        } else if is_opening_tag(inner, tag) && !inner.trim_end().ends_with('/') {
-            depth += 1;
-        }
-        position = tag_end + 1;
-    }
-
-    None
-}
-
-fn is_closing_tag(tag: &str, expected: &str) -> bool {
-    let Some(rest) = tag.trim_start().strip_prefix('/') else {
-        return false;
-    };
-    let name = rest
-        .split(|character: char| character.is_whitespace() || character == '>')
-        .next()
-        .unwrap_or("");
-
-    name.eq_ignore_ascii_case(expected)
-}
-
-fn is_opening_tag(tag: &str, expected: &str) -> bool {
-    let trimmed = tag.trim_start();
-
-    if trimmed.starts_with('/') || trimmed.starts_with('!') || trimmed.starts_with('?') {
-        return false;
-    }
-
-    let name = trimmed
-        .split(|character: char| character.is_whitespace() || character == '/' || character == '>')
-        .next()
-        .unwrap_or("");
-
-    name.eq_ignore_ascii_case(expected)
 }
 
 fn find_ascii_case_insensitive(haystack: &str, start: usize, needle: &str) -> Option<usize> {
@@ -922,5 +1390,108 @@ mod tests {
             clean_text("<h1>Title</h1><p>Alpha</p>\n\nBeta"),
             "Title Alpha Beta"
         );
+    }
+
+    /// Runs `clean` on `unit` repeated until the input is about 1 MB. Each of these
+    /// shapes made cleaning quadratic (seconds to hours); linear work stays far
+    /// below the bound.
+    fn assert_linear(unit: &str, clean: fn(&str) -> String) {
+        assert_fast(&unit.repeat(1_000_000 / unit.len()), clean);
+    }
+
+    fn assert_fast(text: &str, clean: fn(&str) -> String) {
+        let unit = &text[..text.len().min(40)];
+        let started = std::time::Instant::now();
+        clean(text);
+        let elapsed = started.elapsed();
+        assert!(elapsed.as_secs() < 10, "{unit:?} took {elapsed:?}");
+    }
+
+    #[test]
+    fn unclosed_noise_blocks_are_not_rescanned() {
+        assert_linear("<nav>", clean_text);
+        assert_linear("<nav><nav></nav>", clean_text_structured);
+        assert_linear("<div class=\"sidebar\">", clean_text);
+    }
+
+    #[test]
+    fn unclosed_declarations_are_not_rescanned() {
+        assert_linear("<!", clean_text);
+        assert_linear("<?", clean_text);
+    }
+
+    #[test]
+    fn nested_pre_tags_are_not_rescanned() {
+        assert_linear("<pre>", clean_text_structured);
+        assert_linear("<pre>`` &#96;", clean_text_structured);
+    }
+
+    #[test]
+    fn nested_pre_fences_stay_linear_in_size() {
+        // One fence per nested <pre>, each as long as the backtick run, was ~10 GB here.
+        let text = "<pre>".repeat(100_000) + &"`".repeat(100_000);
+        assert!(clean_text(&text).len() <= text.len());
+        assert!(clean_text_structured(&text).len() <= text.len());
+    }
+
+    #[test]
+    fn nested_pre_gets_one_fence_around_all_its_code() {
+        assert_eq!(
+            clean_text_structured("<pre>a<pre>b</pre>c</pre>d"),
+            "```\na\nb\nc\n```\n\nd"
+        );
+    }
+
+    #[test]
+    fn unclosed_quoted_tags_are_not_rescanned() {
+        // Each `<a` scans through every later quoted attribute to the end of the text.
+        assert_fast(
+            &format!("<nav>{}", "<a x=\"' y='".repeat(90_000)),
+            clean_text,
+        );
+    }
+
+    #[test]
+    fn unmatched_code_spans_are_not_rescanned() {
+        // Every run length is unique, so each span scans to the end looking for its close.
+        let text: String = (1..4_000).map(|run| "`".repeat(run) + "a").collect();
+        assert_fast(&text, clean_text);
+    }
+
+    #[test]
+    fn closed_noise_block_after_many_unclosed_ones_is_removed() {
+        let text = "<nav>".repeat(1_000) + "<footer>menu</footer><p>body</p>";
+        assert_eq!(clean_text(&text), "body");
+    }
+
+    #[test]
+    fn outer_pre_fence_covers_code_after_a_nested_pre() {
+        let cleaned = clean_text_structured("<pre><pre>x</pre>\n```\n    keep_indent</pre>");
+        assert_eq!(cleaned, "````\n\nx\n\n```\n    keep_indent\n````");
+    }
+
+    #[test]
+    fn many_closed_noise_blocks_are_all_removed() {
+        let text = "<nav>menu</nav><p>keep</p>".repeat(5_000);
+        assert_eq!(clean_text(&text), vec!["keep"; 5_000].join(" "));
+    }
+
+    #[test]
+    fn unconsumed_tags_in_quoted_attributes_are_not_reclassified() {
+        // Every `<a` closes at the final `">` and falls back to text; classifying each
+        // one's attributes reparsed the rest of the text.
+        assert_fast(&("<a x=\"' y='".repeat(90_000) + "'\">"), clean_text);
+    }
+
+    #[test]
+    fn comment_openers_in_code_or_scripts_do_not_hide_later_tags() {
+        // The prefix of unclosed <nav> tags forces the indexed lookup path.
+        for prefix in [String::new(), "<nav>".repeat(20_000)] {
+            let script =
+                format!("{prefix}<script>let s = \"<!--\";</script><nav>menu</nav><p>body</p>");
+            assert_eq!(clean_text(&script), "body");
+            let code = format!("{prefix}Use `<!--` here.<nav>menu</nav><p>body</p>");
+            assert_eq!(clean_text(&code), "Use `<!--` here. body");
+        }
     }
 }
