@@ -576,8 +576,9 @@ def _stream_summary(
     chunk_count = words = low_quality = 0
     sizes: Counter[int] = Counter()
     warning_counts: Counter[str] = Counter()
-    # Where each chunk warning first occurs in input order: ties rank by it.
-    first_seen: dict[str, tuple[list[str], int]] = {}
+    # Where each chunk warning first occurs in input order (document, chunk, position
+    # in the chunk's warnings): equal counts rank by it, as Counter order does in run().
+    first_seen: dict[str, tuple[list[str], int, int]] = {}
     # The first chunk without words, and whether a later batch repeated one.
     wordless: Chunk | None = None
     repeated_later = False
@@ -586,13 +587,19 @@ def _stream_summary(
         nonlocal low_quality
         if chunk.score is not None and chunk.score < min_score:
             low_quality += sign
-        for warning in chunk.warnings:
+        for index, warning in enumerate(chunk.warnings):
             warning_counts[warning] += sign
-            position = (_input_order(chunk.source_document), chunk.chunk_index or 0)
+            position = (
+                _input_order(chunk.source_document),
+                chunk.chunk_index or 0,
+                index,
+            )
             if warning not in first_seen or position < first_seen[warning]:
                 first_seen[warning] = position
 
+    streamed = False
     for batch in pipeline.stream(source, batch_size=_CHECK_BATCH_SIZE):
+        streamed = True
         _add_metrics(metrics, batch.metrics)
         warnings.extend(
             w
@@ -623,6 +630,10 @@ def _stream_summary(
             elif flagged and wordless is not None:
                 repeated_later = True
             count(chunk, 1)
+    if not streamed:
+        # A stream that yields nothing (no documents, or only documents without
+        # chunks) reports no totals; run() then holds no chunks either.
+        return _summarize(pipeline.run(source), min_score=min_score)
     if wordless is not None and repeated_later:
         if "duplicate_likelihood" not in wordless.warnings:
             # Deduped chunks repeat only when they have no words (dedupe skips those),

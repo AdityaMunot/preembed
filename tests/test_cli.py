@@ -394,25 +394,65 @@ def _mixed_corpus(root: Path) -> Path:
     return corpus
 
 
-@pytest.mark.parametrize("keep", ["first", "newest"])
+SMALL_CHUNKS = ["--chunk-size", "20", "--overlap", "2"]
+
+
+def _tie_corpus(root: Path) -> Path:
+    import os
+
+    corpus = root / "ties"
+    corpus.mkdir()
+    files = {
+        # Oldest: warnings too_short then boilerplate in one chunk.
+        "a.md": BOILERPLATE,
+        "b.md": "Short note.",
+        # Newest, so keep=newest processes it first: boilerplate alone.
+        "c.md": f"{PROSE}\n{BOILERPLATE}",
+    }
+    for i, (name, text) in enumerate(files.items()):
+        (corpus / name).write_text(text, encoding="utf-8")
+        os.utime(corpus / name, (1_000_000 + 3600 * i, 1_000_000 + 3600 * i))
+    return corpus
+
+
+def _empty_corpus(root: Path) -> Path:
+    corpus = root / "empty"
+    corpus.mkdir()
+    for name in ("a.md", "b.txt", "c.md"):
+        (corpus / name).write_text("", encoding="utf-8")
+    return corpus
+
+
+@pytest.mark.parametrize(
+    ("build", "extra", "unused"),
+    [
+        (_mixed_corpus, ["--keep", "first", *SMALL_CHUNKS], "run"),
+        (_mixed_corpus, ["--keep", "newest", *SMALL_CHUNKS], "run"),
+        # Without dedupe, streamed duplicate_likelihood differs, so check uses run().
+        (_mixed_corpus, ["--keep", "first", "--no-dedupe", *SMALL_CHUNKS], "stream"),
+        (_tie_corpus, ["--keep", "newest"], "run"),
+        # Nothing streamed: the document count comes from run().
+        (_empty_corpus, ["--keep", "first"], None),
+    ],
+    ids=["mixed-first", "mixed-newest", "no-dedupe", "warning-ties", "empty-files"],
+)
 def test_check_streams_the_same_summary_as_a_full_run(
-    tmp_path, capsys, monkeypatch, keep
+    tmp_path, capsys, monkeypatch, build, extra, unused
 ):
     from preembed import Pipeline
 
-    corpus = _mixed_corpus(tmp_path)
-    flags = [str(corpus), "--keep", keep, "--on-error", "skip", "--chunk-size", "20"]
-    flags += ["--overlap", "2"]
+    corpus = build(tmp_path)
+    flags = [str(corpus), *extra, "--on-error", "skip"]
 
     def summaries(fmt):
-        main(["check", *flags, "--format", fmt, "--report", str(tmp_path / "r.json")])
+        report = ["--report", str(tmp_path / "r.json")]
+        full_code = main(["check", *flags, "--format", fmt, *report])
         full = capsys.readouterr().out
-        run = Pipeline.run
-        monkeypatch.setattr(Pipeline, "run", None)
-        try:
-            main(["check", *flags, "--format", fmt])
-        finally:
-            monkeypatch.setattr(Pipeline, "run", run)
+        with monkeypatch.context() as patch:
+            if unused is not None:
+                patch.setattr(Pipeline, unused, None)
+            code = main(["check", *flags, "--format", fmt])
+        assert code == full_code
         return full, capsys.readouterr().out
 
     full, streamed = (json.loads(out) for out in summaries("json"))
@@ -421,16 +461,19 @@ def test_check_streams_the_same_summary_as_a_full_run(
         summary["metrics"] = {
             k: v for k, v in summary["metrics"].items() if not k.endswith("_seconds")
         }
-    assert streamed == full
-    # Equal counts rank by input order, whichever order keep processes documents in.
-    assert list(full["warning_counts"]) == [
-        "too_short",
-        "low_information_density",
-        "boilerplate",
-    ]
-    assert any(
-        w.startswith("skipped_failed_documents") for w in full["pipeline_warnings"]
-    )
+    # Serialized, so key order (e.g. warning ranking) must match too.
+    assert json.dumps(streamed) == json.dumps(full)
+    if build is _mixed_corpus:
+        assert any(
+            w.startswith("skipped_failed_documents") for w in full["pipeline_warnings"]
+        )
+    if build is _tie_corpus:
+        # Equal counts rank by first occurrence in input order, then by position in
+        # that chunk's warnings, whichever order keep processes documents in.
+        assert full["warning_counts"] == {"too_short": 2, "boilerplate": 2}
+        assert list(full["warning_counts"]) == ["too_short", "boilerplate"]
+    if build is _empty_corpus:
+        assert full["documents"] == 3 and full["metrics"]["input_documents"] == 3
 
     full_text, streamed_text = summaries("text")
 
