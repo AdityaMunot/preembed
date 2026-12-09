@@ -2,6 +2,7 @@ import pytest
 from preembed import DocumentError, Pipeline, PreembedError, __all__
 from preembed import pipeline as pipeline_module
 from preembed.cli import main
+from preembed.readers import DEFAULT_READERS
 
 TEXT = "Vector databases store embeddings for semantic search. " * 5
 
@@ -14,14 +15,14 @@ def _folder(root, names=("a.md", "b.md", "c.md")):
 
 @pytest.fixture
 def broken_b(monkeypatch):
-    real = pipeline_module._read_text_file
+    real = DEFAULT_READERS[".md"]
 
     def read(path):
         if path.name == "b.md":
             raise PermissionError(13, "Permission denied")
         return real(path)
 
-    monkeypatch.setattr(pipeline_module, "_read_text_file", read)
+    monkeypatch.setitem(DEFAULT_READERS, ".md", read)
 
 
 def test_document_error_is_exported():

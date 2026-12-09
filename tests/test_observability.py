@@ -60,15 +60,13 @@ def test_progress_reports_elapsed_and_remaining(tmp_path, streaming):
     assert all(r != 0.0 for _, _, r in events[:-1])
 
 
-def test_failed_document_time_counts_toward_load(tmp_path, monkeypatch):
-    from preembed import pipeline as pipeline_module
-
+def test_failed_document_time_counts_toward_load(tmp_path):
     def slow_failing_read(path):
         time.sleep(0.02)
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(pipeline_module, "_read_text_file", slow_failing_read)
-    result = Pipeline(on_error="skip").run(str(_corpus(tmp_path)))
+    pipeline = Pipeline(on_error="skip", readers={".txt": slow_failing_read})
+    result = pipeline.run(str(_corpus(tmp_path)))
     assert result.metrics.load_seconds >= 0.06
 
 
@@ -122,15 +120,14 @@ def test_duplicate_removal_is_logged_with_fields(tmp_path, caplog):
     assert (record.kept_document, record.kept_chunk_index) == ("a.txt", 0)
 
 
-def test_superseded_and_failed_documents_are_logged(tmp_path, caplog, monkeypatch):
-    from preembed import pipeline as pipeline_module
-
+def test_superseded_and_failed_documents_are_logged(tmp_path, caplog):
     def read(path):
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(pipeline_module, "_read_text_file", read)
     caplog.set_level(logging.INFO, logger="preembed")
-    Pipeline(group=lambda doc: "same", on_error="skip").run(str(_corpus(tmp_path)))
+    Pipeline(group=lambda doc: "same", on_error="skip", readers={".txt": read}).run(
+        str(_corpus(tmp_path))
+    )
 
     fields = [
         (r.event, r.document, getattr(r, "kept_document", None))

@@ -1,0 +1,301 @@
+import json
+from dataclasses import dataclass
+
+import pytest
+from preembed import Pipeline
+
+TEXT = "Vector databases store embeddings for semantic search. " * 5
+
+
+def test_custom_reader_overrides_default(tmp_path):
+    (tmp_path / "a.md").write_text(TEXT, encoding="utf-8")
+
+    result = Pipeline(readers={".MD": lambda path: f"Custom {path.stem} text."}).run(
+        str(tmp_path)
+    )
+
+    assert result.chunks == ["Custom a text."]
+
+
+def test_custom_suffix_is_loaded_instead_of_skipped(tmp_path):
+    (tmp_path / "notes.xyz").write_text(TEXT, encoding="utf-8")
+
+    default = Pipeline().run(str(tmp_path))
+    custom = Pipeline(readers={".xyz": lambda path: path.read_text()}).run(
+        str(tmp_path)
+    )
+
+    assert default.warnings[0].startswith("skipped_unsupported_files: 1 (.xyz=1)")
+    assert custom.chunks and custom.chunk_metadata[0].source_document == "notes.xyz"
+    assert not any(w.startswith("skipped_unsupported") for w in custom.warnings)
+
+
+@pytest.mark.parametrize(
+    ("readers", "error"),
+    [
+        ({"xyz": str}, ValueError),
+        ({".": str}, ValueError),
+        ({".tar.gz": str}, ValueError),
+        ({".xyz": "not callable"}, TypeError),
+        ({1: str}, TypeError),
+        ([(".xyz", str)], TypeError),
+    ],
+)
+def test_bad_reader_registration_is_rejected(readers, error):
+    with pytest.raises(error, match="^reader"):
+        Pipeline(readers=readers).run("text")
+
+
+def _failing_reader(path):
+    if path.name == "b.xyz":
+        raise RuntimeError("cannot parse")
+    return TEXT
+
+
+def test_reader_error_is_collected(tmp_path):
+    for name in ("a.xyz", "b.xyz"):
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    pipeline = Pipeline(readers={".xyz": _failing_reader}, on_error="collect")
+
+    result = pipeline.run(str(tmp_path))
+    streamed = list(pipeline.stream(str(tmp_path)))
+
+    assert [(e.name, e.error_type) for e in result.errors] == [
+        ("b.xyz", "RuntimeError")
+    ]
+    assert result.stats.total_documents == 1
+    assert [e.name for batch in streamed for e in batch.errors] == ["b.xyz"]
+    with pytest.raises(RuntimeError, match="cannot parse"):
+        Pipeline(readers={".xyz": _failing_reader}).run(str(tmp_path))
+
+
+def test_invalid_json_goes_through_on_error(tmp_path):
+    (tmp_path / "bad.json").write_text("{not json", encoding="utf-8")
+
+    result = Pipeline(on_error="collect").run(str(tmp_path))
+
+    assert [(e.name, e.error_type) for e in result.errors] == [
+        ("bad.json", "ValueError")
+    ]
+
+
+@pytest.mark.parametrize(("suffix", "delimiter"), [(".csv", ","), (".tsv", "\t")])
+def test_delimited_rows_are_never_split_and_keep_header(tmp_path, suffix, delimiter):
+    rows = [
+        ("Alice", "engineer", "Paris, France"),
+        ("Bob", "designer", "Rome"),
+        ("Carol", "manager", "Oslo"),
+        ("Dan", "analyst", "Lima"),
+    ]
+    lines = [delimiter.join(("name", "role", "city"))]
+    lines += [delimiter.join(f'"{cell}"' for cell in row) for row in rows]
+    (tmp_path / f"people{suffix}").write_text("\n".join(lines), encoding="utf-8")
+
+    result = Pipeline(chunk_size=9, overlap=0, dedupe=False).run(str(tmp_path))
+
+    records = [f"name: {n}\nrole: {r}\ncity: {c}" for n, r, c in rows]
+    assert len(result.chunks) > 1
+    for chunk in result.chunks:
+        assert set(chunk.split("\n\n")) <= set(records)
+    assert "\n\n".join(result.chunks) == "\n\n".join(records)
+
+
+def test_json_emits_nested_key_paths_per_record(tmp_path):
+    data = [
+        {"id": 1, "user": {"name": "Alice", "tags": ["admin", "ops"]}, "note": None},
+        {"id": 2, "user": {"name": "Bob\n\nSmith", "active": True}},
+    ]
+    (tmp_path / "users.json").write_text(json.dumps(data), encoding="utf-8")
+
+    result = Pipeline(chunk_size=8, overlap=0, dedupe=False).run(str(tmp_path))
+
+    assert result.chunks == [
+        "id: 1\nuser.name: Alice\nuser.tags[0]: admin\nuser.tags[1]: ops",
+        "id: 2\nuser.name: Bob Smith\nuser.active: true",
+    ]
+
+
+@pytest.mark.parametrize(("suffix", "delimiter"), [(".csv", ","), (".tsv", "\t")])
+def test_unterminated_quote_is_a_document_error(tmp_path, suffix, delimiter):
+    text = f'name{delimiter}role\nAlice{delimiter}"engineer\nBob{delimiter}designer\n'
+    (tmp_path / f"people{suffix}").write_text(text, encoding="utf-8")
+
+    result = Pipeline(on_error="collect").run(str(tmp_path))
+
+    assert [e.error_type for e in result.errors] == ["ValueError"]
+    assert not result.chunks
+
+
+def test_json_key_whitespace_does_not_split_records(tmp_path):
+    data = [{"first\n\nlast": "Alice Smith"}, {"first\n\nlast": "Bob Jones"}]
+    (tmp_path / "people.json").write_text(json.dumps(data), encoding="utf-8")
+
+    result = Pipeline(chunk_size=4, overlap=0, dedupe=False).run(str(tmp_path))
+
+    assert result.chunks == ["first last: Alice Smith", "first last: Bob Jones"]
+
+
+@pytest.mark.parametrize("chunk_mode", ["word", "semantic"])
+@pytest.mark.parametrize("overlap", [1, 3])
+def test_csv_overlap_never_starts_inside_a_record(tmp_path, overlap, chunk_mode):
+    (tmp_path / "notes.csv").write_text(
+        "id,note\n1,alpha beta\n2,gamma delta", encoding="utf-8"
+    )
+
+    result = Pipeline(
+        chunk_size=8, overlap=overlap, chunk_mode=chunk_mode, dedupe=False
+    ).run(str(tmp_path))
+
+    assert result.chunks == ["id: 1\nnote: alpha beta", "id: 2\nnote: gamma delta"]
+
+
+def test_json_overlap_keeps_whole_records(tmp_path):
+    data = [{"note": {"text": "alpha beta"}}, {"id": 2}, {"id": 3}, {"id": 4}]
+    (tmp_path / "items.json").write_text(json.dumps(data), encoding="utf-8")
+
+    result = Pipeline(chunk_size=5, overlap=3, dedupe=False).run(str(tmp_path))
+
+    # Partial tails such as "beta id: 2" are trimmed to the next whole record.
+    assert result.chunks == [
+        "note.text: alpha beta\n\nid: 2",
+        "id: 2\n\nid: 3",
+        "id: 3\n\nid: 4",
+    ]
+
+
+def test_csv_cell_longer_than_csv_default_limit_is_chunked(tmp_path):
+    note = "word " * 40_000  # 200,000 characters, above csv's 131,072 default
+    (tmp_path / "notes.csv").write_text(f'id,note\n1,"{note}"\n', encoding="utf-8")
+
+    result = Pipeline(on_error="collect", dedupe=False).run(str(tmp_path))
+
+    assert not result.errors
+    assert len(result.chunks) > 1
+    assert result.chunks[0].startswith("id: 1\nnote: word word")
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".json"])
+def test_markup_in_values_does_not_split_records(tmp_path, suffix):
+    if suffix == ".csv":
+        text = "name,bio\nBob,\nAlice,<p>hello</p>"
+    else:
+        text = json.dumps([{"name": "Bob"}, {"name": "Alice", "bio": "<p>hello</p>"}])
+    (tmp_path / f"people{suffix}").write_text(text, encoding="utf-8")
+
+    result = Pipeline(chunk_size=5, overlap=0, dedupe=False).run(str(tmp_path))
+
+    assert result.chunks == ["name: Bob", "name: Alice\nbio: hello"]
+
+
+@pytest.mark.parametrize("chunk_mode", ["word", "semantic"])
+def test_hash_field_names_do_not_split_records(tmp_path, chunk_mode):
+    (tmp_path / "tags.csv").write_text("name,#tag\nBob,a\nAlice,b", encoding="utf-8")
+
+    result = Pipeline(chunk_size=6, overlap=0, chunk_mode=chunk_mode, dedupe=False).run(
+        str(tmp_path)
+    )
+
+    assert result.chunks == ["name: Bob\n#tag: a", "name: Alice\n#tag: b"]
+
+
+@dataclass
+class _UnhashableReader:
+    text: str
+
+    def __call__(self, path):
+        return self.text
+
+
+def test_unhashable_reader_is_used(tmp_path):
+    (tmp_path / "a.xyz").write_text("x", encoding="utf-8")
+
+    result = Pipeline(readers={".xyz": _UnhashableReader(TEXT)}).run(str(tmp_path))
+
+    assert result.chunks == [TEXT.strip()]
+
+
+class _StartSensitiveTokenizer:
+    """One token per character, plus 5 when the text starts with "q"."""
+
+    def __call__(self, text):
+        return list(text) + (["!"] * 5 if text.startswith("q") else [])
+
+    def token_spans(self, text):
+        return [(i, i + 1) for i in range(len(text))]
+
+
+def test_record_overlap_respects_token_budgets(tmp_path):
+    data = [{"x": "a p"}, {"q": "b"}, {"r": "c"}]
+    (tmp_path / "items.json").write_text(json.dumps(data), encoding="utf-8")
+    tokenizer = _StartSensitiveTokenizer()
+
+    result = Pipeline(chunk_size=13, overlap=7, tokenizer=tokenizer, dedupe=False).run(
+        str(tmp_path)
+    )
+
+    # Overlapping with the whole "q: b" record would cost 15 tokens, so it is dropped.
+    assert result.chunks == ["x: a p\n\nq: b", "r: c"]
+    assert all(len(tokenizer(chunk)) <= 13 for chunk in result.chunks)
+
+
+def test_record_output_is_not_treated_as_frontmatter(tmp_path):
+    (tmp_path / "items.json").write_text(
+        json.dumps(["---", "id: 1", "---", "body"]), encoding="utf-8"
+    )
+    (tmp_path / "rows.csv").write_text("---\nupdated: 2020-01-01\n---\n")
+    seen = {}
+
+    def group(info):
+        seen[info.name] = info.frontmatter
+
+    result = Pipeline(group=group, dedupe=False).run(str(tmp_path))
+
+    assert result.chunks[0] == "---\n\nid: 1\n\n---\n\nbody"
+    assert seen == {"items.json": {}, "rows.csv": {}}
+
+
+def test_overlap_inside_an_oversized_record_is_kept(tmp_path):
+    (tmp_path / "notes.csv").write_text("note\none two three four five six\n")
+
+    result = Pipeline(chunk_size=4, overlap=2, dedupe=False).run(str(tmp_path))
+
+    assert result.chunks == [
+        "note: one two three",
+        "two three four five",
+        "four five six",
+    ]
+
+
+@pytest.mark.parametrize("clean", [True, False])
+@pytest.mark.parametrize("suffix", [".csv", ".json"])
+def test_fence_like_field_names_do_not_split_records(tmp_path, suffix, clean):
+    if suffix == ".csv":
+        text = "name,~~~tag\nBob,a\nAlice,b"
+    else:
+        text = json.dumps(
+            [{"name": n, "```tag": t} for n, t in (("Bob", "a"), ("Alice", "b"))]
+        )
+    (tmp_path / f"tags{suffix}").write_text(text, encoding="utf-8")
+
+    result = Pipeline(
+        chunk_size=6, overlap=0, tokenizer=str.split, clean=clean, dedupe=False
+    ).run(str(tmp_path))
+
+    assert len(result.chunks) == 2
+    assert result.chunks[0].startswith("name: Bob\n\\")
+    assert result.chunks[1].startswith("name: Alice")
+    assert all(meta.code_language is None for meta in result.chunk_metadata)
+
+
+def test_record_overlap_keeps_original_span_when_no_trim_fits(tmp_path):
+    data = [{"x": "a b"}, {"q": "c"}]
+    (tmp_path / "items.json").write_text(json.dumps(data), encoding="utf-8")
+    tokenizer = _StartSensitiveTokenizer()
+
+    result = Pipeline(chunk_size=7, overlap=2, tokenizer=tokenizer, dedupe=False).run(
+        str(tmp_path)
+    )
+
+    # "q: c" alone costs 9 tokens, so the chunker's own in-budget span stays.
+    assert result.chunks == ["x: a b", "b\n\nq: c"]
+    assert all(len(tokenizer(chunk)) <= 7 for chunk in result.chunks)

@@ -219,14 +219,14 @@ def test_cli_group_skips_older_versions(tmp_path: Path, capsys):
 
 
 def test_group_never_reads_superseded_files(tmp_path: Path, monkeypatch):
-    import preembed.pipeline as pipeline_module
+    from preembed.readers import DEFAULT_READERS
 
     docs = _versioned_docs(tmp_path)
     read = []
-    original = pipeline_module._read_text_file
-    monkeypatch.setattr(
-        pipeline_module,
-        "_read_text_file",
+    original = DEFAULT_READERS[".md"]
+    monkeypatch.setitem(
+        DEFAULT_READERS,
+        ".md",
         lambda path: read.append(path.relative_to(docs).as_posix()) or original(path),
     )
 
