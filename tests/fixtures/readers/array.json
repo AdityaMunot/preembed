@@ -1,0 +1,7 @@
+﻿ 
+[
+ {"id": 1, "name": "café", "tags": ["a", "b"], "ok": true, "none": null,
+  "nested": {"deep key": {"x": 1.5e3, "list": [[1, 2], {"y": false}]}}},
+ "plain string", 42, [],	{},
+ {"text": "```code", "multi": "line1\nline2\n\nline3"}
+] 

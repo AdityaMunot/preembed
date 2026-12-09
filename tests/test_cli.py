@@ -371,3 +371,105 @@ def test_export_reports_superseded_documents(tmp_path, capsys):
     assert code == 0
     assert "skipped 1 superseded documents (--group)" in capsys.readouterr().err
     assert len(output.read_text().splitlines()) == 1
+
+
+def _mixed_corpus(root: Path) -> Path:
+    import os
+
+    corpus = root / "mixed"
+    (corpus / "sub").mkdir(parents=True)
+    files = {
+        "a.md": "Short note.",
+        "b.md": " ".join(["a"] * 34),
+        "sub/c.md": f"{PROSE}\n\n{BOILERPLATE}",
+        "sub/d.md": f"{PROSE}\n\n{BOILERPLATE}",
+        "sub/e.md": PROSE.replace("semantic", "lexical"),
+        "z.csv": 'id,body\n1,"unterminated\n',
+        "notes.bin": "",
+    }
+    for i, (name, text) in enumerate(files.items()):
+        (corpus / name).write_text(text, encoding="utf-8")
+        # Newest last: keep=newest processes documents in reverse input order.
+        os.utime(corpus / name, (1_000_000 + 3600 * i, 1_000_000 + 3600 * i))
+    return corpus
+
+
+@pytest.mark.parametrize("keep", ["first", "newest"])
+def test_check_streams_the_same_summary_as_a_full_run(
+    tmp_path, capsys, monkeypatch, keep
+):
+    from preembed import Pipeline
+
+    corpus = _mixed_corpus(tmp_path)
+    flags = [str(corpus), "--keep", keep, "--on-error", "skip", "--chunk-size", "20"]
+    flags += ["--overlap", "2"]
+
+    def summaries(fmt):
+        main(["check", *flags, "--format", fmt, "--report", str(tmp_path / "r.json")])
+        full = capsys.readouterr().out
+        run = Pipeline.run
+        monkeypatch.setattr(Pipeline, "run", None)
+        try:
+            main(["check", *flags, "--format", fmt])
+        finally:
+            monkeypatch.setattr(Pipeline, "run", run)
+        return full, capsys.readouterr().out
+
+    full, streamed = (json.loads(out) for out in summaries("json"))
+    for summary in (full, streamed):
+        summary.pop("report", None)
+        summary["metrics"] = {
+            k: v for k, v in summary["metrics"].items() if not k.endswith("_seconds")
+        }
+    assert streamed == full
+    # Equal counts rank by input order, whichever order keep processes documents in.
+    assert list(full["warning_counts"]) == [
+        "too_short",
+        "low_information_density",
+        "boilerplate",
+    ]
+    assert any(
+        w.startswith("skipped_failed_documents") for w in full["pipeline_warnings"]
+    )
+
+    full_text, streamed_text = summaries("text")
+
+    def lines(text):
+        skip = ("time:", "report written")
+        return [
+            line for line in text.splitlines() if line and not line.startswith(skip)
+        ]
+
+    assert lines(streamed_text) == lines(full_text)
+
+
+@pytest.mark.parametrize("dedupe", [[], ["--no-dedupe"]])
+def test_check_flags_wordless_repeats_across_batches_like_a_full_run(
+    tmp_path, capsys, monkeypatch, dedupe
+):
+    import preembed.cli as cli
+
+    corpus = tmp_path / "wordless"
+    corpus.mkdir()
+    for i in range(6):
+        (corpus / f"d{i}.md").write_text(PROSE.replace("Vector", f"Topic{i}"))
+    # Dedupe keeps chunks without words; run() flags both as duplicate_likelihood.
+    (corpus / "a0.md").write_text("---\n\n***")
+    (corpus / "z9.md").write_text("* * *")
+    monkeypatch.setattr(cli, "_CHECK_BATCH_SIZE", 2)
+
+    streamed = _check_json(corpus, capsys, dedupe)
+    full = _check_json(corpus, capsys, [*dedupe, "--report", str(tmp_path / "r.json")])
+
+    assert streamed == full
+    assert full["warning_counts"]["duplicate_likelihood"] >= 2
+
+
+def _check_json(corpus, capsys, extra):
+    main(["check", str(corpus), "--format", "json", "--frontmatter", "keep", *extra])
+    result = json.loads(capsys.readouterr().out)
+    result.pop("report", None)
+    result["metrics"] = {
+        k: v for k, v in result["metrics"].items() if not k.endswith("_seconds")
+    }
+    return result

@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import heapq
 import json
 import logging
+import math
+import os
+import re
 import sys
 from collections import Counter
 from dataclasses import asdict, replace
@@ -16,8 +20,24 @@ from . import __version__
 from ._config import load_function
 from .compare import compare as compare_retrieval
 from .compare import load_queries
-from .pipeline import KEEP_POLICIES, KeepPolicy, Pipeline, _is_supported_text_file
-from .types import Chunk, DuplicateInfo, PipelineResult, ScoreConfig, Tokenizer
+from .text import score_chunks
+from .pipeline import (
+    KEEP_POLICIES,
+    KeepPolicy,
+    Pipeline,
+    _add_metrics,
+    _failed_warning,
+    _is_supported_text_file,
+)
+from .types import (
+    Chunk,
+    DocumentError,
+    DuplicateInfo,
+    PipelineMetrics,
+    PipelineResult,
+    ScoreConfig,
+    Tokenizer,
+)
 
 EXIT_OK = 0
 EXIT_THRESHOLD = 1
@@ -27,6 +47,10 @@ _WORST_CHUNK_COUNT = 5
 _PREVIEW_CHARS = 80
 _TOP_WARNING_COUNT = 5
 _NEAR_DUPLICATE_COUNT = 5
+# Documents per pipeline.stream() batch in `check` without --report.
+_CHECK_BATCH_SIZE = 100
+# Letters, digits and "_" survive normalization for dedupe; chunks with none may repeat.
+_WORD_CHARACTER = re.compile(r"\w")
 _SCORE_PRESETS: dict[str, Callable[[], ScoreConfig]] = {
     "default": ScoreConfig.default,
     "code": ScoreConfig.code,
@@ -456,8 +480,16 @@ def _usage_error(message: str) -> int:
 
 
 def _run_check(args: argparse.Namespace, pipeline: Pipeline) -> int:
-    result = pipeline.run(str(args.source))
-    summary = _summarize(result, min_score=args.min_score)
+    if args.report:
+        # The report lists every chunk, so the whole result is needed.
+        result = pipeline.run(str(args.source))
+        summary = _summarize(result, min_score=args.min_score)
+    elif not pipeline.dedupe:
+        # Streamed batches flag duplicate_likelihood only against earlier batches;
+        # without dedupe that differs from run() for every repeated chunk.
+        summary = _summarize(pipeline.run(str(args.source)), min_score=args.min_score)
+    else:
+        summary = _stream_summary(pipeline, str(args.source), min_score=args.min_score)
     summary["source"] = str(args.source)
     summary["keep"] = (
         pipeline.keep if isinstance(pipeline.keep, str) else (args.keep or "custom")
@@ -494,14 +526,7 @@ def _summarize(result: PipelineResult, *, min_score: float) -> dict[str, Any]:
     )
     low_quality_ratio = low_quality / len(chunks) if chunks else 0.0
     warning_counts = Counter(w for chunk in chunks for w in chunk.warnings)
-    worst = sorted(
-        chunks,
-        key=lambda c: (
-            c.score if c.score is not None else 1.0,
-            c.source_document or "",
-            c.chunk_index if c.chunk_index is not None else 0,
-        ),
-    )[:_WORST_CHUNK_COUNT]
+    worst = sorted(chunks, key=_worst_key)[:_WORST_CHUNK_COUNT]
     return {
         "source": None,
         "documents": stats.total_documents,
@@ -529,6 +554,170 @@ def _summarize(result: PipelineResult, *, min_score: float) -> dict[str, Any]:
         "worst_chunks": [_chunk_summary(chunk) for chunk in worst],
         "metrics": asdict(result.metrics),
     }
+
+
+def _stream_summary(
+    pipeline: Pipeline, source: str, *, min_score: float
+) -> dict[str, Any]:
+    """_summarize(pipeline.run(source)), from batches with bounded memory.
+
+    Totals add up across batches; the listed examples are kept in small heaps; and
+    whatever depends on document order (warning ties, failures) follows input
+    order, which with a keep policy is not the order stream() processes documents.
+    """
+    metrics = PipelineMetrics()
+    warnings: list[str] = []
+    failures: list[DocumentError] = []
+    superseded: dict[str, str] = {}
+    kinds: Counter[str] = Counter()
+    duplicate_count = 0
+    near: list[DuplicateInfo] = []
+    worst: list[Chunk] = []
+    chunk_count = words = low_quality = 0
+    sizes: Counter[int] = Counter()
+    warning_counts: Counter[str] = Counter()
+    # Where each chunk warning first occurs in input order: ties rank by it.
+    first_seen: dict[str, tuple[list[str], int]] = {}
+    # The first chunk without words, and whether a later batch repeated one.
+    wordless: Chunk | None = None
+    repeated_later = False
+
+    def count(chunk: Chunk, sign: int) -> None:
+        nonlocal low_quality
+        if chunk.score is not None and chunk.score < min_score:
+            low_quality += sign
+        for warning in chunk.warnings:
+            warning_counts[warning] += sign
+            position = (_input_order(chunk.source_document), chunk.chunk_index or 0)
+            if warning not in first_seen or position < first_seen[warning]:
+                first_seen[warning] = position
+
+    for batch in pipeline.stream(source, batch_size=_CHECK_BATCH_SIZE):
+        _add_metrics(metrics, batch.metrics)
+        warnings.extend(
+            w
+            for w in batch.warnings
+            if w != "all_chunks_duplicate"
+            and not w.startswith("skipped_failed_documents:")
+        )
+        failures.extend(batch.errors)
+        superseded.update(batch.superseded)
+        kinds.update(d.kind for d in batch.duplicates)
+        duplicate_count += len(batch.duplicates)
+        near = heapq.nsmallest(
+            _NEAR_DUPLICATE_COUNT,
+            near + [d for d in batch.duplicates if d.kind == "near_duplicate"],
+            key=lambda d: (d.similarity, d.removed.source_document),
+        )
+        worst = heapq.nsmallest(
+            _WORST_CHUNK_COUNT, worst + batch.scored_chunks, key=_worst_key
+        )
+        for chunk in batch.scored_chunks:
+            chunk_count += 1
+            words += len(chunk.text.split())
+            sizes[len(chunk.text)] += 1
+            flagged = "duplicate_likelihood" in chunk.warnings
+            if wordless is None and not _WORD_CHARACTER.search(chunk.text):
+                if flagged or _normalizes_to_empty(pipeline, chunk.text):
+                    wordless = chunk
+            elif flagged and wordless is not None:
+                repeated_later = True
+            count(chunk, 1)
+    if wordless is not None and repeated_later:
+        if "duplicate_likelihood" not in wordless.warnings:
+            # Deduped chunks repeat only when they have no words (dedupe skips those),
+            # and run() flags every such copy; a stream cannot flag the first copy
+            # before a later batch repeats it, so score that one chunk as run() does.
+            rescored = score_chunks(
+                [wordless.text, wordless.text],
+                tokenizer=pipeline.tokenizer,
+                config=pipeline.score_config,
+            )[0]
+            fixed = replace(
+                wordless,
+                tokens=rescored.tokens,
+                score=rescored.score,
+                warnings=rescored.warnings,
+            )
+            count(wordless, -1)
+            count(fixed, 1)
+            worst = heapq.nsmallest(
+                _WORST_CHUNK_COUNT,
+                [c for c in worst if c is not wordless] + [fixed],
+                key=_worst_key,
+            )
+    failures.sort(key=lambda failure: _input_order(failure.name))
+    if failures:
+        warnings.append(_failed_warning(failures))
+    if not chunk_count:
+        warnings.append("no_chunks_created")
+
+    produced = chunk_count + duplicate_count
+    metrics.output_chunks = chunk_count
+    metrics.dedupe_removal_rate = duplicate_count / produced if produced else 0.0
+    if chunk_count:
+        metrics.chunk_chars_min = min(sizes)
+        metrics.chunk_chars_max = max(sizes)
+        metrics.chunk_chars_mean = (
+            sum(size * count for size, count in sizes.items()) / chunk_count
+        )
+        metrics.chunk_chars_p50 = _nearest_rank(sizes, 0.50, chunk_count)
+        metrics.chunk_chars_p95 = _nearest_rank(sizes, 0.95, chunk_count)
+    top_warnings = sorted(
+        (w for w in warning_counts if warning_counts[w] > 0),
+        key=lambda w: (-warning_counts[w], first_seen[w]),
+    )[:_TOP_WARNING_COUNT]
+    return {
+        "source": None,
+        "documents": metrics.input_documents - len(superseded) - len(failures),
+        "chunks": chunk_count,
+        "average_chunk_size": words / chunk_count if chunk_count else 0.0,
+        "duplicate_ratio": duplicate_count / produced if produced else 0.0,
+        "low_quality_count": low_quality,
+        "low_quality_ratio": low_quality / chunk_count if chunk_count else 0.0,
+        "warning_counts": {w: warning_counts[w] for w in top_warnings},
+        "pipeline_warnings": warnings,
+        "superseded_documents": len(superseded),
+        "superseded_examples": [
+            {"skipped": old, "kept": new}
+            for old, new in sorted(superseded.items())[:_NEAR_DUPLICATE_COUNT]
+        ],
+        "duplicates": dict(kinds),
+        "near_duplicates": [_duplicate_summary(d) for d in near],
+        "worst_chunks": [_chunk_summary(chunk) for chunk in worst],
+        "metrics": asdict(metrics),
+    }
+
+
+def _normalizes_to_empty(pipeline: Pipeline, text: str) -> bool:
+    # "---" normalizes to empty text, so the two count as repeats only if text does.
+    scored = score_chunks(
+        [text, "---"], tokenizer=pipeline.tokenizer, config=pipeline.score_config
+    )
+    return "duplicate_likelihood" in scored[0].warnings
+
+
+def _worst_key(chunk: Chunk) -> tuple[float, str, int]:
+    return (
+        chunk.score if chunk.score is not None else 1.0,
+        chunk.source_document or "",
+        chunk.chunk_index if chunk.chunk_index is not None else 0,
+    )
+
+
+def _input_order(name: str | None) -> list[str]:
+    # Folder documents are listed in path order, compared component by component.
+    return os.path.normcase(name or "").split(os.sep)
+
+
+def _nearest_rank(sizes: Counter[int], fraction: float, total: int) -> int:
+    rank = math.ceil(fraction * total)
+    seen = 0
+    for size in sorted(sizes):
+        seen += sizes[size]
+        if seen >= rank:
+            return size
+    raise AssertionError("rank beyond total")
 
 
 def _duplicate_summary(duplicate: DuplicateInfo) -> dict[str, Any]:

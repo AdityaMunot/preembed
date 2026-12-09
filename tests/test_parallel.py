@@ -205,3 +205,52 @@ def test_arun_keeps_event_loop_responsive_during_score_rules():
     # Holding the GIL for the scan would stall the loop for about the whole scoring.
     assert result.metrics.score_seconds > 0.05
     assert longest_gap < result.metrics.score_seconds / 2
+
+
+def test_small_documents_are_processed_in_groups(tmp_path):
+    for i in range(32):
+        (tmp_path / f"d{i:02}.md").write_text(f"Document {i}. {TEXT}")
+    threads = {}
+
+    def read(path):
+        threads[path.name] = threading.current_thread()
+        time.sleep(0.001)
+        return path.read_text()
+
+    result = Pipeline(readers={".md": read}, max_workers=2).run(str(tmp_path))
+
+    # 32 tiny documents over 2 workers: jobs of 8 consecutive documents, one thread
+    # each, still spread over every worker.
+    names = sorted(threads)
+    groups = [{threads[n] for n in names[i : i + 8]} for i in range(0, 32, 8)]
+    assert all(len(group) == 1 for group in groups)
+    assert len(set().union(*groups)) == 2
+    assert result.stats.total_documents == 32
+
+
+def test_stream_reuses_one_thread_pool_and_shuts_it_down(tmp_path, monkeypatch):
+    import concurrent.futures
+
+    import preembed.pipeline as pipeline_module
+
+    source = _corpus(tmp_path)
+    # Strong references: shutdown must not depend on the pool being collected.
+    pools = []
+
+    class RecordingPool(concurrent.futures.ThreadPoolExecutor):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            pools.append(self)
+
+    monkeypatch.setattr(pipeline_module, "ThreadPoolExecutor", RecordingPool)
+    results = list(_pipeline(max_workers=2).stream(source, batch_size=3))
+    assert len(results) == 3
+    assert len(pools) == 1 and pools[0]._shutdown
+
+    batches = _pipeline(max_workers=2).stream(source, batch_size=3)
+    next(batches)
+    assert not pools[1]._shutdown
+    batches.close()
+
+    assert pools[1]._shutdown
+    assert not any(thread.is_alive() for thread in pools[1]._threads)
