@@ -4,12 +4,74 @@ use std::collections::{HashMap, HashSet};
 use crate::dedupe::normalize_for_dedupe;
 use crate::fasthash::FnvBuildHasher;
 
-const LENGTH_WEIGHT: f64 = 0.30;
-const DENSITY_WEIGHT: f64 = 0.30;
-const DUPLICATE_WEIGHT: f64 = 0.20;
-const STRUCTURE_WEIGHT: f64 = 0.20;
-const DUPLICATE_PENALTY_SCORE: f64 = 0.35;
-const BOILERPLATE_TERM_THRESHOLD: usize = 4;
+/// Tunable scoring parameters. `Default` reproduces the built-in scorer exactly.
+#[derive(Debug, Clone)]
+pub struct ScoreConfig {
+    pub length_weight: f64,
+    pub density_weight: f64,
+    pub duplicate_weight: f64,
+    pub structure_weight: f64,
+    /// Duplicate component score for a chunk whose normalized text appears more than once.
+    pub duplicate_score: f64,
+    pub too_short_below: usize,
+    pub too_long_above: usize,
+    pub ideal_min: usize,
+    pub ideal_max: usize,
+    pub low_density_threshold: f64,
+    /// Terms (lowercase; use `set_boilerplate_terms`); a chunk is boilerplate when enough of them appear in it.
+    pub boilerplate_terms: Vec<String>,
+    pub boilerplate_min_matches: usize,
+    pub boilerplate_penalty: f64,
+    pub duplicate_penalty: f64,
+    pub low_density_penalty: f64,
+    pub length_penalty: f64,
+}
+
+impl ScoreConfig {
+    pub fn set_boilerplate_terms<I, S>(&mut self, terms: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.boilerplate_terms = terms
+            .into_iter()
+            .map(|term| term.as_ref().to_lowercase())
+            .collect();
+    }
+}
+
+impl Default for ScoreConfig {
+    fn default() -> Self {
+        Self {
+            length_weight: 0.30,
+            density_weight: 0.30,
+            duplicate_weight: 0.20,
+            structure_weight: 0.20,
+            duplicate_score: 0.35,
+            too_short_below: 20,
+            too_long_above: 900,
+            ideal_min: 80,
+            ideal_max: 700,
+            low_density_threshold: 0.45,
+            boilerplate_terms: [
+                "home",
+                "login",
+                "sign in",
+                "privacy policy",
+                "terms of service",
+                "contact",
+                "copyright",
+            ]
+            .map(String::from)
+            .to_vec(),
+            boilerplate_min_matches: 4,
+            boilerplate_penalty: 0.25,
+            duplicate_penalty: 0.15,
+            low_density_penalty: 0.15,
+            length_penalty: 0.05,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct ScoredChunk {
@@ -20,6 +82,10 @@ pub struct ScoredChunk {
 }
 
 pub fn score_chunks(chunks: &[String]) -> Vec<ScoredChunk> {
+    score_chunks_with(chunks, &ScoreConfig::default())
+}
+
+pub fn score_chunks_with(chunks: &[String], config: &ScoreConfig) -> Vec<ScoredChunk> {
     let normalized_cache: Vec<String> = chunks
         .iter()
         .map(|chunk| normalize_for_dedupe(chunk))
@@ -32,7 +98,7 @@ pub fn score_chunks(chunks: &[String]) -> Vec<ScoredChunk> {
     chunks
         .iter()
         .zip(normalized_cache.iter())
-        .map(|(chunk, normalized)| score_chunk(chunk, normalized, &normalized_counts))
+        .map(|(chunk, normalized)| score_chunk(chunk, normalized, &normalized_counts, config))
         .collect()
 }
 
@@ -40,29 +106,30 @@ fn score_chunk(
     chunk: &str,
     normalized: &str,
     normalized_counts: &HashMap<&str, usize, FnvBuildHasher>,
+    config: &ScoreConfig,
 ) -> ScoredChunk {
     let words: Vec<&str> = chunk.split_whitespace().collect();
     let token_count = words.len();
     let mut warnings = Vec::new();
 
-    let length_score = length_score(token_count);
+    let length_score = length_score(token_count, config);
     let density_score = information_density_score(&words);
     let structure_score = structure_score(chunk);
 
     let duplicate_score = if normalized_counts.get(normalized).copied().unwrap_or(0) > 1 {
-        DUPLICATE_PENALTY_SCORE
+        config.duplicate_score
     } else {
         1.0
     };
-    let is_boilerplate = looks_like_boilerplate(chunk);
+    let is_boilerplate = looks_like_boilerplate(chunk, config);
 
-    if token_count < 20 {
+    if token_count < config.too_short_below {
         warnings.push("too_short".to_string());
     }
-    if token_count > 900 {
+    if token_count > config.too_long_above {
         warnings.push("too_long".to_string());
     }
-    if density_score < 0.45 {
+    if density_score < config.low_density_threshold {
         warnings.push("low_information_density".to_string());
     }
     if duplicate_score < 1.0 {
@@ -72,12 +139,12 @@ fn score_chunk(
         warnings.push("boilerplate".to_string());
     }
 
-    let raw_score = length_score * LENGTH_WEIGHT
-        + density_score * DENSITY_WEIGHT
-        + duplicate_score * DUPLICATE_WEIGHT
-        + structure_score * STRUCTURE_WEIGHT;
-    let score =
-        ((raw_score - warning_penalty(&warnings)).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
+    let raw_score = length_score * config.length_weight
+        + density_score * config.density_weight
+        + duplicate_score * config.duplicate_weight
+        + structure_score * config.structure_weight;
+    let score = ((raw_score - warning_penalty(&warnings, config)).clamp(0.0, 1.0) * 1000.0).round()
+        / 1000.0;
 
     ScoredChunk {
         text: chunk.to_string(),
@@ -87,18 +154,18 @@ fn score_chunk(
     }
 }
 
-fn length_score(token_count: usize) -> f64 {
+fn length_score(token_count: usize, config: &ScoreConfig) -> f64 {
     if token_count == 0 {
         return 0.0;
     }
-    if (80..=700).contains(&token_count) {
+    if (config.ideal_min..=config.ideal_max).contains(&token_count) {
         return 1.0;
     }
-    if token_count < 80 {
-        return (token_count as f64 / 80.0).max(0.2);
+    if token_count < config.ideal_min {
+        return (token_count as f64 / config.ideal_min as f64).max(0.2);
     }
 
-    (1.0 - ((token_count - 700) as f64 / 700.0)).max(0.2)
+    (1.0 - ((token_count - config.ideal_max) as f64 / config.ideal_max as f64)).max(0.2)
 }
 
 fn information_density_score(words: &[&str]) -> f64 {
@@ -166,33 +233,25 @@ fn has_list_marker(chunk: &str) -> bool {
     })
 }
 
-fn looks_like_boilerplate(chunk: &str) -> bool {
+fn looks_like_boilerplate(chunk: &str, config: &ScoreConfig) -> bool {
     let normalized = chunk.to_lowercase();
-    let terms = [
-        "home",
-        "login",
-        "sign in",
-        "privacy policy",
-        "terms of service",
-        "contact",
-        "copyright",
-    ];
-    let matches = terms
+    let matches = config
+        .boilerplate_terms
         .iter()
-        .filter(|term| normalized.contains(**term))
+        .filter(|term| normalized.contains(term.as_str()))
         .count();
 
-    matches >= BOILERPLATE_TERM_THRESHOLD
+    matches >= config.boilerplate_min_matches
 }
 
-fn warning_penalty(warnings: &[String]) -> f64 {
+fn warning_penalty(warnings: &[String], config: &ScoreConfig) -> f64 {
     warnings
         .iter()
         .map(|warning| match warning.as_str() {
-            "boilerplate" => 0.25,
-            "duplicate_likelihood" => 0.15,
-            "low_information_density" => 0.15,
-            "too_short" | "too_long" => 0.05,
+            "boilerplate" => config.boilerplate_penalty,
+            "duplicate_likelihood" => config.duplicate_penalty,
+            "low_information_density" => config.low_density_penalty,
+            "too_short" | "too_long" => config.length_penalty,
             _ => 0.0,
         })
         .sum()
@@ -232,7 +291,72 @@ mod equivalence {
 
 #[cfg(test)]
 mod tests {
-    use super::score_chunks;
+    use super::{score_chunks, score_chunks_with, ScoreConfig};
+
+    fn words(count: usize) -> String {
+        (0..count)
+            .map(|i| format!("distinctword{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    #[test]
+    fn default_config_matches_plain_scoring() {
+        let chunks = vec![
+            words(10),
+            words(100),
+            words(10),
+            "Home Login Contact Copyright".into(),
+        ];
+        let plain = score_chunks(&chunks);
+        let configured = score_chunks_with(&chunks, &ScoreConfig::default());
+        for (a, b) in plain.iter().zip(&configured) {
+            assert_eq!(a.score.to_bits(), b.score.to_bits());
+            assert_eq!(a.warnings, b.warnings);
+        }
+    }
+
+    #[test]
+    fn length_thresholds_drive_warnings() {
+        let chunks = [words(30)];
+        assert!(score_chunks(&chunks)[0].warnings.is_empty());
+
+        let config = ScoreConfig {
+            too_short_below: 50,
+            too_long_above: 25,
+            ..ScoreConfig::default()
+        };
+        let warnings = &score_chunks_with(&chunks, &config)[0].warnings;
+        assert!(warnings.contains(&"too_short".to_string()));
+        assert!(warnings.contains(&"too_long".to_string()));
+    }
+
+    #[test]
+    fn weights_change_the_blend() {
+        let chunks = [words(100)];
+        let config = ScoreConfig {
+            length_weight: 0.0,
+            density_weight: 0.0,
+            duplicate_weight: 0.0,
+            structure_weight: 1.0,
+            ..ScoreConfig::default()
+        };
+        // No heading, list, or code fence: structure component is 0.75.
+        assert_eq!(score_chunks_with(&chunks, &config)[0].score, 0.75);
+    }
+
+    #[test]
+    fn custom_boilerplate_terms_are_case_insensitive() {
+        let chunks = [format!("{} Alpha BETA", words(40))];
+        let mut config = ScoreConfig::default();
+        config.set_boilerplate_terms(["ALPHA", "beta"]);
+        config.boilerplate_min_matches = 2;
+        let warnings = &score_chunks_with(&chunks, &config)[0].warnings;
+        assert!(warnings.contains(&"boilerplate".to_string()));
+        assert!(!score_chunks(&chunks)[0]
+            .warnings
+            .contains(&"boilerplate".to_string()));
+    }
 
     #[test]
     fn scores_well_structured_chunk_above_warning_heavy_examples() {

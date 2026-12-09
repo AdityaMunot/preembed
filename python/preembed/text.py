@@ -7,11 +7,12 @@ from bisect import bisect_left, bisect_right
 from itertools import accumulate
 import re
 import unicodedata
+from dataclasses import asdict
 from typing import Any
 from collections.abc import Callable, Iterable
 
 from . import preembed_core as _core
-from .types import Chunk, DedupeResult, Scorer, Tokenizer
+from .types import Chunk, DedupeResult, ScoreConfig, Scorer, Tokenizer
 
 
 class PreembedError(RuntimeError):
@@ -783,16 +784,23 @@ def _validate_chunk_iterable(chunks, function_name: str) -> list[str]:
 
 
 def score_chunks(
-    chunks: Iterable[str], *, tokenizer: Tokenizer | None = None
+    chunks: Iterable[str],
+    *,
+    tokenizer: Tokenizer | None = None,
+    config: ScoreConfig | None = None,
 ) -> list[Chunk]:
     """Score chunk quality and attach warning labels.
 
     ``Chunk.tokens`` is a whitespace word count unless ``tokenizer`` is given, in which
-    case it is the tokenizer's token count.
+    case it is the tokenizer's token count. ``config`` tunes the built-in scorer; the
+    default reproduces the standard scores.
     """
     chunk_texts = _validate_chunk_iterable(chunks, "score_chunks")
     if tokenizer is not None and not callable(tokenizer):
         raise TypeError("tokenizer must be callable.")
+    if config is not None and not isinstance(config, ScoreConfig):
+        raise TypeError("config must be a ScoreConfig.")
+    params = asdict(config) if config is not None else None
 
     scored = [
         Chunk(
@@ -802,7 +810,7 @@ def score_chunks(
             warnings=item["warnings"],
         )
         for item in _native_call(
-            _core.score_chunks, chunk_texts, context="score_chunks"
+            _core.score_chunks, chunk_texts, params, context="score_chunks"
         )
     ]
 

@@ -112,6 +112,7 @@ One unreadable file aborts a run by default. `Pipeline(on_error="skip")` (`--on-
 | Remove site-specific boilerplate | `register_cleaner(r"Page \d+ of \d+")` (Rust regex, compiled once) |
 | Penalize or label content | `register_score_rule(r"(?i)cookie policy", -0.3, warning="boilerplate")` |
 | Add your own quality signal | `@register_scorer("relevance", weight=0.15)` on a `str -> float` function |
+| Tune scoring weights, length limits, or boilerplate terms | `Pipeline(score_config=ScoreConfig(length_weight=0.4, ...))` or `ScoreConfig().with_extra_boilerplate(["subscribe"])`; defaults match the built-in scores |
 | LangChain or LlamaIndex | `PreembedTextSplitter`, `PreembedDocumentTransformer`, `PreembedNodeParser`, `PreembedFilter`; see [docs/integrations.md](https://github.com/AdityaMunot/preembed/blob/main/docs/integrations.md) |
 
 Without a tokenizer, sizes are whitespace-separated words. With one, every chunk is verified to fit the token budget.

@@ -187,11 +187,79 @@ fn duplicate_metadata_to_py(
     Ok(output.into_any().unbind())
 }
 
-#[pyfunction]
-fn score_chunks(py: Python<'_>, chunks: Vec<String>) -> PyResult<Py<PyAny>> {
-    let output = PyList::empty(py);
+/// Scoring parameters as passed from Python (a dict keyed by `ScoreConfig` field names).
+#[derive(FromPyObject)]
+struct ScoreParams {
+    #[pyo3(item)]
+    length_weight: f64,
+    #[pyo3(item)]
+    density_weight: f64,
+    #[pyo3(item)]
+    duplicate_weight: f64,
+    #[pyo3(item)]
+    structure_weight: f64,
+    #[pyo3(item)]
+    duplicate_score: f64,
+    #[pyo3(item)]
+    too_short_below: usize,
+    #[pyo3(item)]
+    too_long_above: usize,
+    #[pyo3(item)]
+    ideal_min: usize,
+    #[pyo3(item)]
+    ideal_max: usize,
+    #[pyo3(item)]
+    low_density_threshold: f64,
+    #[pyo3(item)]
+    boilerplate_terms: Vec<String>,
+    #[pyo3(item)]
+    boilerplate_min_matches: usize,
+    #[pyo3(item)]
+    boilerplate_penalty: f64,
+    #[pyo3(item)]
+    duplicate_penalty: f64,
+    #[pyo3(item)]
+    low_density_penalty: f64,
+    #[pyo3(item)]
+    length_penalty: f64,
+}
 
-    for scored in score::score_chunks(&chunks) {
+impl From<ScoreParams> for score::ScoreConfig {
+    fn from(params: ScoreParams) -> Self {
+        let mut config = Self {
+            length_weight: params.length_weight,
+            density_weight: params.density_weight,
+            duplicate_weight: params.duplicate_weight,
+            structure_weight: params.structure_weight,
+            duplicate_score: params.duplicate_score,
+            too_short_below: params.too_short_below,
+            too_long_above: params.too_long_above,
+            ideal_min: params.ideal_min,
+            ideal_max: params.ideal_max,
+            low_density_threshold: params.low_density_threshold,
+            boilerplate_min_matches: params.boilerplate_min_matches,
+            boilerplate_penalty: params.boilerplate_penalty,
+            duplicate_penalty: params.duplicate_penalty,
+            low_density_penalty: params.low_density_penalty,
+            length_penalty: params.length_penalty,
+            ..Self::default()
+        };
+        config.set_boilerplate_terms(&params.boilerplate_terms);
+        config
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (chunks, config=None))]
+fn score_chunks(
+    py: Python<'_>,
+    chunks: Vec<String>,
+    config: Option<ScoreParams>,
+) -> PyResult<Py<PyAny>> {
+    let output = PyList::empty(py);
+    let config = config.map(score::ScoreConfig::from).unwrap_or_default();
+
+    for scored in score::score_chunks_with(&chunks, &config) {
         let item = PyDict::new(py);
         item.set_item("text", scored.text)?;
         item.set_item("tokens", scored.tokens)?;
