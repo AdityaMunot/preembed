@@ -108,6 +108,15 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
             "the one --keep prefers is processed"
         ),
     )
+    parser.add_argument(
+        "--on-error",
+        choices=("raise", "skip"),
+        default="raise",
+        help=(
+            "what to do when a document cannot be read or processed: stop "
+            "(raise) or skip it with a warning (default: raise)"
+        ),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -227,6 +236,7 @@ def main(argv: list[str] | None = None) -> int:
         tokenizer=tokenizer,
         keep=keep,
         group=group,
+        on_error="collect" if args.on_error == "skip" else "raise",
     )
     try:
         if args.command == "check":
@@ -504,6 +514,12 @@ def _run_export(args: argparse.Namespace, pipeline: Pipeline) -> int:
         for batch in pipeline.stream(str(args.source), batch_size=50):
             for warning in batch.warnings:
                 print(f"preembed: warning: {warning}", file=sys.stderr)
+            for error in batch.errors:
+                print(
+                    f"preembed: warning: skipped {error.name}: "
+                    f"{error.error_type}: {error.message}",
+                    file=sys.stderr,
+                )
             superseded += len(batch.superseded)
             for chunk in batch.scored_chunks:
                 if (

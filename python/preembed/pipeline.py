@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .text import (
+    PreembedError,
     _closes_fence,
     _fence_open,
     chunk_spans,
@@ -22,6 +23,7 @@ from .text import (
 from .types import (
     Chunk,
     ChunkMetadata,
+    DocumentError,
     DocumentInfo,
     DuplicateInfo,
     PipelineResult,
@@ -33,6 +35,10 @@ ProgressCallback = Callable[[str, int, int], None]  # (stage, current, total)
 # "first", "newest", "oldest", or a function DocumentInfo -> sort key (highest wins).
 KeepPolicy = str | Callable[[DocumentInfo], Any]
 KEEP_POLICIES = ("first", "newest", "oldest")
+ON_ERROR_MODES = ("raise", "skip", "collect")
+# Failures confined to one document: reading it, or cleaning and chunking it.
+_DOCUMENT_ERRORS = (OSError, PreembedError, ValueError)
+_FAILED_NAME_EXAMPLES = 3
 # DocumentInfo -> key; documents sharing a non-None key are versions of one document.
 GroupFunction = Callable[[DocumentInfo], Hashable | None]
 
@@ -86,6 +92,10 @@ class Pipeline:
     # (e.g. one page across release folders). Only the version `keep` prefers is
     # processed; the others are skipped whole and listed in result.superseded.
     group: GroupFunction | None = None
+    # What a failing document (unreadable file, native core error) does: "raise"
+    # aborts the run, "skip" drops it with a warning, "collect" also records it in
+    # result.errors.
+    on_error: str = "raise"
 
     def run(
         self,
@@ -109,13 +119,18 @@ class Pipeline:
         all_chunks: list[str] = []
         all_metadata: list[ChunkMetadata] = []
         chunk_document: list[int] = []
+        failures: list[DocumentError] = []
 
         for doc_index, document in enumerate(documents):
             if progress:
                 progress("clean", doc_index + 1, len(documents))
-            chunks, metadata = self._chunk(
-                document.name, self._prepare(document.read())
-            )
+            try:
+                chunks, metadata = self._chunk(
+                    document.name, self._prepare(document.read())
+                )
+            except _DOCUMENT_ERRORS as exc:
+                self._handle_failure(document.name, exc, failures)
+                continue
             all_chunks.extend(chunks)
             all_metadata.extend(metadata)
             chunk_document.extend([doc_index] * len(chunks))
@@ -166,13 +181,15 @@ class Pipeline:
         )
 
         stats = PipelineStats(
-            total_documents=len(documents),
+            total_documents=len(documents) - len(failures),
             total_chunks=len(all_chunks),
             average_chunk_size=average_chunk_size,
             duplicate_ratio=duplicate_ratio,
             low_quality_chunk_count=low_quality_count,
         )
 
+        if failures:
+            warnings.append(_failed_warning(failures))
         if not all_chunks:
             warnings.append("no_chunks_created")
 
@@ -184,6 +201,7 @@ class Pipeline:
             warnings=warnings,
             duplicates=duplicates,
             superseded=superseded,
+            errors=failures if self.on_error == "collect" else [],
         )
 
     def stream(
@@ -220,6 +238,7 @@ class Pipeline:
 
         # Reported on the first yielded batch, or alone if no batch produces chunks.
         pending_warnings = _skipped_warnings(skipped)
+        pending_failures: list[DocumentError] = []
         ranks, pending_superseded, selected = self._apply_keep(
             [_file_info(doc_name(f), f) for f in file_list], pending_warnings
         )
@@ -241,12 +260,19 @@ class Pipeline:
             batch_chunks: list[str] = []
             batch_metadata: list[ChunkMetadata] = []
             batch_duplicates: list[DuplicateInfo] = []
+            batch_failures: list[DocumentError] = []
 
             for i, file_path in enumerate(batch_files):
                 if progress:
                     progress("clean", batch_start + i + 1, total_files)
-                text = _read_text_file(file_path)
-                chunks, metadata = self._chunk(doc_name(file_path), self._prepare(text))
+                try:
+                    text = _read_text_file(file_path)
+                    chunks, metadata = self._chunk(
+                        doc_name(file_path), self._prepare(text)
+                    )
+                except _DOCUMENT_ERRORS as exc:
+                    self._handle_failure(doc_name(file_path), exc, batch_failures)
+                    continue
                 batch_chunks.extend(chunks)
                 batch_metadata.extend(metadata)
 
@@ -310,12 +336,19 @@ class Pipeline:
                 batch_chunks = dedupe_result.retained_chunks
 
             if produced_count == 0:
+                # Nothing to yield here, so the failures ride on a later result.
+                pending_failures.extend(batch_failures)
                 continue
+            batch_documents = len(batch_files) - len(batch_failures)
+            batch_failures = pending_failures + batch_failures
+            pending_failures = []
 
             # Ratio covers both cross-batch and within-batch removals.
             duplicate_ratio = (produced_count - len(batch_chunks)) / produced_count
             batch_warnings = [] if batch_chunks else ["all_chunks_duplicate"]
             batch_warnings = pending_warnings + batch_warnings
+            if batch_failures:
+                batch_warnings.append(_failed_warning(batch_failures))
             pending_warnings = []
             batch_superseded, pending_superseded = pending_superseded, {}
 
@@ -341,7 +374,7 @@ class Pipeline:
                 chunks=batch_chunks,
                 scored_chunks=scored_chunks,
                 stats=PipelineStats(
-                    total_documents=len(batch_files),
+                    total_documents=batch_documents,
                     total_chunks=len(batch_chunks),
                     average_chunk_size=average_chunk_size,
                     duplicate_ratio=duplicate_ratio,
@@ -351,8 +384,11 @@ class Pipeline:
                 warnings=batch_warnings,
                 duplicates=batch_duplicates,
                 superseded=batch_superseded,
+                errors=batch_failures if self.on_error == "collect" else [],
             )
 
+        if pending_failures:
+            pending_warnings.append(_failed_warning(pending_failures))
         if pending_warnings or pending_superseded:
             yield PipelineResult(
                 chunks=[],
@@ -367,7 +403,15 @@ class Pipeline:
                 chunk_metadata=[],
                 warnings=pending_warnings,
                 superseded=pending_superseded,
+                errors=pending_failures if self.on_error == "collect" else [],
             )
+
+    def _handle_failure(
+        self, name: str, exc: Exception, failures: list[DocumentError]
+    ) -> None:
+        if self.on_error == "raise":
+            raise
+        failures.append(DocumentError(name, type(exc).__name__, str(exc)))
 
     def _prepare(self, text: str) -> str:
         # Keep line structure so chunk_text can split on headings, paragraphs, and code fences.
@@ -418,6 +462,11 @@ class Pipeline:
             raise TypeError("keep must be a policy name or a callable")
         if self.group is not None and not callable(self.group):
             raise TypeError("group must be a callable or None")
+        if self.on_error not in ON_ERROR_MODES:
+            raise ValueError(
+                f"on_error must be one of {', '.join(ON_ERROR_MODES)}, "
+                f"got {self.on_error!r}"
+            )
 
     def _apply_keep(
         self, infos: list[DocumentInfo], warnings: list[str]
@@ -572,6 +621,15 @@ def _skipped_warnings(skipped: Counter[str]) -> list[str]:
         for suffix, count in skipped.most_common(_SKIPPED_SUFFIX_EXAMPLES)
     )
     return [f"skipped_unsupported_files: {skipped.total()} ({examples})"]
+
+
+def _failed_warning(failures: list[DocumentError]) -> str:
+    examples = ", ".join(
+        f"{failure.name}: {failure.error_type}"
+        for failure in failures[:_FAILED_NAME_EXAMPLES]
+    )
+    more = ", ..." if len(failures) > _FAILED_NAME_EXAMPLES else ""
+    return f"skipped_failed_documents: {len(failures)} ({examples}{more})"
 
 
 def _iter_files(root: Path, *, max_depth: int):
