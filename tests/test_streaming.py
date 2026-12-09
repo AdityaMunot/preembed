@@ -109,6 +109,16 @@ def test_stream_nonexistent_path():
         list(Pipeline().stream("/nonexistent/path/that/does/not/exist"))
 
 
+def test_stream_rejects_empty_path_instead_of_current_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    (tmp_path / "doc.md").write_text("A document in the working directory.")
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(ValueError, match="requires a file or directory path"):
+        list(Pipeline().stream(""))
+
+
 def test_stream_single_file(tmp_path: Path):
     f = tmp_path / "single.txt"
     f.write_text("Single file content for streaming " * 20, encoding="utf-8")

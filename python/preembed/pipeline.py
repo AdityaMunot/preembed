@@ -364,6 +364,9 @@ class Pipeline:
         # Whole-stream totals for the final log record.
         totals = PipelineMetrics()
         total_produced = 0
+        # Path("") means the current directory; an empty source names no path.
+        if not source:
+            raise ValueError("Pipeline.stream() requires a file or directory path")
         path = Path(source)
         if not path.exists():
             raise FileNotFoundError(f"source path does not exist: {source}")
