@@ -145,6 +145,9 @@ On a 2,000-document synthetic corpus, cleaning is about 7x faster than Beautiful
 
 preembed is pre-1.0 and changing quickly: a minor release can change chunk boundaries and cleaning output. Pin an exact version in production and check the [changelog](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md) before upgrading.
 
+Which names are stable and how deprecations work: [docs/API_STABILITY.md](https://github.com/AdityaMunot/preembed/blob/main/docs/API_STABILITY.md).
+Upgrade notes for each release, including when to re-index: [docs/MIGRATING.md](https://github.com/AdityaMunot/preembed/blob/main/docs/MIGRATING.md).
+
 ## Contributing
 
 See [CONTRIBUTING.md](https://github.com/AdityaMunot/preembed/blob/main/CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md).
