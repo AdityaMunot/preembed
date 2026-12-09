@@ -14,7 +14,7 @@ WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY rust ./rust
 COPY python ./python
-RUN maturin build --release --compatibility linux --out /dist
+RUN maturin build --profile dist --compatibility linux --out /dist
 
 FROM python:3.12-slim
 

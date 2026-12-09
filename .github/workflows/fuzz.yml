@@ -15,6 +15,7 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  CARGO_FUZZ_VERSION: "0.13.2"
 
 jobs:
   fuzz:
@@ -36,8 +37,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@nightly
 
+      # Compiling cargo-fuzz takes minutes; reuse the binary across runs.
+      - id: cargo-fuzz-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: cargo-fuzz-${{ runner.os }}-${{ env.CARGO_FUZZ_VERSION }}
+
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        if: steps.cargo-fuzz-cache.outputs.cache-hit != 'true'
+        run: cargo install cargo-fuzz --version ${{ env.CARGO_FUZZ_VERSION }} --locked
 
       - name: Fuzz ${{ matrix.target }}
         working-directory: rust
