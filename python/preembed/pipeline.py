@@ -18,7 +18,13 @@ from typing import Any, Protocol
 
 from . import preembed_core as _core
 from .frontmatter import HEAD_BYTES, frontmatter_time, split_frontmatter
-from .readers import DEFAULT_READERS, RECORD_READERS, Reader, read_text
+from .readers import (
+    DEFAULT_READERS,
+    RECORD_READERS,
+    Reader,
+    _escape_fence,
+    read_text,
+)
 from .text import (
     PreembedError,
     _closes_fence,
@@ -1025,7 +1031,9 @@ def _clean_records(text: str) -> str:
     cannot turn into a paragraph break that splits its record."""
     records = []
     for record in _RECORD_BREAK.split(text):
-        lines = [line for line in map(clean_text, record.split("\n")) if line]
+        # Cleaning can expose a fence marker (e.g. "<b></b>```"), so escape after it.
+        cleaned = map(clean_text, record.split("\n"))
+        lines = [_escape_fence(line) for line in cleaned if line]
         if lines:
             records.append("\n".join(lines))
     return "\n\n".join(records)

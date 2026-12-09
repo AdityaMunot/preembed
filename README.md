@@ -134,7 +134,7 @@ On the CLI: `--keep newest` or `--keep policy.py:release`, and `--group policy.p
 
 One unreadable file aborts a run by default. `Pipeline(on_error="skip")` (`--on-error skip` on the CLI) skips failing documents and adds a `skipped_failed_documents` warning; `on_error="collect"` also lists them in `result.errors` as `DocumentError(name, error_type, message)`. `stats.total_documents` counts only documents that were processed.
 
-`.csv` and `.tsv` files become one paragraph per row of `column: value` lines, and `.json` files one paragraph per top-level array item of `key.path[0]: value` lines, so chunks keep whole rows and their column names, and overlap repeats only whole records. Rows larger than `chunk_size` are still split. To read other file types, or replace a built-in reader, pass functions from `Path` to text; their errors follow `on_error`:
+`.csv` and `.tsv` files become one paragraph per row of `column: value` lines, and `.json` files one paragraph per top-level array item of `key.path[0]: value` lines, so chunks keep whole rows and their column names, and overlap repeats only whole records. Rows larger than `chunk_size` are still split. A line starting with ` ``` ` or `~~~` gets a leading `\` so it is not read as a code fence. To read other file types, or replace a built-in reader, pass functions from `Path` to text; their errors follow `on_error`:
 
 ```python
 Pipeline(readers={".eml": lambda path: parse_email(path.read_bytes())}).run("inbox/")

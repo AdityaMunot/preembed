@@ -264,3 +264,24 @@ def test_overlap_inside_an_oversized_record_is_kept(tmp_path):
         "two three four five",
         "four five six",
     ]
+
+
+@pytest.mark.parametrize("clean", [True, False])
+@pytest.mark.parametrize("suffix", [".csv", ".json"])
+def test_fence_like_field_names_do_not_split_records(tmp_path, suffix, clean):
+    if suffix == ".csv":
+        text = "name,~~~tag\nBob,a\nAlice,b"
+    else:
+        text = json.dumps(
+            [{"name": n, "```tag": t} for n, t in (("Bob", "a"), ("Alice", "b"))]
+        )
+    (tmp_path / f"tags{suffix}").write_text(text, encoding="utf-8")
+
+    result = Pipeline(
+        chunk_size=6, overlap=0, tokenizer=str.split, clean=clean, dedupe=False
+    ).run(str(tmp_path))
+
+    assert len(result.chunks) == 2
+    assert result.chunks[0].startswith("name: Bob\n\\")
+    assert result.chunks[1].startswith("name: Alice")
+    assert all(meta.code_language is None for meta in result.chunk_metadata)

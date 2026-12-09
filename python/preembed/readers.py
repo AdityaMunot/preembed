@@ -91,10 +91,18 @@ def _flatten(value: Any, path: str) -> Iterator[tuple[str, str]]:
 def _paragraphs(records: Iterator[Any]) -> str:
     blocks = []
     for record in records:
-        lines = [f"{key}: {value}" if key else value for key, value in record]
+        lines = [
+            _escape_fence(f"{key}: {value}" if key else value) for key, value in record
+        ]
         if lines:
             blocks.append("\n".join(lines))
     return "\n\n".join(blocks)
+
+
+def _escape_fence(line: str) -> str:
+    # A record line starting with ``` or ~~~ would open a Markdown code fence for the
+    # chunker; a leading backslash keeps it data.
+    return "\\" + line if line[:1] in ("`", "~") else line
 
 
 def _read_structured(path: Path) -> str:
