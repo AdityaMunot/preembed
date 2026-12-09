@@ -329,3 +329,16 @@ def test_html_report_size_bins_are_integer_ranges(tmp_path: Path):
         )
     ]
     assert ">1-0<" not in chart and ">1<" in chart and ">3<" in chart
+
+
+def test_html_report_size_bins_match_labels_and_describe_data():
+    from preembed.report import _size_section
+
+    def chunks(sizes):
+        return [{"tokens": n, "text": ""} for n in sizes]
+
+    two = _size_section(chunks([100, 101]))
+    three = _size_section(chunks([100, 103, 115]))
+
+    assert "100: 1; 101: 1" in two
+    assert "102-103: 1" in three and "114-115: 1" in three

@@ -130,10 +130,15 @@ def _bar_chart(
     plot_h = height - bottom - top
     slot = (width - 2 * left) / max(len(counts), 1)
     peak = max(counts, default=0) or 1
+    # Screen readers announce the SVG as one image, so its description carries the data.
+    description = "; ".join(f"{label}: {count}" for label, count in zip(labels, counts))
+    if marker is not None:
+        description += f"; low-quality threshold {_LOW_QUALITY_THRESHOLD}"
     parts = [
-        f'<svg role="img" aria-labelledby="{chart_id}" viewBox="0 0 {width} {height}" '
-        f'width="{width}" height="{height}">',
+        f'<svg role="img" aria-labelledby="{chart_id}" aria-describedby="{chart_id}-desc" '
+        f'viewBox="0 0 {width} {height}" width="{width}" height="{height}">',
         f'<title id="{chart_id}">{escape(title)}</title>',
+        f'<desc id="{chart_id}-desc">{escape(description)}</desc>',
         f'<line x1="{left}" y1="{top + plot_h}" x2="{width - left}" y2="{top + plot_h}" stroke="#888"/>',
     ]
     for i, (label, count) in enumerate(zip(labels, counts, strict=True)):
