@@ -2,6 +2,7 @@ import json
 
 import pytest
 from preembed import Pipeline
+from preembed import pipeline as pipeline_module
 from preembed.cli import main
 from preembed.compare import Query, baseline_chunks, compare, evaluate
 
@@ -28,9 +29,9 @@ def test_compare_removes_redundant_results_from_duplicated_corpus(tmp_path):
     corpus = _versioned_corpus(tmp_path)
     queries = [Query("how do agents call tools", ["agents.md"]), Query("recall")]
 
-    results = compare(str(corpus), queries, Pipeline(chunk_size=64, overlap=8), k=5)
+    result = compare(str(corpus), queries, Pipeline(chunk_size=64, overlap=8), k=5)
 
-    base, ours = results["baseline"], results["preembed"]
+    base, ours = result.baseline, result.preembed
     assert base.redundant_per_query > 1
     assert ours.redundant_per_query == 0
     assert ours.chunks < base.chunks
@@ -119,3 +120,49 @@ def test_cli_compare_rejects_malformed_queries(tmp_path, capsys, line):
 
     assert main(["compare", str(corpus), "--queries", str(queries)]) == 2
     assert "queries.jsonl:1" in capsys.readouterr().err
+
+
+def test_cli_compare_on_error_skip_reports_unreadable_files(
+    tmp_path, capsys, monkeypatch
+):
+    corpus = _versioned_corpus(tmp_path)
+    queries = _queries(tmp_path, [{"query": "agents call tools"}])
+    real = pipeline_module._read_text_file
+
+    def read(path):
+        if path.name == "memory.md":
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(pipeline_module, "_read_text_file", read)
+    args = ["compare", str(corpus), "--queries", str(queries)]
+
+    assert main(args) == 2
+    capsys.readouterr()
+
+    assert main([*args, "--on-error", "skip"]) == 0
+    err = capsys.readouterr().err
+    assert "baseline skipped v3/memory.md: PermissionError" in err
+    assert "preembed skipped v3/memory.md: PermissionError" in err
+
+    assert main([*args, "--on-error", "skip", "--json"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert {(e["side"], e["name"]) for e in summary["errors"]} == {
+        ("baseline", "v3/memory.md"),
+        ("preembed", "v3/memory.md"),
+    }
+    assert any(w.startswith("skipped_failed_documents") for w in summary["warnings"])
+    assert any(w.startswith("baseline skipped_failed") for w in summary["warnings"])
+
+
+def test_cli_compare_shows_pipeline_warnings(tmp_path, capsys):
+    corpus = _versioned_corpus(tmp_path)
+    queries = _queries(tmp_path, [{"query": "agents call tools"}])
+    args = ["compare", str(corpus), "--queries", str(queries), "--keep", "newest"]
+
+    assert main(args) == 0
+    assert "preembed: warning: keep_policy_unreliable" in capsys.readouterr().err
+
+    assert main([*args, "--json"]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert any(w.startswith("keep_policy_unreliable") for w in summary["warnings"])

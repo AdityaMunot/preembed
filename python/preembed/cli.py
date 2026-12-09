@@ -594,21 +594,40 @@ def _print_text_summary(summary: dict[str, Any]) -> None:
 
 def _run_compare(args: argparse.Namespace, pipeline: Pipeline) -> int:
     queries = load_queries(args.queries)
-    results = compare_retrieval(str(args.source), queries, pipeline, args.top_k)
+    result = compare_retrieval(str(args.source), queries, pipeline, args.top_k)
     labeled = sum(1 for query in queries if query.relevant)
+    errors = [
+        {"side": side, **asdict(error)}
+        for side, side_errors in (
+            ("baseline", result.baseline_errors),
+            ("preembed", result.preembed_errors),
+        )
+        for error in side_errors
+    ]
     if args.json:
         summary = {
             "source": str(args.source),
             "top_k": args.top_k,
             "queries": len(queries),
             "labeled_queries": labeled,
-            **{name: asdict(metrics) for name, metrics in results.items()},
+            "baseline": asdict(result.baseline),
+            "preembed": asdict(result.preembed),
+            "warnings": result.warnings,
+            "errors": errors,
         }
         print(json.dumps(summary, indent=2))
         return EXIT_OK
 
+    for warning in result.warnings:
+        print(f"preembed: warning: {warning}", file=sys.stderr)
+    for error in errors:
+        print(
+            f"preembed: warning: {error['side']} skipped {error['name']}: "
+            f"{error['error_type']}: {error['message']}",
+            file=sys.stderr,
+        )
     k = args.top_k
-    base, ours = results["baseline"], results["preembed"]
+    base, ours = result.baseline, result.preembed
 
     def ratio(value: float | None) -> str:
         return "n/a" if value is None else f"{value:.0%}"

@@ -14,9 +14,9 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .pipeline import Pipeline, _load_documents
+from .pipeline import Pipeline, _failed_warning, _load_documents
 from .text import _token_count
-from .types import Tokenizer
+from .types import DocumentError, Tokenizer
 
 # (source document, chunk text)
 SourcedChunk = tuple[str, str]
@@ -198,17 +198,25 @@ def baseline_chunks(
     chunk_size: int,
     overlap: int,
     tokenizer: Tokenizer | None = None,
+    errors: list[DocumentError] | None = None,
 ) -> list[SourcedChunk]:
     """Naive fixed-size windows over each raw document: no cleaning or dedupe.
 
     Windows hold ``chunk_size`` whitespace words with ``overlap`` words shared
     between neighbors. With a tokenizer, a window holds as many words as fit in
-    ``chunk_size`` tokens, counting each word's tokens separately.
+    ``chunk_size`` tokens, counting each word's tokens separately. A document that
+    cannot be read raises, or is skipped and appended to ``errors`` when given.
     """
     documents, _ = _load_documents(source)
     chunks: list[SourcedChunk] = []
     for document in documents:
-        words = document.read().split()
+        try:
+            words = document.read().split()
+        except OSError as exc:
+            if errors is None:
+                raise
+            errors.append(DocumentError(document.name, type(exc).__name__, str(exc)))
+            continue
         costs = [_token_count(w, tokenizer) if tokenizer else 1 for w in words]
         start = 0
         while start < len(words):
@@ -230,13 +238,17 @@ def baseline_chunks(
     return chunks
 
 
-def pipeline_chunks(source: str, pipeline: Pipeline) -> list[SourcedChunk]:
-    """Chunks the configured pipeline keeps, with their source documents."""
-    result = pipeline.run(source)
-    return [
-        (meta.source_document, text)
-        for meta, text in zip(result.chunk_metadata, result.chunks, strict=True)
-    ]
+@dataclass(slots=True)
+class Comparison:
+    """Retrieval metrics for both chunk sets, plus run diagnostics."""
+
+    baseline: RetrievalMetrics
+    preembed: RetrievalMetrics
+    # Pipeline warnings (e.g. keep_policy_unreliable) and baseline skip summaries.
+    warnings: list[str]
+    # Documents skipped by the baseline loader and by the pipeline, per side.
+    baseline_errors: list[DocumentError]
+    preembed_errors: list[DocumentError]
 
 
 def compare(
@@ -244,15 +256,32 @@ def compare(
     queries: Sequence[Query],
     pipeline: Pipeline,
     k: int = 5,
-) -> dict[str, RetrievalMetrics]:
-    """Metrics for naive baseline chunks and for ``pipeline``'s chunks of ``source``."""
-    return {
-        "baseline": evaluate(
-            baseline_chunks(
-                source, pipeline.chunk_size, pipeline.overlap, pipeline.tokenizer
-            ),
-            queries,
-            k,
-        ),
-        "preembed": evaluate(pipeline_chunks(source, pipeline), queries, k),
-    }
+) -> Comparison:
+    """Metrics for naive baseline chunks and for ``pipeline``'s chunks of ``source``.
+
+    With ``pipeline.on_error`` other than ``"raise"``, unreadable documents are
+    skipped on both sides and reported instead of aborting.
+    """
+    baseline_errors: list[DocumentError] = []
+    base = baseline_chunks(
+        source,
+        pipeline.chunk_size,
+        pipeline.overlap,
+        pipeline.tokenizer,
+        errors=None if pipeline.on_error == "raise" else baseline_errors,
+    )
+    result = pipeline.run(source)
+    ours = [
+        (meta.source_document, text)
+        for meta, text in zip(result.chunk_metadata, result.chunks, strict=True)
+    ]
+    warnings = list(result.warnings)
+    if baseline_errors:
+        warnings.append(f"baseline {_failed_warning(baseline_errors)}")
+    return Comparison(
+        baseline=evaluate(base, queries, k),
+        preembed=evaluate(ours, queries, k),
+        warnings=warnings,
+        baseline_errors=baseline_errors,
+        preembed_errors=list(result.errors),
+    )
