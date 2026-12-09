@@ -279,6 +279,7 @@ def _save_json(result, path: str) -> None:
 def _save_markdown(result, path: str) -> None:
     data = _report_data(result)
     s = data["stats"]
+    m = data["metrics"]
     lines = [
         "# preembed Diagnostics Report",
         "",
@@ -289,6 +290,18 @@ def _save_markdown(result, path: str) -> None:
         f"- Average chunk size: {s['average_chunk_size']:.2f}",
         f"- Duplicate ratio: {s['duplicate_ratio']:.2%}",
         f"- Low-quality chunks: {s['low_quality_chunk_count']}",
+        "",
+        "## Metrics",
+        "",
+        f"- Processing time: {_timing(result.metrics)}",
+        f"- Input documents: {m['input_documents']}",
+        f"- Output chunks: {m['output_chunks']}",
+        f"- Dedupe removal rate: {m['dedupe_removal_rate']:.2%}",
+        (
+            f"- Chunk size (chars): min {m['chunk_chars_min']}, "
+            f"p50 {m['chunk_chars_p50']}, p95 {m['chunk_chars_p95']}, "
+            f"max {m['chunk_chars_max']}, mean {m['chunk_chars_mean']:.1f}"
+        ),
         "",
         "## Warnings",
         "",

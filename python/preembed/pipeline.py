@@ -200,6 +200,7 @@ class Pipeline:
             else []
         )
         metrics.score_seconds = time.perf_counter() - started
+        report("score", 1, 1, len(documents), finished=True)
         low_quality_count = sum(
             1
             for chunk in scored_chunks
@@ -224,7 +225,7 @@ class Pipeline:
         if not all_chunks:
             warnings.append("no_chunks_created")
         _finish_metrics(metrics, all_chunks, produced_count)
-        _log_finished(metrics)
+        _log_finished("pipeline_finished", metrics)
 
         return PipelineResult(
             chunks=all_chunks,
@@ -255,6 +256,9 @@ class Pipeline:
         report = _Progress(progress)
         # Carried to the next yielded result, like pending warnings.
         metrics = PipelineMetrics()
+        # Whole-stream totals for the final log record.
+        totals = PipelineMetrics()
+        total_produced = 0
         path = Path(source)
         if not path.exists():
             raise FileNotFoundError(f"source path does not exist: {source}")
@@ -288,6 +292,7 @@ class Pipeline:
         file_list = [file_list[i] for i in selected]
 
         total_files = len(file_list)
+        total_batches = -(-total_files // batch_size)
         report.total = total_files
         metrics.load_seconds = time.perf_counter() - report.start
         # Persistent native index: every chunk is checked against all chunks retained in
@@ -320,8 +325,8 @@ class Pipeline:
                 batch_metadata.extend(metadata)
 
             produced_count = len(batch_chunks)
+            total_produced += produced_count
             batch_num = batch_start // batch_size + 1
-            total_batches = -(-total_files // batch_size)
             batch_done = batch_start + len(batch_files)
 
             if dedupe_index is not None and batch_chunks:
@@ -375,7 +380,7 @@ class Pipeline:
             )
             metrics.score_seconds += time.perf_counter() - started
             _finish_metrics(metrics, batch_chunks, produced_count)
-            _log_finished(metrics)
+            _log_finished("batch_finished", metrics)
             low_quality_count = sum(
                 1 for c in scored_chunks if c.score is not None and c.score < 0.5
             )
@@ -402,11 +407,23 @@ class Pipeline:
                 errors=batch_failures if self.on_error == "collect" else [],
                 metrics=metrics,
             )
+            _add_metrics(totals, metrics)
             metrics = PipelineMetrics()
 
+        trailing_documents = metrics.input_documents > 0 and totals.input_documents > 0
+        report("score", total_batches, total_batches, total_files, finished=True)
+        _add_metrics(totals, metrics)
+        totals.dedupe_removal_rate = (
+            (total_produced - totals.output_chunks) / total_produced
+            if total_produced
+            else 0.0
+        )
+        _log_finished("pipeline_finished", totals, sizes=False)
         if pending_failures:
             pending_warnings.append(_failed_warning(pending_failures))
-        if pending_warnings or pending_superseded:
+        # Documents in trailing batches that produced no chunks still count; a
+        # stream that yielded nothing (all documents empty) stays empty.
+        if pending_warnings or pending_superseded or trailing_documents:
             yield PipelineResult(
                 chunks=[],
                 scored_chunks=[],
@@ -447,16 +464,24 @@ class Pipeline:
         self, name: str, read: Callable[[], str], metrics: PipelineMetrics
     ) -> tuple[list[str], list[ChunkMetadata]]:
         """Read, clean, and chunk one document, adding stage times to metrics."""
+        # try/finally so time spent on a document that fails still counts.
         started = time.perf_counter()
-        text = read()
-        loaded = time.perf_counter()
-        text = self._prepare(text)
-        cleaned = time.perf_counter()
-        chunks, metadata = self._chunk(name, text)
-        metrics.load_seconds += loaded - started
-        metrics.clean_seconds += cleaned - loaded
-        metrics.chunk_seconds += time.perf_counter() - cleaned
-        return chunks, metadata
+        try:
+            text = read()
+        finally:
+            now = time.perf_counter()
+            metrics.load_seconds += now - started
+            started = now
+        try:
+            text = self._prepare(text)
+        finally:
+            now = time.perf_counter()
+            metrics.clean_seconds += now - started
+            started = now
+        try:
+            return self._chunk(name, text)
+        finally:
+            metrics.chunk_seconds += time.perf_counter() - started
 
     def _needs_frontmatter(self) -> bool:
         # Only ranking and grouping read frontmatter before a document is processed.
@@ -725,8 +750,14 @@ class _Progress:
         # Documents to process; set once they are known.
         self.total = 0
 
-    def __call__(self, stage: str, current: int, total: int, done: int) -> None:
-        """Report a stage step after ``done`` of ``self.total`` documents finished."""
+    def __call__(
+        self, stage: str, current: int, total: int, done: int, finished: bool = False
+    ) -> None:
+        """Report a stage step after ``done`` of ``self.total`` documents were chunked.
+
+        ``remaining`` is 0 only once ``finished``; while dedupe and score of the last
+        documents are pending it is unknown (None).
+        """
         if self.callback is None:
             return
         if not self.with_eta:
@@ -734,9 +765,9 @@ class _Progress:
             return
         elapsed = time.perf_counter() - self.start
         remaining: float | None = None
-        if done >= self.total:
+        if finished:
             remaining = 0.0
-        elif done > 0:
+        elif 0 < done < self.total:
             remaining = elapsed * (self.total - done) / done
         callback: Callable[..., None] = self.callback
         callback(stage, current, total, elapsed=elapsed, remaining=remaining)
@@ -776,15 +807,33 @@ def _finish_metrics(
     metrics.chunk_chars_p95 = sizes[math.ceil(0.95 * len(sizes)) - 1]
 
 
-def _log_finished(metrics: PipelineMetrics) -> None:
+def _add_metrics(totals: PipelineMetrics, metrics: PipelineMetrics) -> None:
+    for name in (
+        "load_seconds",
+        "clean_seconds",
+        "chunk_seconds",
+        "dedupe_seconds",
+        "score_seconds",
+        "input_documents",
+        "output_chunks",
+    ):
+        setattr(totals, name, getattr(totals, name) + getattr(metrics, name))
+
+
+def _log_finished(event: str, metrics: PipelineMetrics, sizes: bool = True) -> None:
     if not _logger.isEnabledFor(logging.INFO):
         return
+    fields = asdict(metrics)
+    if not sizes:
+        # Size percentiles cannot be combined from per-batch values.
+        fields = {k: v for k, v in fields.items() if not k.startswith("chunk_chars")}
     _logger.info(
-        "processed %d documents into %d chunks in %.2fs",
+        "processed %d documents into %d chunks in %.2fs%s",
         metrics.input_documents,
         metrics.output_chunks,
         metrics.total_seconds,
-        extra={"event": "pipeline_finished", **asdict(metrics)},
+        "" if event == "pipeline_finished" else " (batch)",
+        extra={"event": event, **fields},
     )
 
 

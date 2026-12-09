@@ -1,6 +1,7 @@
 import io
 import logging
 import sys
+import time
 
 import pytest
 from preembed import Pipeline
@@ -53,7 +54,53 @@ def test_progress_reports_elapsed_and_remaining(tmp_path, streaming):
     assert all(elapsed >= 0.0 for _, elapsed, _ in events)
     remaining = [r for _, _, r in events if r is not None]
     assert remaining and all(r >= 0.0 for r in remaining)
-    assert events[-1][2] == 0.0
+    # Only the completion event after scoring reports nothing left.
+    assert events[-1][0] == "score" and events[-1][2] == 0.0
+    assert all(r != 0.0 for _, _, r in events[:-1])
+
+
+def test_failed_document_time_counts_toward_load(tmp_path, monkeypatch):
+    from preembed import pipeline as pipeline_module
+
+    def slow_failing_read(path):
+        time.sleep(0.02)
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(pipeline_module, "_read_text_file", slow_failing_read)
+    result = Pipeline(on_error="skip").run(str(_corpus(tmp_path)))
+    assert result.metrics.load_seconds >= 0.06
+
+
+def test_stream_reports_trailing_empty_batches_in_metrics(tmp_path):
+    (tmp_path / "a.txt").write_text("one two three", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("", encoding="utf-8")
+
+    batches = list(Pipeline().stream(str(tmp_path), batch_size=1))
+
+    assert sum(b.metrics.input_documents for b in batches) == 2
+    assert batches[-1].chunks == [] and batches[-1].metrics.input_documents == 1
+
+
+def test_stream_logs_each_batch_and_one_summary(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="preembed")
+    list(Pipeline().stream(str(_corpus(tmp_path)), batch_size=1))
+
+    events = [getattr(r, "event", None) for r in caplog.records]
+    assert events.count("batch_finished") == 3
+    [summary] = [
+        r for r in caplog.records if getattr(r, "event", "") == "pipeline_finished"
+    ]
+    assert (summary.input_documents, summary.output_chunks) == (3, 2)
+    assert summary.dedupe_removal_rate == pytest.approx(1 / 3)
+
+
+def test_markdown_report_includes_metrics(tmp_path):
+    report = tmp_path / "out" / "report.md"
+    Pipeline().run(str(_corpus(tmp_path))).save_report(str(report))
+    text = report.read_text(encoding="utf-8")
+    assert "## Metrics" in text
+    assert "- Input documents: 3" in text
+    assert "min 13, p50 13, p95 25, max 25" in text
 
 
 def test_three_argument_progress_callback_still_works(tmp_path):
