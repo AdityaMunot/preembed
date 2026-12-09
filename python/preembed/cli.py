@@ -350,6 +350,9 @@ def main(argv: list[str] | None = None) -> int:
         return _usage_error(str(exc))
     if args.command == "config":
         return _run_config_dump(args, pipeline)
+    if pipeline.on_error == "skip":
+        # Collect only so the summary can report skipped documents; config stays "skip".
+        pipeline = replace(pipeline, on_error="collect")
     logger = logging.getLogger("preembed")
     handler: logging.Handler | None = None
     previous_level = logger.level
@@ -398,7 +401,7 @@ def _apply_flags(base: Pipeline, args: argparse.Namespace) -> Pipeline:
     if args.workers is not None:
         overrides["max_workers"] = args.workers
     if args.on_error is not None:
-        overrides["on_error"] = "collect" if args.on_error == "skip" else "raise"
+        overrides["on_error"] = args.on_error
     # check and export report scores; compare ranks unscored chunks.
     if args.command in ("check", "export"):
         overrides["score"] = True
@@ -616,7 +619,7 @@ def _print_text_summary(summary: dict[str, Any]) -> None:
         )
     stages = ("load", "clean", "chunk", "dedupe", "score")
     lines.append(
-        f"time:               {sum(metrics[f'{s}_seconds'] for s in stages):.2f}s ("
+        f"time:               {metrics['wall_seconds']:.2f}s elapsed (stages: "
         + ", ".join(f"{s} {metrics[f'{s}_seconds']:.2f}s" for s in stages)
         + ")"
     )

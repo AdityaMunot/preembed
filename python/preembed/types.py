@@ -266,11 +266,12 @@ class Chunk:
     warnings: list[str] = field(default_factory=list)
     source_document: str | None = None
     chunk_index: int | None = None
+    # Offsets into the cleaned text (the text passed to the chunker), not the raw file.
     start_offset: int | None = None
     end_offset: int | None = None
     # Language of the fenced code block this chunk starts inside: the first word of the
     # fence's info string ("" if there is none), or None outside code. Chunks are exact
-    # source slices, so a piece from the middle of a split code block carries its
+    # slices of the cleaned text, so a piece from the middle of a split code block carries its
     # language here instead of in its text.
     code_language: str | None = None
 
@@ -333,8 +334,9 @@ class PipelineMetrics:
     """Where a run spent its time, and the shape of its output.
 
     Stage times are wall-clock seconds. For ``Pipeline.stream`` each result covers its
-    own batch only. With ``Pipeline(max_workers=N)``, load, clean, and chunk times are
-    summed over the documents processed in parallel, so they can exceed elapsed time.
+    own batch only. Load, clean, and chunk times are summed per document, so with
+    ``Pipeline(max_workers=N)`` they can exceed elapsed time; ``wall_seconds`` is the
+    elapsed time end to end, including work outside the timed stages.
     """
 
     # Reading files (and frontmatter for keep/group), cleaning (including frontmatter
@@ -355,9 +357,13 @@ class PipelineMetrics:
     chunk_chars_mean: float = 0.0
     chunk_chars_p50: int = 0
     chunk_chars_p95: int = 0
+    # Elapsed time of the run, or of the batch for Pipeline.stream (excluding time the
+    # caller spends between batches).
+    wall_seconds: float = 0.0
 
     @property
     def total_seconds(self) -> float:
+        """Sum of the stage times; see ``wall_seconds`` for elapsed time."""
         return (
             self.load_seconds
             + self.clean_seconds

@@ -250,3 +250,41 @@ def test_tqdm_progress_drives_one_bar_per_run_and_closes_it(tmp_path):
 
     progress("clean", 1, 2)
     assert len(_FakeBar.created) == 2
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_wall_seconds_includes_time_outside_stages(tmp_path, caplog, streaming):
+    caplog.set_level(logging.INFO, logger="preembed")
+    calls = []
+
+    def slow_progress(*args):
+        calls.append(args)
+        time.sleep(0.02)
+
+    pipe = Pipeline()
+    source = str(_corpus(tmp_path))
+    if streaming:
+        batches = list(pipe.stream(source, batch_size=1, progress=slow_progress))
+        wall = sum(b.metrics.wall_seconds for b in batches)
+    else:
+        wall = pipe.run(source, progress=slow_progress).metrics.wall_seconds
+
+    assert wall >= 0.02 * len(calls)
+    [summary] = [
+        r for r in caplog.records if getattr(r, "event", "") == "pipeline_finished"
+    ]
+    assert summary.wall_seconds >= 0.02 * len(calls)
+    assert summary.getMessage().endswith(f"in {summary.wall_seconds:.2f}s")
+
+
+def test_stream_completion_callback_counts_in_last_batch(tmp_path):
+    def slow_finish(stage, current, total, *, elapsed, remaining):
+        if remaining == 0.0:
+            time.sleep(0.05)
+
+    batches = list(
+        Pipeline().stream(str(_corpus(tmp_path)), batch_size=1, progress=slow_finish)
+    )
+
+    assert batches[-1].chunks
+    assert batches[-1].metrics.wall_seconds >= 0.05

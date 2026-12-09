@@ -40,6 +40,7 @@ from .readers import (
 )
 from .text import (
     PreembedError,
+    _active_registrations,
     _native_call,
     _native_text_call,
     _token_count,
@@ -157,7 +158,9 @@ class Pipeline:
         Includes a ``preembed_version`` key. Fields holding functions or objects
         (a tokenizer, keep/group functions, readers) cannot be saved: they raise
         ValueError naming the field, or with ``strict=False`` are left out and
-        listed in a UserWarning.
+        listed in a UserWarning. Rules and scorers from the process-wide
+        ``register_cleaner``, ``register_score_rule`` and ``register_scorer`` are not
+        saved either, so the same applies while any that affect this pipeline exist.
         """
         from . import __version__
 
@@ -180,6 +183,15 @@ class Pipeline:
                 omitted.append(setting.name)
                 continue
             config[setting.name] = value
+        registered = _active_registrations(clean=self.clean, score=self.score)
+        if registered:
+            if strict:
+                raise ValueError(
+                    f"rules or scorers from {', '.join(registered)} are process-wide "
+                    "and cannot be saved in a config; pass strict=False to leave "
+                    "them out"
+                )
+            omitted.extend(registered)
         if omitted:
             warnings.warn(
                 "pipeline config leaves out fields that cannot be saved: "
@@ -245,7 +257,7 @@ class Pipeline:
 
         report = _Progress(progress)
         metrics = PipelineMetrics()
-        started = time.perf_counter()
+        started = run_started = time.perf_counter()
         documents, skipped = _load_documents(source, readers)
         warnings: list[str] = _skipped_warnings(skipped)
         with_meta = self._needs_frontmatter()
@@ -350,6 +362,7 @@ class Pipeline:
         if not all_chunks:
             warnings.append("no_chunks_created")
         _finish_metrics(metrics, all_chunks, produced_count)
+        metrics.wall_seconds = time.perf_counter() - run_started
         _log_finished("pipeline_finished", metrics)
 
         return PipelineResult(
@@ -385,6 +398,8 @@ class Pipeline:
         # Whole-stream totals for the final log record.
         totals = PipelineMetrics()
         total_produced = 0
+        # Start of the current result's work; reset when the caller resumes the stream.
+        clock = time.perf_counter()
         # Path("") means the current directory; an empty source names no path.
         if not source:
             raise ValueError("Pipeline.stream() requires a file or directory path")
@@ -409,6 +424,8 @@ class Pipeline:
         # Reported on the first yielded batch, or alone if no batch produces chunks.
         pending_warnings = _skipped_warnings(skipped)
         pending_failures: list[DocumentError] = []
+        # Processed documents from batches without chunks, counted on a later result.
+        pending_documents = 0
         ranks, pending_superseded, selected = self._apply_keep(
             [
                 _file_info(doc_name(f), f, self._needs_frontmatter(), readers)
@@ -432,6 +449,7 @@ class Pipeline:
         # chunks get consecutive ids, so kept_metadata[id] is the chunk a duplicate matched.
         dedupe_index = _core.DedupeIndex(0.9, True, True, True) if self.dedupe else None
         kept_metadata: list[ChunkMetadata] = []
+        finished = False
 
         for batch_start in range(0, total_files, batch_size):
             batch_files = file_list[batch_start : batch_start + batch_size]
@@ -488,8 +506,10 @@ class Pipeline:
             if produced_count == 0:
                 # Nothing to yield here, so the failures ride on a later result.
                 pending_failures.extend(batch_failures)
+                pending_documents += len(batch_files) - len(batch_failures)
                 continue
-            batch_documents = len(batch_files) - len(batch_failures)
+            batch_documents = pending_documents + len(batch_files) - len(batch_failures)
+            pending_documents = 0
             batch_failures = pending_failures + batch_failures
             pending_failures = []
 
@@ -510,7 +530,15 @@ class Pipeline:
                 else []
             )
             metrics.score_seconds += time.perf_counter() - started
+            if batch_done == total_files:
+                # Report completion before the last yield so its callback time counts
+                # in this batch's wall_seconds.
+                report(
+                    "score", total_batches, total_batches, total_files, finished=True
+                )
+                finished = True
             _finish_metrics(metrics, batch_chunks, produced_count)
+            metrics.wall_seconds = time.perf_counter() - clock
             _log_finished("batch_finished", metrics)
             low_quality_count = sum(
                 1 for c in scored_chunks if c.score is not None and c.score < 0.5
@@ -540,9 +568,12 @@ class Pipeline:
             )
             _add_metrics(totals, metrics)
             metrics = PipelineMetrics()
+            clock = time.perf_counter()
 
         trailing_documents = metrics.input_documents > 0 and totals.input_documents > 0
-        report("score", total_batches, total_batches, total_files, finished=True)
+        if not finished:
+            report("score", total_batches, total_batches, total_files, finished=True)
+        metrics.wall_seconds = time.perf_counter() - clock
         _add_metrics(totals, metrics)
         totals.dedupe_removal_rate = (
             (total_produced - totals.output_chunks) / total_produced
@@ -559,7 +590,7 @@ class Pipeline:
                 chunks=[],
                 scored_chunks=[],
                 stats=PipelineStats(
-                    total_documents=0,
+                    total_documents=pending_documents,
                     total_chunks=0,
                     average_chunk_size=0.0,
                     duplicate_ratio=0.0,
@@ -1139,6 +1170,7 @@ def _add_metrics(totals: PipelineMetrics, metrics: PipelineMetrics) -> None:
         "score_seconds",
         "input_documents",
         "output_chunks",
+        "wall_seconds",
     ):
         setattr(totals, name, getattr(totals, name) + getattr(metrics, name))
 
@@ -1154,7 +1186,7 @@ def _log_finished(event: str, metrics: PipelineMetrics, sizes: bool = True) -> N
         "processed %d documents into %d chunks in %.2fs%s",
         metrics.input_documents,
         metrics.output_chunks,
-        metrics.total_seconds,
+        metrics.wall_seconds,
         "" if event == "pipeline_finished" else " (batch)",
         extra={"event": event, **fields},
     )

@@ -2,7 +2,17 @@ import json
 import sys
 
 import pytest
-from preembed import Pipeline, ScoreConfig, __version__
+from preembed import (
+    Pipeline,
+    ScoreConfig,
+    __version__,
+    clear_cleaners,
+    clear_score_rules,
+    clear_scorers,
+    register_cleaner,
+    register_score_rule,
+    register_scorer,
+)
 from preembed.cli import main
 
 PROSE = (
@@ -97,6 +107,35 @@ def test_to_config_rejects_callables_unless_not_strict():
     assert "keep" not in config
     assert "group" not in config
     assert config["chunk_size"] == 99
+
+
+@pytest.mark.parametrize(
+    ("register", "clear", "name"),
+    [
+        (lambda: register_cleaner(r"Page \d+"), clear_cleaners, "register_cleaner"),
+        (
+            lambda: register_score_rule("cookie", -0.3),
+            clear_score_rules,
+            "register_score_rule",
+        ),
+        (
+            lambda: register_scorer("constant")(lambda text: 1.0),
+            clear_scorers,
+            "register_scorer",
+        ),
+    ],
+)
+def test_to_config_rejects_process_wide_registrations(register, clear, name):
+    register()
+    try:
+        with pytest.raises(ValueError, match=name):
+            Pipeline().to_config()
+        with pytest.warns(UserWarning, match=name):
+            config = Pipeline().to_config(strict=False)
+    finally:
+        clear()
+
+    assert Pipeline.from_config(config) == Pipeline()
 
 
 def test_from_config_loads_group_function_from_file(tmp_path):

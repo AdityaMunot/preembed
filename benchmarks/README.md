@@ -80,7 +80,7 @@ No pipeline leaked `<script>` or `<style>` content.
 
 ### Summary
 
-- Cleaning is about 8x faster than BeautifulSoup, and word chunking is the fastest tested while emitting exact slices of the source.
+- Cleaning is about 8x faster than BeautifulSoup, and word chunking is the fastest tested while emitting exact slices of the cleaned text.
 - Near-duplicate removal is exact and about 13x faster than datasketch MinHashLSH, which is approximate. It removed nearly all reformatted and near copies; exact-set baselines kept about 70% of them.
 - Token-mode chunking is within about 1.2x of LangChain and about 3x behind semchunk and chonkie, because preembed verifies every chunk against the token budget.
 - End to end, preembed takes about 1.3x the time of the minimal BeautifulSoup + LangChain recipe while also removing near duplicates and scoring every chunk.

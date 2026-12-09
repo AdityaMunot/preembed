@@ -18,7 +18,8 @@ The HTML report is a standalone dashboard with score and chunk size histograms, 
 
 | Field | Meaning |
 |---|---|
-| `load_seconds`, `clean_seconds`, `chunk_seconds`, `dedupe_seconds`, `score_seconds` | wall-clock seconds per stage; `total_seconds` sums them |
+| `load_seconds`, `clean_seconds`, `chunk_seconds`, `dedupe_seconds`, `score_seconds` | seconds per stage; load, clean, and chunk are summed per document, so with `max_workers` they can exceed elapsed time; `total_seconds` sums the stages |
+| `wall_seconds` | elapsed seconds end to end (per batch for `stream()`), including work outside the stages; used by the log summary and `preembed check` |
 | `input_documents` | documents found, including superseded and failed ones |
 | `output_chunks` | chunks kept |
 | `dedupe_removal_rate` | share of produced chunks that dedupe removed |

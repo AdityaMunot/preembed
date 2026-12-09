@@ -194,3 +194,14 @@ def test_stream_matches_run_on_corpus_with_duplicates(tmp_path: Path, batch_size
     assert [c for b in batches for c in b.chunks] == expected.chunks
     assert [m for b in batches for m in b.chunk_metadata] == expected.chunk_metadata
     assert [d for b in batches for d in describe(b)] == describe(expected)
+
+
+# The empty file sorts first (counted on a later batch) or last (trailing result).
+@pytest.mark.parametrize("empty", ["a.txt", "z.txt"])
+def test_stream_counts_empty_documents_like_run(tmp_path: Path, empty: str):
+    (tmp_path / "m.txt").write_text("Real content here. " * 20, encoding="utf-8")
+    (tmp_path / empty).write_text("", encoding="utf-8")
+    pipeline = Pipeline(chunk_size=64, overlap=8)
+    batches = list(pipeline.stream(str(tmp_path), batch_size=1))
+    assert pipeline.run(str(tmp_path)).stats.total_documents == 2
+    assert sum(b.stats.total_documents for b in batches) == 2

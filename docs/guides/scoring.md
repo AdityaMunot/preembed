@@ -77,7 +77,7 @@ def has_numbers(text: str) -> float:
     return 1.0 if any(c.isdigit() for c in text) else 0.0
 ```
 
-Custom scorers are blended with the built-in score, which keeps `1 - sum(weights)` of the total; weights summing above 1 are scaled down proportionally. A scorer that raises counts as 0.5 for that chunk. Score rules are applied after blending. `clear_score_rules()` and `clear_scorers()` remove them.
+Custom scorers are blended with the built-in score, which keeps `1 - sum(weights)` of the total; weights summing above 1 are scaled down proportionally. A scorer that raises counts as 0.5 for that chunk. Score rules are applied after blending. `clear_score_rules()` and `clear_scorers()` remove them. Both apply to every `Pipeline` in the process and are not saved by `to_config()`.
 
 ## Filtering by score
 

@@ -1,3 +1,4 @@
+import csv
 import json
 from dataclasses import dataclass
 
@@ -172,6 +173,16 @@ def test_csv_cell_longer_than_csv_default_limit_is_chunked(tmp_path):
     assert not result.errors
     assert len(result.chunks) > 1
     assert result.chunks[0].startswith("id: 1\nnote: word word")
+
+
+def test_csv_field_size_limit_is_restored_after_reading(tmp_path):
+    (tmp_path / "notes.csv").write_text("id,note\n1,short\n", encoding="utf-8")
+    original = csv.field_size_limit(131_072)
+    try:
+        Pipeline().run(str(tmp_path))
+        assert csv.field_size_limit() == 131_072
+    finally:
+        csv.field_size_limit(original)
 
 
 @pytest.mark.parametrize("suffix", [".csv", ".json"])

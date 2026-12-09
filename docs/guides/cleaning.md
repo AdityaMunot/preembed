@@ -35,7 +35,7 @@ clean_text("Intro text. Page 3 of 9 More text.")  # 'Intro text.  More text.'
 clear_cleaners()
 ```
 
-Rules are process-wide: call `clear_cleaners()` to remove them all.
+Rules are process-wide: they apply to every `Pipeline` in the process, are not saved by `to_config()`, and `clear_cleaners()` removes them all.
 
 ## Frontmatter
 

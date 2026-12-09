@@ -104,3 +104,18 @@ def test_cli_on_error_skip(tmp_path, broken_b, capsys):
     assert main(["check", folder, "--on-error", "skip"]) in (0, 1)
     assert "skipped_failed_documents" in capsys.readouterr().out
     assert main(["export", folder, "-o", str(out)]) == 2
+
+
+def test_cli_on_error_skip_is_dumped_as_skip(capsys):
+    assert main(["config", "dump", "--on-error", "skip"]) == 0
+    assert '"on_error": "skip"' in capsys.readouterr().out
+
+
+def test_cli_reports_failures_when_config_file_says_skip(tmp_path, broken_b, capsys):
+    (tmp_path / "docs").mkdir()
+    folder = _folder(tmp_path / "docs")
+    config = tmp_path / "config.json"
+    Pipeline(on_error="skip").save_config(config)
+    out = tmp_path / "out.jsonl"
+    assert main(["export", str(folder), "-o", str(out), "--config", str(config)]) == 0
+    assert "skipped b.md: PermissionError" in capsys.readouterr().err
