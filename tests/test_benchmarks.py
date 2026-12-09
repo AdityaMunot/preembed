@@ -216,3 +216,26 @@ def test_real_docs_redundancy_counts_only_returned_results(
     metrics = real_docs.retrieval_metrics(chunks, [("alpha beta", "a.mdx")], 5)
 
     assert metrics["redundant_share_top_k"] == 0.5
+
+
+def test_scale_wikitext_parser_converts_padded_headings(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    scale = importlib.import_module("scale")
+    raw = [
+        " \n",
+        " = Valkyria Chronicles = \n",
+        " Intro text . \n",
+        " = = Gameplay = = \n",
+        " Body . \n",
+        " = = = Combat = = = \n",
+        " = Second = \n",
+    ]
+
+    articles = list(scale.wikitext_to_markdown(raw))
+
+    assert [title for title, _ in articles] == ["Valkyria Chronicles", "Second"]
+    assert articles[0][1] == (
+        "# Valkyria Chronicles\nIntro text .\n\n## Gameplay\nBody .\n\n### Combat\n"
+    )

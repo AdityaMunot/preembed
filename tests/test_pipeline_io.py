@@ -343,3 +343,27 @@ def test_html_report_size_bins_match_labels_and_describe_data():
 
     assert "100: 1; 101: 1" in two
     assert "102-103: 1" in three and "114-115: 1" in three
+
+
+def test_run_dedupe_does_not_copy_chunk_text(tmp_path: Path):
+    import random
+    import tracemalloc
+
+    rng = random.Random(0)
+    words = [f"w{i}" for i in range(2000)]
+    for i in range(10):
+        text = " ".join(rng.choices(words, k=20_000))
+        (tmp_path / f"a{i}.txt").write_text(text)
+        (tmp_path / f"b{i}.txt").write_text(text)
+    corpus_bytes = sum(path.stat().st_size for path in tmp_path.iterdir())
+
+    tracemalloc.start()
+    try:
+        result = Pipeline(score=False).run(str(tmp_path))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert len(result.duplicates) == len(result.chunks)
+    # Chunks plus overlap stay near the corpus size; returning deduped text would not.
+    assert peak < 2 * corpus_bytes

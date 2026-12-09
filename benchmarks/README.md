@@ -114,6 +114,42 @@ Every recipe chunks at 512 `cl100k_base` tokens with 64 overlap. *Redundant* mea
 - A plain content hash removes most of them. preembed keeps about 10% fewer chunks than the hash and 3% fewer than MinHash, while also cleaning and scoring.
 - With `keep` and `group`, preembed reads one version of each page, preferring the newest release that has it (212 files here): no redundant results and more distinct pages per query. hit@5 does not check which version was retrieved.
 
+## Scale and memory
+
+`scale.py` measures throughput, peak RSS and chunk quality of `Pipeline.run()` and `Pipeline.stream()` on a large folder. Each mode runs in a fresh subprocess, so peak RSS (`getrusage`) is per mode; `--tracemalloc` adds the peak of Python allocations. The default corpus is the WikiText-103 raw train split (Wikipedia articles, CC BY-SA), downloaded once into `benchmarks/.cache/` and written as one markdown file per article. One copy is about 511 MB; larger sizes repeat it, so the extra passes are exact duplicates. `--synthetic` works offline: `corpus.py`-style markdown, HTML and log documents with `--duplicate-rate` copies (exact, reformatted, near).
+
+```bash
+python benchmarks/scale.py --size-mb 100 --modes run,stream,stream-nodedupe
+python benchmarks/scale.py --size-mb 1024 --modes stream
+python benchmarks/scale.py --synthetic --size-mb 1024 --duplicate-rate 0.15
+```
+
+Measured on an Apple M5 Pro (24 GB), macOS 27.2.1, CPython 3.12.2, default `Pipeline()` (512 words, overlap 64, dedupe and scoring on), `batch_size=50`. `stream-nodedupe` is `stream()` with `dedupe=False`, the floor without the dedupe index. One run each; the Python peak column comes from a separate `--tracemalloc` run.
+
+| corpus | mode | seconds | MB/s | peak RSS (MB) | Python peak (MB) | chunks kept | duplicates removed |
+|---|---|---:|---:|---:|---:|---:|---:|
+| WikiText, 100 MB, 5,999 files | `run` | 7.4 | 13.5 | 1,029 | 472 | 54,792 | 180 |
+| | `stream` | 7.6 | 13.1 | 612 | 25 | 54,792 | 180 |
+| | `stream`, no dedupe | 5.1 | 19.7 | 62 | 19 | 54,972 | 0 |
+| synthetic, 100 MB, 15% duplicate docs | `run` | 5.8 | 17.1 | 705 | | 25,978 | 4,722 |
+| | `stream` | 5.2 | 19.1 | 359 | | 25,978 | 4,722 |
+| | `stream`, no dedupe | 3.6 | 27.6 | 57 | | 30,700 | 0 |
+| WikiText repeated, 1,024 MB, 58,997 files | `run` | 51.8 | 19.8 | 5,698 | | 277,736 | 285,319 |
+| | `stream` | 57.9 | 17.7 | 2,579 | | 277,736 | 285,319 |
+| | `stream`, no dedupe | 47.8 | 21.4 | 173 | | 563,055 | 0 |
+| synthetic, 1,024 MB, 101,647 files | `run` | 77.4 | 13.2 | 6,160 | | 267,579 | 46,972 |
+| | `stream` | 82.2 | 12.5 | 2,642 | | 267,579 | 46,972 |
+| | `stream`, no dedupe | 38.8 | 26.4 | 254 | | 314,551 | 0 |
+
+`run` and `stream` keep identical chunks. Quality barely moves with scale: on 100 MB of WikiText, 54,381 of 54,792 kept chunks score at least 0.8 and 1 scores below 0.5; at 1 GB, 276,107 of 277,736 score at least 0.8 and 3 below 0.5. Without dedupe, 58 chunks of the 1 GB corpus score below 0.5, since dedupe also drops repeated low-quality chunks. All but one synthetic chunk score at least 0.8. Every result file also has the full score histogram and the RSS curve after each batch.
+
+**Where the memory goes.**
+
+- `stream()` without dedupe is flat: 60 MB at 100 MB and 171 MB at 1 GB, mostly the interpreter, the file list and one batch.
+- With dedupe, the native `DedupeIndex` is nearly all of the rest. It keeps 8 bytes per word of every retained chunk, plus posting lists and a shingle frequency snapshot. Peak RSS grows by about 4.7 to 5.5 MB per MB of new WikiText and about 2.3 MB per MB of synthetic input (its vocabulary is smaller and chunks repeat). Duplicates add nothing: the second WikiText pass is removed without growing the index (2.6 GB peak after 1 GB, of which about 511 MB is unique). The peak sits well above the steady size because the shingle vector grows by doubling and each frequency rebuild sorts a full copy of it. Python's share in `stream()` is small: one `ChunkMetadata` per retained chunk (25 MB Python peak at 100 MB).
+- `run()` holds every chunk string, its metadata and its scored `Chunk` (about 4.7x the input in Python allocations on WikiText) and builds the dedupe index on top, so it needs about 5.5 to 10x the corpus size. The index is released before scoring. Use `stream()` above a few hundred MB.
+- `run()` used to dedupe through `dedupe_chunks`, which copies each chunk into the native core and returns retained and removed text back to Python (removed text twice). It now uses the same `DedupeIndex` as `stream()`, which returns only ids. Same output; peak RSS on 100 MB of synthetic input fell from 1,419 MB to 705 MB, and on 1 GB from 11.6 GB to 6.2 GB. Releasing the index before scoring accounts for part of that (809 to 705 MB at 100 MB, 6,636 to 6,160 MB at 1 GB).
+
 ## Caveats
 
 - Absolute timings come from one machine and vary between runs; ratios are more stable.
