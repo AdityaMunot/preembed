@@ -68,6 +68,7 @@ ON_ERROR_MODES = ("raise", "skip", "collect")
 _DOCUMENT_ERRORS = (OSError, PreembedError, ValueError)
 _FAILED_NAME_EXAMPLES = 3
 FRONTMATTER_MODES = ("strip", "keep")
+CHUNK_MODES = ("word", "semantic")
 # DocumentInfo -> key; documents sharing a non-None key are versions of one document.
 GroupFunction = Callable[[DocumentInfo], Hashable | None]
 
@@ -135,6 +136,9 @@ class Pipeline:
     # cleaning; "keep" leaves it in the text. Parsed values reach keep/group
     # functions as DocumentInfo.frontmatter either way.
     frontmatter: str = "strip"
+    # "word" packs words (or tokens, with a tokenizer) up to chunk_size; "semantic"
+    # splits paragraphs, then sentences, then words only as needed (word budget only).
+    chunk_mode: str = "word"
 
     def run(
         self,
@@ -517,7 +521,7 @@ class Pipeline:
             text,
             chunk_size=self.chunk_size,
             overlap=self.overlap,
-            mode="word" if self.tokenizer is None else "token",
+            mode=self.chunk_mode if self.tokenizer is None else "token",
             tokenizer=self.tokenizer,
         )
         chunks = [text[start:end] for start, end in spans]
@@ -544,6 +548,13 @@ class Pipeline:
             raise ValueError("overlap must be greater than or equal to 0")
         if self.overlap >= self.chunk_size:
             raise ValueError("overlap must be smaller than chunk_size")
+        if self.chunk_mode not in CHUNK_MODES:
+            raise ValueError(
+                f"chunk_mode must be one of {', '.join(CHUNK_MODES)}, "
+                f"got {self.chunk_mode!r}"
+            )
+        if self.chunk_mode == "semantic" and self.tokenizer is not None:
+            raise ValueError("chunk_mode='semantic' does not support a tokenizer")
         if self.frontmatter not in FRONTMATTER_MODES:
             raise ValueError(
                 f"frontmatter must be one of {', '.join(FRONTMATTER_MODES)}, "

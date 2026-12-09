@@ -6,7 +6,14 @@ from pathlib import Path
 
 import pytest
 
-from preembed import Pipeline, chunk_text, clean_text, dedupe_chunks, score_chunks
+from preembed import (
+    Pipeline,
+    chunk_spans,
+    chunk_text,
+    clean_text,
+    dedupe_chunks,
+    score_chunks,
+)
 
 
 def test_chunk_text_empty_returns_empty_list():
@@ -281,3 +288,54 @@ def test_pieces_of_a_split_code_block_carry_its_language():
         for c in result.scored_chunks
         if c.text.startswith(("Intro", "Closing", "```"))
     )
+
+
+def test_semantic_mode_splits_at_sentences_not_abbreviations():
+    text = "Use tools e.g. hammers now. Dr. Smith agreed. Pi is 3.14 exactly!"
+
+    chunks = chunk_text(text, chunk_size=5, overlap=0, mode="semantic")
+
+    assert chunks == [
+        "Use tools e.g. hammers now.",
+        "Dr. Smith agreed.",
+        "Pi is 3.14 exactly!",
+    ]
+
+
+def test_semantic_mode_oversized_sentence_falls_back_to_words():
+    chunks = chunk_text("Short one. a b c d e f g h.", 3, 0, mode="semantic")
+
+    assert chunks == ["Short one. a", "b c d", "e f g", "h."]
+
+
+def test_semantic_mode_spans_are_exact_code_point_slices():
+    text = "Ça va très bien. Énorme ñandú 🚀!\n\nFin du 文档. Merci."
+
+    spans = chunk_spans(text, 4, 1, mode="semantic")
+
+    assert [text[start:end] for start, end in spans] == [
+        "Ça va très bien.",
+        "Énorme ñandú 🚀!",
+        "Fin du 文档. Merci.",
+    ]
+
+
+def test_pipeline_semantic_chunk_mode():
+    text = "First point is here. Second point follows. Third point ends."
+
+    result = Pipeline(chunk_size=4, overlap=0, chunk_mode="semantic").run(text)
+
+    assert result.chunks == [
+        "First point is here.",
+        "Second point follows.",
+        "Third point ends.",
+    ]
+
+
+@pytest.mark.parametrize(
+    "config",
+    [{"chunk_mode": "sentence"}, {"chunk_mode": "semantic", "tokenizer": str.split}],
+)
+def test_pipeline_rejects_invalid_chunk_mode(config):
+    with pytest.raises(ValueError, match="chunk_mode"):
+        Pipeline(**config).run("Some text.")

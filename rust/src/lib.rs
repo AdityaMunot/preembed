@@ -49,31 +49,40 @@ fn validate_chunk_config(chunk_size: usize, overlap: usize) -> PyResult<()> {
 }
 
 #[pyfunction]
+#[pyo3(signature = (text, chunk_size, overlap, preserve_headings, semantic=false))]
 fn chunk_text(
     text: &str,
     chunk_size: usize,
     overlap: usize,
     preserve_headings: bool,
+    semantic: bool,
 ) -> PyResult<Vec<String>> {
     validate_chunk_config(chunk_size, overlap)?;
-    Ok(chunk::chunk_text(
-        text,
-        chunk_size,
-        overlap,
-        preserve_headings,
-    ))
+    let chunker = if semantic {
+        chunk::semantic_chunk_text
+    } else {
+        chunk::chunk_text
+    };
+    Ok(chunker(text, chunk_size, overlap, preserve_headings))
 }
 
 /// Chunk boundaries as Python (code point) offsets into `text`.
 #[pyfunction]
+#[pyo3(signature = (text, chunk_size, overlap, preserve_headings, semantic=false))]
 fn chunk_text_spans(
     text: &str,
     chunk_size: usize,
     overlap: usize,
     preserve_headings: bool,
+    semantic: bool,
 ) -> PyResult<Vec<(usize, usize)>> {
     validate_chunk_config(chunk_size, overlap)?;
-    let spans = chunk::chunk_spans(text, chunk_size, overlap, preserve_headings);
+    let chunker = if semantic {
+        chunk::semantic_chunk_spans
+    } else {
+        chunk::chunk_spans
+    };
+    let spans = chunker(text, chunk_size, overlap, preserve_headings);
     if text.is_ascii() {
         return Ok(spans);
     }
@@ -545,6 +554,24 @@ mod proptest_fuzz {
             for c in chunk::chunk_text(&s, chunk_size, overlap, true) {
                 prop_assert!(s.contains(&c), "chunk {:?} is not a slice of the source", c);
             }
+        }
+
+        #[test]
+        fn semantic_chunks_fit_and_cover_the_source(
+            s in "\\PC{0,2000}",
+            chunk_size in 1usize..60,
+            overlap in 0usize..59,
+        ) {
+            prop_assume!(overlap < chunk_size);
+            let spans = chunk::semantic_chunk_spans(&s, chunk_size, overlap, true);
+            let mut covered = 0;
+            for &(start, end) in &spans {
+                let c = &s[start..end];
+                prop_assert!(c.split_whitespace().count() <= chunk_size, "{:?}", c);
+                prop_assert!(start <= covered || s[covered..start].trim().is_empty());
+                covered = covered.max(end);
+            }
+            prop_assert!(s[covered..].trim().is_empty());
         }
 
         #[test]

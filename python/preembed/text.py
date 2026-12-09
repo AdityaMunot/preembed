@@ -157,7 +157,12 @@ def chunk_text(
     mode: str = "word",
     tokenizer: Tokenizer | None = None,
 ) -> list[str]:
-    """Split text into LLM-ready chunks."""
+    """Split text into LLM-ready chunks.
+
+    ``mode="word"`` (default) packs words up to ``chunk_size``; ``"token"`` measures the
+    budget with ``tokenizer``; ``"semantic"`` measures it in words but splits paragraphs,
+    then sentences, then words only as needed and overlaps whole trailing units.
+    """
     spans = chunk_spans(
         text, chunk_size, overlap, preserve_headings, mode=mode, tokenizer=tokenizer
     )
@@ -175,8 +180,8 @@ def chunk_spans(
 ) -> list[tuple[int, int]]:
     """Return ``(start, end)`` offsets of the chunks ``chunk_text`` produces."""
     _validate_chunk_config(text, chunk_size, overlap)
-    if mode not in {"word", "token"}:
-        raise ValueError("mode must be 'word' or 'token'.")
+    if mode not in {"word", "token", "semantic"}:
+        raise ValueError("mode must be 'word', 'token', or 'semantic'.")
     if mode == "token":
         if tokenizer is None or not callable(tokenizer):
             raise TypeError("token mode requires a callable tokenizer.")
@@ -190,6 +195,7 @@ def chunk_spans(
         chunk_size,
         overlap,
         preserve_headings,
+        mode == "semantic",
         context="chunk_text",
     )
 
