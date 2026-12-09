@@ -99,7 +99,7 @@ for chunk in result.scored_chunks:
 print(result.stats.duplicate_ratio)
 ```
 
-`Pipeline.stream(source, batch_size=50)` yields results batch by batch for large corpora. It removes exact, formatting-only and near duplicates across batches, as does `preembed export`, and keeps the same chunks as `run()`. Memory grows with the unique content kept: peak RSS rose about 2 to 6 MB per MB of unique input in [our scale benchmark](benchmarks/README.md#scale-and-memory), while `run()` needed 5.5 to 10 times the corpus size. The stages are also available separately:
+`Pipeline.stream(source, batch_size=50)` yields results batch by batch for large corpora. It removes exact, formatting-only and near duplicates across batches, as does `preembed export`, and keeps the same chunks as `run()`. Memory grows with the unique content kept: 1.76 GiB peak for a 1 GiB synthetic corpus in [our scale benchmark](benchmarks/README.md#scale-and-memory), against 4.39 GiB for `run()`; `near_duplicates=False` keeps it near flat. The stages are also available separately:
 
 ```python
 from preembed import chunk_text, clean_text, dedupe_chunks, score_chunks
@@ -173,7 +173,7 @@ Without a tokenizer, sizes are whitespace-separated words. With one, every chunk
 
 ## Benchmarks
 
-How much preembed removes depends on the corpus: most of a versioned docs folder, close to nothing on clean single-version docs. On a 2,000-document synthetic corpus, cleaning is about 8x faster than BeautifulSoup (`html.parser`) and about 5x faster than a stdlib regex tag stripper. Near-duplicate removal (verified Jaccard at threshold 0.9 on 3-word shingles; catches light edits, not paraphrases) is about 14x faster than datasketch MinHashLSH on the same shingles. It removed 94% of copies with 1% of words changed but only 27% with 5% changed. The full pipeline takes about 1.3x the time of a minimal BeautifulSoup + LangChain recipe while also removing near duplicates and scoring. Token-mode chunking is about 3x slower than chonkie because every chunk is verified. Methodology, full tables, and the real-corpus results are in [benchmarks/](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
+How much preembed removes depends on the corpus: most of a versioned docs folder, close to nothing on clean single-version docs. On a 2,000-document synthetic corpus, cleaning is about 8x faster than BeautifulSoup (`html.parser`) and about 5x faster than a stdlib regex tag stripper. Near-duplicate removal (verified Jaccard at threshold 0.9 on 3-word shingles; catches light edits, not paraphrases) is about 15x faster than datasketch MinHashLSH on the same shingles. It removed 94% of copies with 1% of words changed but only 27% with 5% changed. The full pipeline is about 1.35x faster than a minimal BeautifulSoup + LangChain + exact-dedupe recipe while also removing near duplicates and scoring. Token-mode chunking is about 3x slower than chonkie because every chunk is verified. Methodology, full tables, and the real-corpus results are in [benchmarks/](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
 
 ## Versioning
 
