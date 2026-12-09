@@ -188,10 +188,13 @@ def test_cli_near_duplicate_flags_override_config(tmp_path, capsys):
     base = tmp_path / "base.json"
     Pipeline(near_duplicate_threshold=0.7, near_duplicates=False).save_config(base)
 
+    near_on = tmp_path / "near_on.json"
+    Pipeline(near_duplicate_threshold=0.7).save_config(near_on)
+    flags = ["--near-threshold", "0.8", "--no-near-dupes"]
+
     assert main(["config", "dump", "--config", str(base)]) == 0
     kept = Pipeline.from_config(json.loads(capsys.readouterr().out))
-    flags = ["config", "dump", "--near-threshold", "0.8", "--no-near-dupes"]
-    assert main(flags) == 0
+    assert main(["config", "dump", "--config", str(near_on), *flags]) == 0
     overridden = Pipeline.from_config(json.loads(capsys.readouterr().out))
 
     assert kept == Pipeline(near_duplicate_threshold=0.7, near_duplicates=False)
