@@ -3,7 +3,16 @@ import json
 import pytest
 from preembed import Pipeline
 from preembed.cli import main
-from preembed.compare import Query, baseline_chunks, compare, evaluate
+from preembed.compare import (
+    BM25,
+    Query,
+    baseline_chunks,
+    compare,
+    evaluate,
+    is_relevant,
+    load_queries,
+    redundant_flags,
+)
 from preembed.readers import DEFAULT_READERS
 
 AGENTS = "# Agents\n\n" + "Agents plan tasks and call tools to finish work. " * 40
@@ -228,3 +237,89 @@ def test_compare_baseline_uses_pipeline_readers(tmp_path):
         ("bad.xyz", "RuntimeError")
     ]
     assert ("rows.csv", "name: Bob role: agent") in base
+
+
+@pytest.mark.parametrize(
+    ("k", "error"), [(0, ValueError), (-1, ValueError), (2.0, TypeError)]
+)
+def test_evaluate_and_compare_reject_invalid_k(tmp_path, k, error):
+    corpus = _versioned_corpus(tmp_path)
+    chunks = [("a.md", "agents plan"), ("b.md", "agents recall")]
+
+    with pytest.raises(error, match="k must be"):
+        evaluate(chunks, [Query("agents", ["a.md"])], k=k)
+    with pytest.raises(error, match="k must be"):
+        compare(str(corpus), [Query("agents")], Pipeline(), k=k)
+
+
+def test_evaluate_with_no_chunks_or_no_queries():
+    empty = evaluate([], [Query("agents", ["a.md"])])
+    assert (empty.chunks, empty.hit_at_k, empty.mrr) == (0, 0.0, 0.0)
+
+    unlabeled = evaluate([("a.md", "agents")], [])
+    assert (unlabeled.hit_at_k, unlabeled.mrr, unlabeled.redundant_share) == (
+        None,
+        None,
+        0.0,
+    )
+
+
+def test_is_relevant_matches_paths_and_normalized_text():
+    labeled = Query("q", ["agents.md", "Plan  TASKS"])
+
+    assert is_relevant(labeled, "v2/agents.md", "unrelated")
+    assert not is_relevant(labeled, "v2/my-agents.md", "unrelated")
+    assert is_relevant(labeled, "x.md", "Agents plan\ntasks today")
+    assert not is_relevant(Query("q"), "agents.md", "Plan tasks")
+
+
+def test_load_queries_skips_blank_lines_and_accepts_string_relevant(tmp_path):
+    path = tmp_path / "queries.jsonl"
+    path.write_text('\n{"query": "agents", "relevant": "a.md"}\n\n{"query": "x"}\n')
+
+    queries = load_queries(path)
+
+    assert [(q.text, q.relevant) for q in queries] == [
+        ("agents", ["a.md"]),
+        ("x", None),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("[1, 2]\n", "queries.jsonl:1: expected a JSON object"),
+        ("\n\n", "no queries in"),
+        ('{"query": "   "}\n', '"query" must be a non-empty string'),
+        ('{"query": "x", "relevant": [""]}\n', '"relevant" must be a string or a list'),
+    ],
+)
+def test_load_queries_rejects_malformed_files(tmp_path, content, message):
+    path = tmp_path / "queries.jsonl"
+    path.write_text(content)
+
+    with pytest.raises(ValueError, match=message):
+        load_queries(path)
+
+
+def test_baseline_tokenizer_errors_raise_without_an_error_list(tmp_path):
+    corpus = _versioned_corpus(tmp_path)
+
+    def tokenizer(text):
+        raise ValueError("unsupported text")
+
+    with pytest.raises(ValueError, match="unsupported text"):
+        baseline_chunks(str(corpus), 8, 0, tokenizer)
+
+
+def test_baseline_chunks_of_empty_source_is_empty(tmp_path, monkeypatch):
+    _versioned_corpus(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    assert baseline_chunks("", 8, 0) == []
+
+
+def test_bm25_and_redundancy_on_degenerate_input():
+    assert BM25([]).top("agents", 3) == []
+    assert BM25(["agents plan", "memory"]).top("agents", 0) == []
+    assert redundant_flags(["", "", "agents plan tasks"]) == [False, True, False]

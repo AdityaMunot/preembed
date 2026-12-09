@@ -339,3 +339,142 @@ def test_pipeline_semantic_chunk_mode():
 def test_pipeline_rejects_invalid_chunk_mode(config):
     with pytest.raises(ValueError, match="chunk_mode"):
         Pipeline(**config).run("Some text.")
+
+
+@pytest.mark.parametrize("text", ["", " ", "\t\n \r\n"])
+def test_primitives_on_empty_and_whitespace_only_text(text):
+    assert clean_text(text) == ""
+    assert clean_text(text, preserve_structure=True) == ""
+    assert chunk_text(text, 4, 0) == []
+    assert chunk_text(text, 4, 0, mode="semantic") == []
+    assert chunk_text(text, 4, 0, mode="token", tokenizer=str.split) == []
+    assert Pipeline().run(text).chunks == []
+
+
+def test_pipeline_run_treats_empty_string_as_text_not_current_folder(
+    tmp_path, monkeypatch
+):
+    (tmp_path / "doc.md").write_text("Some document in the working directory.")
+    monkeypatch.chdir(tmp_path)
+
+    result = Pipeline().run("")
+
+    assert result.chunks == []
+    assert result.stats.total_documents == 1
+
+
+@pytest.mark.parametrize("mode", ["word", "semantic", "token"])
+def test_unicode_graphemes_are_never_split(mode):
+    words = ["日本", "👍🏽", "e\u0301", "👨\u200d👩\u200d👧"]
+    text = " ".join(words)
+    tokenizer = str.split if mode == "token" else None
+
+    assert chunk_text(text, 1, 0, mode=mode, tokenizer=tokenizer) == words
+    spans = chunk_spans(text, 1, 0, mode=mode, tokenizer=tokenizer)
+    assert [text[start:end] for start, end in spans] == words
+
+
+@pytest.mark.parametrize("mode", ["word", "semantic", "token"])
+def test_crlf_line_endings_are_line_breaks(mode):
+    text = "alpha\r\nbeta\r\n\r\ngamma"
+    tokenizer = str.split if mode == "token" else None
+
+    assert chunk_text(text, 2, 0, mode=mode, tokenizer=tokenizer) == [
+        "alpha\r\nbeta",
+        "gamma",
+    ]
+    assert clean_text(text) == "alpha beta gamma"
+    assert clean_text(text, preserve_structure=True) == "alpha\nbeta\n\ngamma"
+    assert Pipeline(chunk_size=2, overlap=0).run(text).chunks == [
+        "alpha\nbeta",
+        "gamma",
+    ]
+
+
+@pytest.mark.parametrize("mode", ["word", "semantic", "token"])
+def test_document_of_exactly_chunk_size_is_one_chunk(mode):
+    words = [f"w{i}" for i in range(8)]
+    tokenizer = str.split if mode == "token" else None
+
+    assert chunk_text(" ".join(words), 8, 0, mode=mode, tokenizer=tokenizer) == [
+        " ".join(words)
+    ]
+    assert (
+        len(chunk_text(" ".join([*words, "w8"]), 8, 0, mode=mode, tokenizer=tokenizer))
+        == 2
+    )
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"chunk_size": 2.5}, "chunk_size must be an integer"),
+        ({"chunk_size": "8"}, "chunk_size must be an integer"),
+        ({"chunk_size": True}, "chunk_size must be an integer"),
+        ({"overlap": None}, "overlap must be an integer"),
+        ({"preserve_headings": "yes"}, "preserve_headings must be a boolean"),
+    ],
+)
+def test_chunk_functions_reject_wrong_argument_types(kwargs, message):
+    options = {"chunk_size": 4, "overlap": 0, **kwargs}
+    for chunk in (chunk_text, chunk_spans):
+        with pytest.raises(TypeError, match=message):
+            chunk("a b c", **options)
+
+
+@pytest.mark.parametrize(
+    ("config", "message"),
+    [
+        ({"chunk_size": 0, "overlap": 0}, "chunk_size must be greater than 0"),
+        ({"overlap": -1}, "overlap must be greater than or equal to 0"),
+        ({"chunk_size": 10, "overlap": 10}, "overlap must be smaller than chunk_size"),
+    ],
+)
+def test_sizes_are_validated_at_every_entry_point(tmp_path, config, message):
+    (tmp_path / "a.md").write_text("text")
+    options = {"chunk_size": 512, "overlap": 64, **config}
+    for chunk in (chunk_text, chunk_spans):
+        with pytest.raises(ValueError, match=message):
+            chunk("text", options["chunk_size"], options["overlap"])
+    with pytest.raises(ValueError, match=message):
+        Pipeline(**config).run("text")
+    with pytest.raises(ValueError, match=message):
+        list(Pipeline(**config).stream(str(tmp_path)))
+
+
+def test_clean_text_rejects_non_boolean_preserve_structure():
+    with pytest.raises(TypeError, match="preserve_structure must be a boolean"):
+        clean_text("text", preserve_structure="yes")  # type: ignore[arg-type]
+
+
+def test_stream_rejects_non_string_source():
+    with pytest.raises(TypeError, match="expects a path string"):
+        list(Pipeline().stream(Path(".")))  # type: ignore[arg-type]
+
+
+def test_reader_returning_non_string_is_a_type_error(tmp_path):
+    (tmp_path / "a.md").write_text("text")
+    pipeline = Pipeline(readers={".md": lambda path: b"bytes"})  # type: ignore[dict-item]
+
+    with pytest.raises(
+        TypeError, match=r"reader for '\.md' returned bytes, expected str"
+    ):
+        pipeline.run(str(tmp_path))
+
+
+def test_keep_function_with_incomparable_keys_is_a_value_error(tmp_path):
+    (tmp_path / "a.md").write_text("first document text")
+    (tmp_path / "b.md").write_text("second document text")
+    keys = iter([1, "x"])
+
+    with pytest.raises(ValueError, match="keep function returned incomparable keys"):
+        Pipeline(keep=lambda info: next(keys)).run(str(tmp_path))
+
+
+def test_unclosed_code_fence_still_labels_split_code_chunks():
+    code = "\n".join(f"    value_{i} = compute({i}) + offset" for i in range(6))
+    result = Pipeline(chunk_size=8, overlap=0).run(f"Intro.\n\n```python\n{code}\n")
+
+    languages = [chunk.code_language for chunk in result.scored_chunks]
+    assert languages[0] is None
+    assert languages[1:] == ["python"] * 5

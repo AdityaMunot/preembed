@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 
-from preembed import Pipeline, score_chunks
+from preembed import Pipeline, ScoreConfig, score_chunks
 
 
 def test_pipeline_handles_non_utf8_file(tmp_path: Path):
@@ -367,3 +367,29 @@ def test_run_dedupe_does_not_copy_chunk_text(tmp_path: Path):
     assert len(result.duplicates) == len(result.chunks)
     # Chunks plus overlap stay near the corpus size; returning deduped text would not.
     assert peak < 2 * corpus_bytes
+
+
+def test_html_report_counts_superseded_documents(tmp_path: Path):
+    (tmp_path / "a.md").write_text("First page about retrieval and chunking. " * 5)
+    (tmp_path / "b.md").write_text("Second page about embeddings and search. " * 5)
+    result = Pipeline(group=lambda info: "page").run(str(tmp_path))
+    assert result.superseded == {"b.md": "a.md"} and not result.duplicates
+
+    text = _html_report(result, tmp_path)
+
+    assert "superseded documents: 1" in text
+    assert "No duplicates or superseded documents" not in text
+
+
+def test_report_recommends_smaller_chunks_for_too_long_chunks(tmp_path: Path):
+    config = ScoreConfig(too_short_below=1, too_long_above=5, ideal_min=1, ideal_max=5)
+    result = Pipeline(chunk_size=50, overlap=0, score_config=config).run(
+        "Long chunk with many distinct words about retrieval pipelines. " * 3
+    )
+    assert "too_long" in result.scored_chunks[0].warnings
+    target = tmp_path / "report.json"
+
+    result.save_report(str(target))
+
+    recommendations = json.loads(target.read_text())["recommendations"]
+    assert any("Reduce chunk_size" in rec for rec in recommendations)

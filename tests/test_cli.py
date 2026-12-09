@@ -295,3 +295,79 @@ def test_export_semantic_chunk_mode_splits_at_sentences(tmp_path):
     assert code == 0
     assert len(records) > 1
     assert all(record["text"].endswith(".") for record in records)
+
+
+def test_empty_source_is_usage_error_not_current_folder(tmp_path, capsys, monkeypatch):
+    _good_corpus(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    assert main(["check", ""]) == 2
+    assert "source path does not exist" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        (["--chunk-size", "ten"], "expected an integer, got 'ten'"),
+        (["--overlap", "1.5"], "expected an integer, got '1.5'"),
+        (["--overlap", "-1"], "must be >= 0, got -1"),
+        (["--min-score", "high"], "expected a number, got 'high'"),
+    ],
+)
+def test_malformed_numeric_options_name_the_bad_value(tmp_path, capsys, extra, message):
+    corpus = _good_corpus(tmp_path)
+
+    assert main(["check", str(corpus), *extra]) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_tokenizer_without_tiktoken_is_usage_error(tmp_path, capsys, monkeypatch):
+    corpus = _good_corpus(tmp_path)
+    monkeypatch.setitem(sys.modules, "tiktoken", None)
+
+    assert main(["check", str(corpus), "--tokenizer", "tiktoken:cl100k_base"]) == 2
+    assert "requires `pip install tiktoken`" in capsys.readouterr().err
+
+
+def test_unknown_tiktoken_encoding_is_usage_error(tmp_path, capsys):
+    pytest.importorskip("tiktoken")
+    corpus = _good_corpus(tmp_path)
+
+    assert main(["check", str(corpus), "--tokenizer", "tiktoken:nope"]) == 2
+    assert "cannot load tiktoken encoding 'nope'" in capsys.readouterr().err
+
+
+def test_group_file_that_fails_to_import_is_usage_error(tmp_path, capsys, monkeypatch):
+    corpus = _good_corpus(tmp_path)
+    policy = tmp_path / "policy.py"
+    policy.write_text("raise RuntimeError('broken policy')\n")
+    # An earlier file-based --group load may have left its module registered.
+    monkeypatch.delitem(sys.modules, "_preembed_group_policy", raising=False)
+    modules = set(sys.modules)
+
+    assert main(["check", str(corpus), "--group", f"{policy}:page"]) == 2
+    assert "cannot load --group" in capsys.readouterr().err
+    assert set(sys.modules) == modules
+
+
+def test_group_function_missing_from_module_is_usage_error(tmp_path, capsys):
+    corpus = _good_corpus(tmp_path)
+
+    assert main(["check", str(corpus), "--group", "json:no_such_function"]) == 2
+    assert "--group" in capsys.readouterr().err
+
+
+def test_export_reports_superseded_documents(tmp_path, capsys):
+    docs = tmp_path / "docs"
+    for version in ("v1", "v2"):
+        (docs / version).mkdir(parents=True)
+        (docs / version / "page.md").write_text(f"{PROSE} Release {version}.")
+    policy = tmp_path / "policy.py"
+    policy.write_text("def page(doc):\n    return doc.name.split('/')[-1]\n")
+    output = tmp_path / "out.jsonl"
+
+    code = main(["export", str(docs), "-o", str(output), "--group", f"{policy}:page"])
+
+    assert code == 0
+    assert "skipped 1 superseded documents (--group)" in capsys.readouterr().err
+    assert len(output.read_text().splitlines()) == 1

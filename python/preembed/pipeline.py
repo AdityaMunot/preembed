@@ -364,6 +364,9 @@ class Pipeline:
         # Whole-stream totals for the final log record.
         totals = PipelineMetrics()
         total_produced = 0
+        # Path("") means the current directory; an empty source names no path.
+        if not source:
+            raise ValueError("Pipeline.stream() requires a file or directory path")
         path = Path(source)
         if not path.exists():
             raise FileNotFoundError(f"source path does not exist: {source}")
@@ -892,7 +895,8 @@ def _load_documents(
 ) -> tuple[list[_Document], Counter[str]]:
     path = Path(source)
     try:
-        exists = path.exists()
+        # Path("") means the current directory; an empty source is empty text.
+        exists = bool(source) and path.exists()
     except OSError as error:
         # Raw text longer than the OS path limit cannot be a path; other errors are real.
         if error.errno != errno.ENAMETOOLONG:

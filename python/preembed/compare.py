@@ -143,6 +143,7 @@ def evaluate(
     relevant: Callable[[Query, str, str], bool] = is_relevant,
 ) -> RetrievalMetrics:
     """Retrieve the top ``k`` chunks per query with BM25 and score the results."""
+    _validate_k(k)
     index = BM25([text for _, text in chunks])
     hits = labeled = redundant = returned = sources = 0
     rr = 0.0
@@ -165,6 +166,13 @@ def evaluate(
         redundant_share=redundant / max(1, returned),
         unique_sources_per_query=sources / n,
     )
+
+
+def _validate_k(k: int) -> None:
+    if isinstance(k, bool) or not isinstance(k, int):
+        raise TypeError("k must be an integer.")
+    if k <= 0:
+        raise ValueError("k must be greater than 0.")
 
 
 def load_queries(path: str | Path) -> list[Query]:
@@ -339,6 +347,7 @@ def compare(
     With ``pipeline.on_error`` other than ``"raise"``, unreadable documents are
     skipped on both sides and reported instead of aborting.
     """
+    _validate_k(k)
     pipeline._validate_config()
     baseline_errors: list[DocumentError] = []
     base = baseline_chunks(

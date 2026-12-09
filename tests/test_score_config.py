@@ -236,3 +236,8 @@ def test_presets_are_fresh_and_customizable():
         "boilerplate"
         not in score_chunks(["Not medical advice."], config=preset)[0].warnings
     )
+
+
+def test_with_extra_boilerplate_rejects_bare_string():
+    with pytest.raises(TypeError, match="not a single string"):
+        ScoreConfig().with_extra_boilerplate("subscribe")
