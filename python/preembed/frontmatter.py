@@ -14,7 +14,8 @@ DATE_KEYS = ("updated", "lastmod", "last_modified", "date")
 # YAML needs whitespace or end of line after the colon, so "https://x" is not a key.
 _YAML_KEY = re.compile(r"^([A-Za-z0-9_][\w.-]*)\s*:(?:\s+(.*))?$")
 _TOML_KEY = re.compile(r"^([A-Za-z0-9_][\w.-]*)\s*=\s*(.*)$")
-_TOML_TABLE = re.compile(r"^\[\[?\s*([^\]]+?)\s*\]\]?$")
+_TOML_MULTILINE = ('"""', "'''")
+_TOML_TABLE = re.compile(r"^\[\[?\s*([^\]]+?)\s*\]\]?\s*(?:#.*)?$")
 _DATE = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2})"
     r"(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?"
@@ -114,21 +115,51 @@ def _parse_yaml(lines: list[str]) -> dict[str, Any]:
 def _parse_toml(lines: list[str]) -> dict[str, Any]:
     values: dict[str, Any] = {}
     table: str | None = None
+    # Open multiline string: its delimiter, the key it belongs to, and its lines.
+    delimiter = ""
+    owner: str | None = None
+    buffer: list[str] = []
     for line in lines:
+        if delimiter:
+            end = line.find(delimiter)
+            if table is not None:
+                values[table] = f"{values[table]}\n{line.strip()}".strip()
+            elif end == -1:
+                buffer.append(line)
+            else:
+                buffer.append(line[:end])
+                assert owner is not None
+                values[owner] = "\n".join(buffer)
+            if end != -1:
+                delimiter = ""
+            continue
         line = line.strip()
         header = _TOML_TABLE.match(line)
         if header is not None:
             table = header.group(1)
             values.setdefault(table, "")
             continue
+        match = _TOML_KEY.match(line)
         if table is not None:
             # Table contents stay raw so they cannot shadow root keys.
             if line:
                 values[table] = f"{values[table]}\n{line}".strip()
+        if match is None:
             continue
-        match = _TOML_KEY.match(line)
-        if match is not None:
-            values[match.group(1)] = _parse_value(match.group(2).strip(), [])
+        key, raw = match.group(1), match.group(2).strip()
+        opener = raw[:3]
+        if opener not in _TOML_MULTILINE:
+            if table is None:
+                values[key] = _parse_value(raw, [])
+            continue
+        end = raw.find(opener, 3)
+        if end != -1:
+            if table is None:
+                values[key] = raw[3:end]
+        else:
+            delimiter, owner = opener, key
+            # A newline right after the opening delimiter is not part of the value.
+            buffer = [raw[3:]] if raw[3:] else []
     return values
 
 
@@ -153,9 +184,10 @@ def _split_list(inner: str) -> list[str]:
     items: list[str] = []
     current: list[str] = []
     quote = ""
-    for char in inner:
+    for index, char in enumerate(inner):
         if quote:
-            quote = "" if char == quote else quote
+            if char == quote and not (quote == '"' and _escaped(inner, index)):
+                quote = ""
         elif char in "\"'":
             quote = char
         elif char == ",":
@@ -170,13 +202,23 @@ def _split_list(inner: str) -> list[str]:
 
 def _strip_comment(value: str) -> str:
     """Drop a trailing ``# comment`` that sits outside any quotes."""
-    value = value.strip()
-    if value[:1] in ("'", '"'):
-        close = value.find(value[0], 1)
-        return value if close == -1 else value[: close + 1]
-    if value.startswith("#"):
-        return ""
-    return re.sub(r"\s+#.*$", "", value)
+    quote = ""
+    for index, char in enumerate(value):
+        previous = value[index - 1] if index else " "
+        if quote:
+            # A backslash escapes the next character inside double quotes.
+            if char == quote and not (quote == '"' and _escaped(value, index)):
+                quote = ""
+        elif char in "\"'" and previous in " \t[,":
+            quote = char
+        elif char == "#" and previous in " \t":
+            return value[:index].strip()
+    return value.strip()
+
+
+def _escaped(value: str, index: int) -> bool:
+    backslashes = len(value[:index]) - len(value[:index].rstrip("\\"))
+    return backslashes % 2 == 1
 
 
 def _unquote(value: str) -> str:

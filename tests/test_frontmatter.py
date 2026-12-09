@@ -167,3 +167,35 @@ def test_frontmatter_unclosed_within_head_gives_no_values(tmp_path: Path):
     padding = "\n".join(f"key{i}: value" for i in range(1500))
     values = _parsed(tmp_path, f"---\nupdated: 2025-01-05\n{padding}\n---")
     assert values == {}
+
+
+def test_toml_table_header_with_comment(tmp_path: Path):
+    values = _parsed(
+        tmp_path,
+        '+++\ndate = "2024-01-01"\n[params] # metadata\ndate = "2030-01-01"\n'
+        '[[authors.list]] # more\nname = "x"\n+++',
+    )
+    assert values["date"] == "2024-01-01"
+    assert set(values) == {"date", "params", "authors.list"}
+
+
+def test_toml_multiline_strings_are_values(tmp_path: Path):
+    values = _parsed(
+        tmp_path,
+        '+++\ntitle = "T"\nsummary = """\nupdated = "2030-01-01"\nmore\n"""\n'
+        'note = \'\'\'\ndate = 1\n\'\'\'\none = """inline"""\nafter = "x"\n+++',
+    )
+    assert values == {
+        "title": "T",
+        "summary": 'updated = "2030-01-01"\nmore\n',
+        "note": "date = 1\n",
+        "one": "inline",
+        "after": "x",
+    }
+
+
+def test_hash_inside_quoted_array_elements_is_kept(tmp_path: Path):
+    yaml = _parsed(tmp_path, "---\ntags: [\"a # b\", 'c # d', e] # note\n---")
+    assert yaml == {"tags": ["a # b", "c # d", "e"]}
+    toml = _parsed(tmp_path, '+++\ntags = ["a \\" # b", "c"] # note\n+++')
+    assert toml == {"tags": ['a \\" # b', "c"]}
