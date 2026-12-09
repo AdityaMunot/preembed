@@ -1,6 +1,6 @@
 # API stability
 
-preembed's public API is the names in `preembed.__all__`, the names in the `__all__` of the adapter modules `preembed.integrations.langchain` and `preembed.integrations.llamaindex` (listed below), and the `preembed` CLI (`check`, `export`, their flags and exit codes). Anything starting with `_`, and every other module (including `preembed.pipeline`, `preembed.text`, `preembed.types`, and `preembed.integrations._common`), is internal and can change in any release; import public names from the package root or the adapter modules.
+preembed's public API is the names in `preembed.__all__`, the names in the `__all__` of the adapter modules `preembed.integrations.langchain` and `preembed.integrations.llamaindex` and of `preembed.progress` (listed below), and the `preembed` CLI (`check`, `export`, their flags and exit codes). Anything starting with `_`, and every other module (including `preembed.pipeline`, `preembed.text`, `preembed.types`, and `preembed.integrations._common`), is internal and can change in any release; import public names from the package root or the adapter modules.
 
 ## Public names
 
@@ -11,8 +11,9 @@ preembed's public API is the names in `preembed.__all__`, the names in the `__al
 | Name | Status | Since | Notes |
 |---|---|---|---|
 | `Pipeline` | stable | 0.1.0 | `run()`, `stream()`, and the `clean`, `chunk_size`, `overlap`, `dedupe`, `score`, `tokenizer` fields. The `keep`, `group`, `on_error`, `score_config`, and `frontmatter` fields are experimental. |
-| `PipelineResult` | stable | 0.1.0 | `duplicates`, `superseded`, and `errors` are experimental. |
+| `PipelineResult` | stable | 0.1.0 | `duplicates`, `superseded`, `errors`, and `metrics` are experimental. |
 | `PipelineStats` | stable | 0.1.0 | |
+| `PipelineMetrics` | experimental | Unreleased | Per-stage timings and chunk size distribution. |
 | `Chunk` | stable | 0.1.0 | `code_language` is experimental. |
 | `ChunkMetadata` | stable | 0.1.0 | `code_language` is experimental. |
 | `DedupeResult` | stable | 0.1.0 | |
@@ -46,6 +47,15 @@ Import these from their module; the framework is only imported when you do. See 
 | `PreembedDocumentTransformer` | `preembed.integrations.langchain` | stable | 0.2.0 |
 | `PreembedNodeParser` | `preembed.integrations.llamaindex` | stable | 0.2.0 |
 | `PreembedFilter` | `preembed.integrations.llamaindex` | stable | 0.2.0 |
+
+### Progress helpers
+
+Import from `preembed.progress`; tqdm is only imported when you call it (`pip install "preembed[progress]"`). Progress callbacks' `elapsed` and `remaining` keyword arguments are experimental.
+
+| Name | Module | Status | Since |
+|---|---|---|---|
+| `tqdm_progress` | `preembed.progress` | experimental | Unreleased |
+| `TqdmProgress` | `preembed.progress` | experimental | Unreleased |
 
 ## Versioning and deprecation
 

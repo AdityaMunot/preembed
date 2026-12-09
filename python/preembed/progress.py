@@ -5,6 +5,8 @@ from __future__ import annotations
 from types import TracebackType
 from typing import Any
 
+__all__ = ["TqdmProgress", "tqdm_progress"]
+
 
 class TqdmProgress:
     """Progress callback that draws one tqdm bar over the documents processed.
