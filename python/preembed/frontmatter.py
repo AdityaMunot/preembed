@@ -30,6 +30,9 @@ def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     Without a well-formed block the values are empty and the text is returned unchanged.
     """
     start = 1 if text.startswith("\ufeff") else 0
+    # Cheap exit for the common case: the first non-blank text must open a block.
+    if not text[start:].lstrip().startswith(("---", "+++")):
+        return {}, text
     lines = text[start:].split("\n")
     first = 0
     while first < len(lines) and not lines[first].strip():

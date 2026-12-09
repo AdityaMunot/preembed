@@ -11,6 +11,7 @@ def chunk_text(
     preserve_headings: bool,
     semantic: bool = False,
 ) -> list[str]: ...
+def code_blocks(text: str) -> list[tuple[int, int, str]]: ...
 def chunk_text_spans(
     text: str,
     chunk_size: int,
