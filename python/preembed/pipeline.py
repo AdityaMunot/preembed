@@ -29,6 +29,7 @@ from .types import (
     DuplicateInfo,
     PipelineResult,
     PipelineStats,
+    ScoreConfig,
     Tokenizer,
 )
 
@@ -97,6 +98,8 @@ class Pipeline:
     # aborts the run, "skip" drops it with a warning, "collect" also records it in
     # result.errors.
     on_error: str = "raise"
+    # Tunes the built-in chunk scorer; None keeps the default scores.
+    score_config: ScoreConfig | None = None
 
     def run(
         self,
@@ -410,7 +413,7 @@ class Pipeline:
         return chunks, metadata
 
     def _score(self, chunks: list[str]) -> list[Chunk]:
-        return score_chunks(chunks, tokenizer=self.tokenizer)
+        return score_chunks(chunks, tokenizer=self.tokenizer, config=self.score_config)
 
     def _validate_config(self) -> None:
         if self.tokenizer is not None and not callable(self.tokenizer):
@@ -436,6 +439,10 @@ class Pipeline:
                 f"on_error must be one of {', '.join(ON_ERROR_MODES)}, "
                 f"got {self.on_error!r}"
             )
+        if self.score_config is not None and not isinstance(
+            self.score_config, ScoreConfig
+        ):
+            raise TypeError("score_config must be a ScoreConfig or None")
 
     def _apply_keep(
         self, infos: list[DocumentInfo], warnings: list[str]

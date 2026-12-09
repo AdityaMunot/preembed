@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, runtime_checkable
 
 
@@ -33,6 +34,136 @@ class Scorer(Protocol):
     """Callable that accepts a chunk string and returns a score in [0.0, 1.0]."""
 
     def __call__(self, text: str, /) -> float: ...
+
+
+_DEFAULT_BOILERPLATE_TERMS = (
+    "home",
+    "login",
+    "sign in",
+    "privacy policy",
+    "terms of service",
+    "contact",
+    "copyright",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ScoreConfig:
+    """Tunable parameters of the built-in chunk scorer; defaults reproduce its current scores.
+
+    The score is ``length_weight * length + density_weight * density + duplicate_weight *
+    duplicate + structure_weight * structure - warning penalties``, clamped to [0, 1].
+    Weights are used as given (not normalized), so weights summing above 1 saturate.
+    Length thresholds count whitespace words, the same unit the built-in scorer uses
+    even when a tokenizer sets ``Chunk.tokens``.
+    """
+
+    length_weight: float = 0.30
+    density_weight: float = 0.30
+    duplicate_weight: float = 0.20
+    structure_weight: float = 0.20
+    # Duplicate component for a chunk whose normalized text appears more than once.
+    duplicate_score: float = 0.35
+    # "too_short" below this many words, "too_long" above that many.
+    too_short_below: int = 20
+    too_long_above: int = 900
+    # Chunks within [ideal_min, ideal_max] words get the full length component.
+    ideal_min: int = 80
+    ideal_max: int = 700
+    # "low_information_density" below this density component.
+    low_density_threshold: float = 0.45
+    # Case-insensitive substrings; "boilerplate" needs boilerplate_min_matches distinct hits.
+    boilerplate_terms: tuple[str, ...] = _DEFAULT_BOILERPLATE_TERMS
+    boilerplate_min_matches: int = 4
+    boilerplate_penalty: float = 0.25
+    duplicate_penalty: float = 0.15
+    low_density_penalty: float = 0.15
+    # Shared by "too_short" and "too_long".
+    length_penalty: float = 0.05
+
+    def __post_init__(self) -> None:
+        if isinstance(self.boilerplate_terms, str):
+            raise TypeError(
+                "boilerplate_terms must be an iterable of strings, not a string."
+            )
+        object.__setattr__(self, "boilerplate_terms", tuple(self.boilerplate_terms))
+        weights = (
+            self.length_weight,
+            self.density_weight,
+            self.duplicate_weight,
+            self.structure_weight,
+        )
+        for name in (
+            "length_weight",
+            "density_weight",
+            "duplicate_weight",
+            "structure_weight",
+            "boilerplate_penalty",
+            "duplicate_penalty",
+            "low_density_penalty",
+            "length_penalty",
+        ):
+            _require_float(name, getattr(self, name), low=0.0)
+        if not any(weights):
+            raise ValueError("at least one score weight must be greater than 0.")
+        _require_float("duplicate_score", self.duplicate_score, low=0.0, high=1.0)
+        _require_float(
+            "low_density_threshold", self.low_density_threshold, low=0.0, high=1.0
+        )
+        for name in (
+            "too_short_below",
+            "too_long_above",
+            "ideal_min",
+            "ideal_max",
+            "boilerplate_min_matches",
+        ):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer.")
+        if not (
+            self.too_short_below
+            <= self.ideal_min
+            <= self.ideal_max
+            <= self.too_long_above
+        ):
+            raise ValueError(
+                "thresholds must satisfy too_short_below <= ideal_min <= ideal_max "
+                "<= too_long_above."
+            )
+        if any(
+            not isinstance(term, str) or not term.strip()
+            for term in self.boilerplate_terms
+        ):
+            raise ValueError("boilerplate_terms must be non-empty strings.")
+
+    @classmethod
+    def default(cls) -> ScoreConfig:
+        """Return the built-in configuration."""
+        return cls()
+
+    def with_extra_boilerplate(self, terms: Iterable[str]) -> ScoreConfig:
+        """Return a copy that also counts ``terms`` as boilerplate indicators."""
+        if isinstance(terms, str):
+            raise TypeError(
+                "terms must be an iterable of strings, not a single string."
+            )
+        return replace(self, boilerplate_terms=(*self.boilerplate_terms, *terms))
+
+
+def _require_float(
+    name: str, value: object, *, low: float, high: float | None = None
+) -> None:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < low
+        or (high is not None and value > high)
+    ):
+        bound = (
+            f"between {low:g} and {high:g}" if high is not None else f"at least {low:g}"
+        )
+        raise ValueError(f"{name} must be a finite number {bound}.")
 
 
 @dataclass(slots=True)

@@ -12,6 +12,7 @@ __all__ = [
     "PipelineResult",
     "PipelineStats",
     "PreembedError",
+    "ScoreConfig",
     "Scorer",
     "Tokenizer",
     "chunk_spans",
@@ -52,6 +53,7 @@ from .types import (
     OffsetTokenizer,
     PipelineResult,
     PipelineStats,
+    ScoreConfig,
     Scorer,
     Tokenizer,
 )

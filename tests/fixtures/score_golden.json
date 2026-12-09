@@ -1,0 +1,188 @@
+[
+ {
+  "name": "whitespace_only",
+  "text": "   \n ",
+  "score": 0.15,
+  "tokens": 0,
+  "warnings": [
+   "too_short",
+   "low_information_density"
+  ]
+ },
+ {
+  "name": "single_word",
+  "text": "hi",
+  "score": 0.606,
+  "tokens": 1,
+  "warnings": [
+   "too_short"
+  ]
+ },
+ {
+  "name": "short",
+  "text": "distinctword0 distinctword1 distinctword2 distinctword3 distinctword4 distinctword5 distinctword6 distinctword7 distinctword8 distinctword9",
+  "score": 0.66,
+  "tokens": 10,
+  "warnings": [
+   "too_short"
+  ]
+ },
+ {
+  "name": "ideal",
+  "text": "distinctword0 distinctword1 distinctword2 distinctword3 distinctword4 distinctword5 distinctword6 distinctword7 distinctword8 distinctword9 distinctword10 distinctword11 distinctword12 distinctword13 distinctword14 distinctword15 distinctword16 distinctword17 distinctword18 distinctword19 distinctword20 distinctword21 distinctword22 distinctword23 distinctword24 distinctword25 distinctword26 distinctword27 distinctword28 distinctword29 distinctword30 distinctword31 distinctword32 distinctword33 distinctword34 distinctword35 distinctword36 distinctword37 distinctword38 distinctword39 distinctword40 distinctword41 distinctword42 distinctword43 distinctword44 distinctword45 distinctword46 distinctword47 distinctword48 distinctword49 distinctword50 distinctword51 distinctword52 distinctword53 distinctword54 distinctword55 distinctword56 distinctword57 distinctword58 distinctword59 distinctword60 distinctword61 distinctword62 distinctword63 distinctword64 distinctword65 distinctword66 distinctword67 distinctword68 distinctword69 distinctword70 distinctword71 distinctword72 distinctword73 distinctword74 distinctword75 distinctword76 distinctword77 distinctword78 distinctword79 distinctword80 distinctword81 distinctword82 distinctword83 distinctword84 distinctword85 distinctword86 distinctword87 distinctword88 distinctword89 distinctword90 distinctword91 distinctword92 distinctword93 distinctword94 distinctword95 distinctword96 distinctword97 distinctword98 distinctword99",
+  "score": 0.95,
+  "tokens": 100,
+  "warnings": []
+ },
+ {
+  "name": "below_ideal",
+  "text": "distinctword0 distinctword1 distinctword2 distinctword3 distinctword4 distinctword5 distinctword6 distinctword7 distinctword8 distinctword9 distinctword10 distinctword11 distinctword12 distinctword13 distinctword14 distinctword15 distinctword16 distinctword17 distinctword18 distinctword19 distinctword20 distinctword21 distinctword22 distinctword23 distinctword24 distinctword25 distinctword26 distinctword27 distinctword28 distinctword29 distinctword30 distinctword31 distinctword32 distinctword33 distinctword34 distinctword35 distinctword36 distinctword37 distinctword38 distinctword39 distinctword40 distinctword41 distinctword42 distinctword43 distinctword44 distinctword45 distinctword46 distinctword47 distinctword48 distinctword49",
+  "score": 0.838,
+  "tokens": 50,
+  "warnings": []
+ },
+ {
+  "name": "very_long",
+  "text": "distinctword0 distinctword1 distinctword2 distinctword3 distinctword4 distinctword5 distinctword6 distinctword7 distinctword8 distinctword9 distinctword10 distinctword11 distinctword12 distinctword13 distinctword14 distinctword15 distinctword16 distinctword17 distinctword18 distinctword19 distinctword20 distinctword21 distinctword22 distinctword23 distinctword24 distinctword25 distinctword26 distinctword27 distinctword28 distinctword29 distinctword30 distinctword31 distinctword32 distinctword33 distinctword34 distinctword35 distinctword36 distinctword37 distinctword38 distinctword39 distinctword40 distinctword41 distinctword42 distinctword43 distinctword44 distinctword45 distinctword46 distinctword47 distinctword48 distinctword49 distinctword50 distinctword51 distinctword52 distinctword53 distinctword54 distinctword55 distinctword56 distinctword57 distinctword58 distinctword59 distinctword60 distinctword61 distinctword62 distinctword63 distinctword64 distinctword65 distinctword66 distinctword67 distinctword68 distinctword69 distinctword70 distinctword71 distinctword72 distinctword73 distinctword74 distinctword75 distinctword76 distinctword77 distinctword78 distinctword79 distinctword80 distinctword81 distinctword82 distinctword83 distinctword84 distinctword85 distinctword86 distinctword87 distinctword88 distinctword89 distinctword90 distinctword91 distinctword92 distinctword93 distinctword94 distinctword95 distinctword96 distinctword97 distinctword98 distinctword99 distinctword100 distinctword101 distinctword102 distinctword103 distinctword104 distinctword105 distinctword106 distinctword107 distinctword108 distinctword109 distinctword110 distinctword111 distinctword112 distinctword113 distinctword114 distinctword115 distinctword116 distinctword117 distinctword118 distinctword119 distinctword120 distinctword121 distinctword122 distinctword123 distinctword124 distinctword125 distinctword126 distinctword127 distinctword128 distinctword129 distinctword130 distinctword131 distinctword132 distinctword133 distinctword134 distinctword135 distinctword136 distinctword137 distinctword138 distinctword139 distinctword140 distinctword141 distinctword142 distinctword143 distinctword144 distinctword145 distinctword146 distinctword147 distinctword148 distinctword149 distinctword150 distinctword151 distinctword152 distinctword153 distinctword154 distinctword155 distinctword156 distinctword157 distinctword158 distinctword159 distinctword160 distinctword161 distinctword162 distinctword163 distinctword164 distinctword165 distinctword166 distinctword167 distinctword168 distinctword169 distinctword170 distinctword171 distinctword172 distinctword173 distinctword174 distinctword175 distinctword176 distinctword177 distinctword178 distinctword179 distinctword180 distinctword181 distinctword182 distinctword183 distinctword184 distinctword185 distinctword186 distinctword187 distinctword188 distinctword189 distinctword190 distinctword191 distinctword192 distinctword193 distinctword194 distinctword195 distinctword196 distinctword197 distinctword198 distinctword199 distinctword200 distinctword201 distinctword202 distinctword203 distinctword204 distinctword205 distinctword206 distinctword207 distinctword208 distinctword209 distinctword210 distinctword211 distinctword212 distinctword213 distinctword214 distinctword215 distinctword216 distinctword217 distinctword218 distinctword219 distinctword220 distinctword221 distinctword222 distinctword223 distinctword224 distinctword225 distinctword226 distinctword227 distinctword228 distinctword229 distinctword230 distinctword231 distinctword232 distinctword233 distinctword234 distinctword235 distinctword236 distinctword237 distinctword238 distinctword239 distinctword240 distinctword241 distinctword242 distinctword243 distinctword244 distinctword245 distinctword246 distinctword247 distinctword248 distinctword249 distinctword250 distinctword251 distinctword252 distinctword253 distinctword254 distinctword255 distinctword256 distinctword257 distinctword258 distinctword259 distinctword260 distinctword261 distinctword262 distinctword263 distinctword264 distinctword265 distinctword266 distinctword267 distinctword268 distinctword269 distinctword270 distinctword271 distinctword272 distinctword273 distinctword274 distinctword275 distinctword276 distinctword277 distinctword278 distinctword279 distinctword280 distinctword281 distinctword282 distinctword283 distinctword284 distinctword285 distinctword286 distinctword287 distinctword288 distinctword289 distinctword290 distinctword291 distinctword292 distinctword293 distinctword294 distinctword295 distinctword296 distinctword297 distinctword298 distinctword299 distinctword300 distinctword301 distinctword302 distinctword303 distinctword304 distinctword305 distinctword306 distinctword307 distinctword308 distinctword309 distinctword310 distinctword311 distinctword312 distinctword313 distinctword314 distinctword315 distinctword316 distinctword317 distinctword318 distinctword319 distinctword320 distinctword321 distinctword322 distinctword323 distinctword324 distinctword325 distinctword326 distinctword327 distinctword328 distinctword329 distinctword330 distinctword331 distinctword332 distinctword333 distinctword334 distinctword335 distinctword336 distinctword337 distinctword338 distinctword339 distinctword340 distinctword341 distinctword342 distinctword343 distinctword344 distinctword345 distinctword346 distinctword347 distinctword348 distinctword349 distinctword350 distinctword351 distinctword352 distinctword353 distinctword354 distinctword355 distinctword356 distinctword357 distinctword358 distinctword359 distinctword360 distinctword361 distinctword362 distinctword363 distinctword364 distinctword365 distinctword366 distinctword367 distinctword368 distinctword369 distinctword370 distinctword371 distinctword372 distinctword373 distinctword374 distinctword375 distinctword376 distinctword377 distinctword378 distinctword379 distinctword380 distinctword381 distinctword382 distinctword383 distinctword384 distinctword385 distinctword386 distinctword387 distinctword388 distinctword389 distinctword390 distinctword391 distinctword392 distinctword393 distinctword394 distinctword395 distinctword396 distinctword397 distinctword398 distinctword399 distinctword400 distinctword401 distinctword402 distinctword403 distinctword404 distinctword405 distinctword406 distinctword407 distinctword408 distinctword409 distinctword410 distinctword411 distinctword412 distinctword413 distinctword414 distinctword415 distinctword416 distinctword417 distinctword418 distinctword419 distinctword420 distinctword421 distinctword422 distinctword423 distinctword424 distinctword425 distinctword426 distinctword427 distinctword428 distinctword429 distinctword430 distinctword431 distinctword432 distinctword433 distinctword434 distinctword435 distinctword436 distinctword437 distinctword438 distinctword439 distinctword440 distinctword441 distinctword442 distinctword443 distinctword444 distinctword445 distinctword446 distinctword447 distinctword448 distinctword449 distinctword450 distinctword451 distinctword452 distinctword453 distinctword454 distinctword455 distinctword456 distinctword457 distinctword458 distinctword459 distinctword460 distinctword461 distinctword462 distinctword463 distinctword464 distinctword465 distinctword466 distinctword467 distinctword468 distinctword469 distinctword470 distinctword471 distinctword472 distinctword473 distinctword474 distinctword475 distinctword476 distinctword477 distinctword478 distinctword479 distinctword480 distinctword481 distinctword482 distinctword483 distinctword484 distinctword485 distinctword486 distinctword487 distinctword488 distinctword489 distinctword490 distinctword491 distinctword492 distinctword493 distinctword494 distinctword495 distinctword496 distinctword497 distinctword498 distinctword499 distinctword500 distinctword501 distinctword502 distinctword503 distinctword504 distinctword505 distinctword506 distinctword507 distinctword508 distinctword509 distinctword510 distinctword511 distinctword512 distinctword513 distinctword514 distinctword515 distinctword516 distinctword517 distinctword518 distinctword519 distinctword520 distinctword521 distinctword522 distinctword523 distinctword524 distinctword525 distinctword526 distinctword527 distinctword528 distinctword529 distinctword530 distinctword531 distinctword532 distinctword533 distinctword534 distinctword535 distinctword536 distinctword537 distinctword538 distinctword539 distinctword540 distinctword541 distinctword542 distinctword543 distinctword544 distinctword545 distinctword546 distinctword547 distinctword548 distinctword549 distinctword550 distinctword551 distinctword552 distinctword553 distinctword554 distinctword555 distinctword556 distinctword557 distinctword558 distinctword559 distinctword560 distinctword561 distinctword562 distinctword563 distinctword564 distinctword565 distinctword566 distinctword567 distinctword568 distinctword569 distinctword570 distinctword571 distinctword572 distinctword573 distinctword574 distinctword575 distinctword576 distinctword577 distinctword578 distinctword579 distinctword580 distinctword581 distinctword582 distinctword583 distinctword584 distinctword585 distinctword586 distinctword587 distinctword588 distinctword589 distinctword590 distinctword591 distinctword592 distinctword593 distinctword594 distinctword595 distinctword596 distinctword597 distinctword598 distinctword599 distinctword600 distinctword601 distinctword602 distinctword603 distinctword604 distinctword605 distinctword606 distinctword607 distinctword608 distinctword609 distinctword610 distinctword611 distinctword612 distinctword613 distinctword614 distinctword615 distinctword616 distinctword617 distinctword618 distinctword619 distinctword620 distinctword621 distinctword622 distinctword623 distinctword624 distinctword625 distinctword626 distinctword627 distinctword628 distinctword629 distinctword630 distinctword631 distinctword632 distinctword633 distinctword634 distinctword635 distinctword636 distinctword637 distinctword638 distinctword639 distinctword640 distinctword641 distinctword642 distinctword643 distinctword644 distinctword645 distinctword646 distinctword647 distinctword648 distinctword649 distinctword650 distinctword651 distinctword652 distinctword653 distinctword654 distinctword655 distinctword656 distinctword657 distinctword658 distinctword659 distinctword660 distinctword661 distinctword662 distinctword663 distinctword664 distinctword665 distinctword666 distinctword667 distinctword668 distinctword669 distinctword670 distinctword671 distinctword672 distinctword673 distinctword674 distinctword675 distinctword676 distinctword677 distinctword678 distinctword679 distinctword680 distinctword681 distinctword682 distinctword683 distinctword684 distinctword685 distinctword686 distinctword687 distinctword688 distinctword689 distinctword690 distinctword691 distinctword692 distinctword693 distinctword694 distinctword695 distinctword696 distinctword697 distinctword698 distinctword699 distinctword700 distinctword701 distinctword702 distinctword703 distinctword704 distinctword705 distinctword706 distinctword707 distinctword708 distinctword709 distinctword710 distinctword711 distinctword712 distinctword713 distinctword714 distinctword715 distinctword716 distinctword717 distinctword718 distinctword719 distinctword720 distinctword721 distinctword722 distinctword723 distinctword724 distinctword725 distinctword726 distinctword727 distinctword728 distinctword729 distinctword730 distinctword731 distinctword732 distinctword733 distinctword734 distinctword735 distinctword736 distinctword737 distinctword738 distinctword739 distinctword740 distinctword741 distinctword742 distinctword743 distinctword744 distinctword745 distinctword746 distinctword747 distinctword748 distinctword749 distinctword750 distinctword751 distinctword752 distinctword753 distinctword754 distinctword755 distinctword756 distinctword757 distinctword758 distinctword759 distinctword760 distinctword761 distinctword762 distinctword763 distinctword764 distinctword765 distinctword766 distinctword767 distinctword768 distinctword769 distinctword770 distinctword771 distinctword772 distinctword773 distinctword774 distinctword775 distinctword776 distinctword777 distinctword778 distinctword779 distinctword780 distinctword781 distinctword782 distinctword783 distinctword784 distinctword785 distinctword786 distinctword787 distinctword788 distinctword789 distinctword790 distinctword791 distinctword792 distinctword793 distinctword794 distinctword795 distinctword796 distinctword797 distinctword798 distinctword799 distinctword800 distinctword801 distinctword802 distinctword803 distinctword804 distinctword805 distinctword806 distinctword807 distinctword808 distinctword809 distinctword810 distinctword811 distinctword812 distinctword813 distinctword814 distinctword815 distinctword816 distinctword817 distinctword818 distinctword819 distinctword820 distinctword821 distinctword822 distinctword823 distinctword824 distinctword825 distinctword826 distinctword827 distinctword828 distinctword829 distinctword830 distinctword831 distinctword832 distinctword833 distinctword834 distinctword835 distinctword836 distinctword837 distinctword838 distinctword839 distinctword840 distinctword841 distinctword842 distinctword843 distinctword844 distinctword845 distinctword846 distinctword847 distinctword848 distinctword849 distinctword850 distinctword851 distinctword852 distinctword853 distinctword854 distinctword855 distinctword856 distinctword857 distinctword858 distinctword859 distinctword860 distinctword861 distinctword862 distinctword863 distinctword864 distinctword865 distinctword866 distinctword867 distinctword868 distinctword869 distinctword870 distinctword871 distinctword872 distinctword873 distinctword874 distinctword875 distinctword876 distinctword877 distinctword878 distinctword879 distinctword880 distinctword881 distinctword882 distinctword883 distinctword884 distinctword885 distinctword886 distinctword887 distinctword888 distinctword889 distinctword890 distinctword891 distinctword892 distinctword893 distinctword894 distinctword895 distinctword896 distinctword897 distinctword898 distinctword899 distinctword900 distinctword901 distinctword902 distinctword903 distinctword904 distinctword905 distinctword906 distinctword907 distinctword908 distinctword909 distinctword910 distinctword911 distinctword912 distinctword913 distinctword914 distinctword915 distinctword916 distinctword917 distinctword918 distinctword919 distinctword920 distinctword921 distinctword922 distinctword923 distinctword924 distinctword925 distinctword926 distinctword927 distinctword928 distinctword929 distinctword930 distinctword931 distinctword932 distinctword933 distinctword934 distinctword935 distinctword936 distinctword937 distinctword938 distinctword939 distinctword940 distinctword941 distinctword942 distinctword943 distinctword944 distinctword945 distinctword946 distinctword947 distinctword948 distinctword949 distinctword950 distinctword951 distinctword952 distinctword953 distinctword954 distinctword955 distinctword956 distinctword957 distinctword958 distinctword959 distinctword960 distinctword961 distinctword962 distinctword963 distinctword964 distinctword965 distinctword966 distinctword967 distinctword968 distinctword969 distinctword970 distinctword971 distinctword972 distinctword973 distinctword974 distinctword975 distinctword976 distinctword977 distinctword978 distinctword979 distinctword980 distinctword981 distinctword982 distinctword983 distinctword984 distinctword985 distinctword986 distinctword987 distinctword988 distinctword989 distinctword990 distinctword991 distinctword992 distinctword993 distinctword994 distinctword995 distinctword996 distinctword997 distinctword998 distinctword999",
+  "score": 0.771,
+  "tokens": 1000,
+  "warnings": [
+   "too_long"
+  ]
+ },
+ {
+  "name": "repetition",
+  "text": "status status status status status status status status status status status status status status status status status status status status status status status status status status status status status status ",
+  "score": 0.41,
+  "tokens": 30,
+  "warnings": [
+   "low_information_density"
+  ]
+ },
+ {
+  "name": "boilerplate",
+  "text": "Home Login Contact Privacy Policy Terms of Service Copyright",
+  "score": 0.41,
+  "tokens": 9,
+  "warnings": [
+   "too_short",
+   "boilerplate"
+  ]
+ },
+ {
+  "name": "heading",
+  "text": "# Account Recovery\n\ndistinctword0 distinctword1 distinctword2 distinctword3 distinctword4 distinctword5 distinctword6 distinctword7 distinctword8 distinctword9 distinctword10 distinctword11 distinctword12 distinctword13 distinctword14 distinctword15 distinctword16 distinctword17 distinctword18 distinctword19 distinctword20 distinctword21 distinctword22 distinctword23 distinctword24 distinctword25 distinctword26 distinctword27 distinctword28 distinctword29 distinctword30 distinctword31 distinctword32 distinctword33 distinctword34 distinctword35 distinctword36 distinctword37 distinctword38 distinctword39 distinctword40 distinctword41 distinctword42 distinctword43 distinctword44 distinctword45 distinctword46 distinctword47 distinctword48 distinctword49 distinctword50 distinctword51 distinctword52 distinctword53 distinctword54 distinctword55 distinctword56 distinctword57 distinctword58 distinctword59",
+  "score": 0.936,
+  "tokens": 63,
+  "warnings": []
+ },
+ {
+  "name": "list",
+  "text": "- first item\n- second item\n- third item distinctword0 distinctword1 distinctword2 distinctword3 distinctword4 distinctword5 distinctword6 distinctword7 distinctword8 distinctword9 distinctword10 distinctword11 distinctword12 distinctword13 distinctword14 distinctword15 distinctword16 distinctword17 distinctword18 distinctword19 distinctword20 distinctword21 distinctword22 distinctword23 distinctword24 distinctword25 distinctword26 distinctword27 distinctword28 distinctword29",
+  "score": 0.795,
+  "tokens": 39,
+  "warnings": []
+ },
+ {
+  "name": "code",
+  "text": "```python\nprint('x')\n```\ndistinctword0 distinctword1 distinctword2 distinctword3 distinctword4 distinctword5 distinctword6 distinctword7 distinctword8 distinctword9 distinctword10 distinctword11 distinctword12 distinctword13 distinctword14 distinctword15 distinctword16 distinctword17 distinctword18 distinctword19 distinctword20 distinctword21 distinctword22 distinctword23 distinctword24 distinctword25 distinctword26 distinctword27 distinctword28 distinctword29 distinctword30 distinctword31 distinctword32 distinctword33 distinctword34 distinctword35 distinctword36 distinctword37 distinctword38 distinctword39",
+  "score": 0.861,
+  "tokens": 43,
+  "warnings": []
+ },
+ {
+  "name": "unicode",
+  "text": "Ünïcödé ÄÖÜ straße İstanbul ΣΑΣ Ünïcödé ÄÖÜ straße İstanbul ΣΑΣ Ünïcödé ÄÖÜ straße İstanbul ΣΑΣ Ünïcödé ÄÖÜ straße İstanbul ΣΑΣ Ünïcödé ÄÖÜ straße İstanbul ΣΑΣ Ünïcödé ÄÖÜ straße İstanbul ΣΑΣ Ünïcödé ÄÖÜ straße İstanbul ΣΑΣ Ünïcödé ÄÖÜ straße İstanbul ΣΑΣ ",
+  "score": 0.466,
+  "tokens": 40,
+  "warnings": [
+   "low_information_density"
+  ]
+ },
+ {
+  "name": "duplicate_a",
+  "text": "distinctword0 distinctword1 distinctword2 distinctword3 distinctword4 distinctword5 distinctword6 distinctword7 distinctword8 distinctword9 distinctword10 distinctword11 distinctword12 distinctword13 distinctword14 distinctword15 distinctword16 distinctword17 distinctword18 distinctword19 distinctword20 distinctword21 distinctword22 distinctword23 distinctword24 distinctword25 distinctword26 distinctword27 distinctword28 distinctword29",
+  "score": 0.483,
+  "tokens": 30,
+  "warnings": [
+   "duplicate_likelihood"
+  ]
+ },
+ {
+  "name": "duplicate_b",
+  "text": "distinctword0 distinctword1 distinctword2 distinctword3 distinctword4 distinctword5 distinctword6 distinctword7 distinctword8 distinctword9 distinctword10 distinctword11 distinctword12 distinctword13 distinctword14 distinctword15 distinctword16 distinctword17 distinctword18 distinctword19 distinctword20 distinctword21 distinctword22 distinctword23 distinctword24 distinctword25 distinctword26 distinctword27 distinctword28 distinctword29",
+  "score": 0.483,
+  "tokens": 30,
+  "warnings": [
+   "duplicate_likelihood"
+  ]
+ },
+ {
+  "name": "corpus_0",
+  "text": "# Account Recovery\n\nAdministrators can rotate recovery tokens after confirming the requester's identity.\nEvery rotation is written to the audit log together with the approval ticket number.\n\n## Verifying the requester\n\nAsk the requester for the ticket number and confirm it matches an open request in the\nsupport queue. If the request was opened more than seven days ago, ask the requester to\nopen a new ticket so that the approval trail stays current.\n\n## Rotating the token\n\n```bash\nadmin-cli tokens rotate --user alice --ticket SUP-4821\n```\n\nThe command prints the new token once. Share it through the secure messaging channel and\nnever by email. Tokens expire after twenty-four hours if they are not used.\n\n## Escalation",
+  "score": 0.659,
+  "tokens": 117,
+  "warnings": [
+   "duplicate_likelihood"
+  ]
+ },
+ {
+  "name": "corpus_1",
+  "text": "and\nnever by email. Tokens expire after twenty-four hours if they are not used.\n\n## Escalation\n\nIf identity cannot be confirmed, escalate to the security team on call. Do not rotate the\ntoken until security has approved the request in writing.",
+  "score": 0.546,
+  "tokens": 41,
+  "warnings": [
+   "duplicate_likelihood"
+  ]
+ },
+ {
+  "name": "corpus_2",
+  "text": "# Account Recovery\n\nAdministrators can rotate recovery tokens after confirming the requester's identity.\nEvery rotation is written to the audit log together with the approval ticket number.\n\n## Verifying the requester\n\nAsk the requester for the ticket number and confirm it matches an open request in the\nsupport queue. If the request was opened more than seven days ago, ask the requester to\nopen a new ticket so that the approval trail stays current.\n\n## Rotating the token\n\n```bash\nadmin-cli tokens rotate --user alice --ticket SUP-4821\n```\n\nThe command prints the new token once. Share it through the secure messaging channel and\nnever by email. Tokens expire after twenty-four hours if they are not used.\n\n## Escalation",
+  "score": 0.659,
+  "tokens": 117,
+  "warnings": [
+   "duplicate_likelihood"
+  ]
+ },
+ {
+  "name": "corpus_3",
+  "text": "and\nnever by email. Tokens expire after twenty-four hours if they are not used.\n\n## Escalation\n\nIf identity cannot be confirmed, escalate to the security team on call. Do not rotate the\ntoken until security has approved the request in writing.",
+  "score": 0.546,
+  "tokens": 41,
+  "warnings": [
+   "duplicate_likelihood"
+  ]
+ },
+ {
+  "name": "corpus_4",
+  "text": "# Rate Limits\n\nThe public API allows 600 requests per minute per API key. Requests above the limit receive\nHTTP 429 with a `Retry-After` header that tells the client how many seconds to wait.\n\n## Burst handling\n\nShort bursts are absorbed by a token bucket that refills at ten tokens per second. Clients\nthat retry immediately after a 429 response drain the bucket faster and stay throttled\nlonger, so always honor the `Retry-After` value and add jitter between retries.\n\n## Raising the limit\n\nEnterprise customers can request a higher limit through their account manager. Include the\nexpected peak request rate, the endpoints involved, and whether traffic is read or write\nheavy so the platform team can size the quota correctly.",
+  "score": 0.949,
+  "tokens": 120,
+  "warnings": []
+ },
+ {
+  "name": "corpus_5",
+  "text": "2026-11-25T10:00:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:01:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:02:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:03:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:04:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:05:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:06:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:07:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:08:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:09:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:10:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:11:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:12:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:13:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:14:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:15:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:16:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:17:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:18:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:19:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:20:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:21:00Z worker-1",
+  "score": 0.633,
+  "tokens": 128,
+  "warnings": [
+   "low_information_density"
+  ]
+ },
+ {
+  "name": "corpus_6",
+  "text": "heartbeat ok\n2026-11-25T10:19:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:20:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:21:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:22:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:23:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:24:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:25:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:26:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:27:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:28:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:29:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:30:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:31:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:32:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:33:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:34:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:35:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:36:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:37:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:38:00Z worker-1 status ok heartbeat ok\n2026-11-25T10:39:00Z worker-1 status ok heartbeat ok",
+  "score": 0.631,
+  "tokens": 128,
+  "warnings": [
+   "low_information_density"
+  ]
+ },
+ {
+  "name": "corpus_7",
+  "text": "Pricing\n\nPricing\n\nThe Team plan costs 12 dollars per user per month and includes unlimited projects,\nshared dashboards, and email support with a one business day response target.\n\nThe Enterprise plan adds single sign-on, audit log export, a dedicated account manager,\nand a contractual uptime commitment of 99.9 percent measured monthly.\n\nBilling\n\nInvoices are issued on the first day of each month.\n\nAnnual billing receives a 15 percent discount.\n\nSeats can be added at any time and are prorated to the end of the period.",
+  "score": 0.903,
+  "tokens": 85,
+  "warnings": []
+ }
+]
