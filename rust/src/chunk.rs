@@ -356,7 +356,7 @@ pub fn semantic_chunk_spans(
             chunks.push((current[0].0 .0, current[current.len() - 1].0 .1));
             // Keep the longest run of trailing units that fits the overlap and still
             // leaves room for this unit; it is always shorter than the flushed chunk.
-            let budget = overlap.min(chunk_size - words);
+            let budget = overlap.min(chunk_size.saturating_sub(words));
             let mut kept = 0;
             let mut cut = current.len();
             while cut > 0 && kept + current[cut - 1].1 <= budget {
@@ -395,23 +395,30 @@ fn split_unit(text: &str, unit: Span, level: Level, chunk_size: usize) -> Vec<(S
         }
     }
     let mut words = word_spans(text, unit);
-    // Like word mode, never leave a code fence on its own: leading fences join the first
-    // code word and trailing fences the last one (only when two words fit a chunk).
-    if chunk_size >= 2 {
-        let is_fence = |&(a, b): &Span| fence_open(&text[a..b]).is_some();
-        let lead = words.iter().take_while(|w| is_fence(w)).count();
-        if lead > 0 && lead < words.len() {
-            let start = words[0].0;
-            words.drain(..lead);
-            words[0].0 = start;
-        }
-        let trail = words.iter().rev().take_while(|w| is_fence(w)).count();
-        if trail > 0 && trail < words.len() {
-            let end = words[words.len() - 1].1;
-            words.truncate(words.len() - trail);
-            let last = words.len() - 1;
-            words[last].1 = end;
-        }
+    // Like word mode, avoid leaving a code fence on its own: the leading fences nearest the
+    // code join the first code word and trailing fences the last one, as long as the
+    // combined piece still fits in `chunk_size` words.
+    let is_fence = |&(a, b): &Span| fence_open(&text[a..b]).is_some();
+    let lead = words.iter().take_while(|w| is_fence(w)).count();
+    let trail = words[lead..]
+        .iter()
+        .rev()
+        .take_while(|w| is_fence(w))
+        .count();
+    if lead + trail < words.len() {
+        let first_code = lead;
+        let last_code = words.len() - trail - 1;
+        let attach_lead = lead.min(chunk_size.saturating_sub(1));
+        let first_piece = if first_code == last_code {
+            1 + attach_lead
+        } else {
+            1
+        };
+        let attach_trail = trail.min(chunk_size.saturating_sub(first_piece));
+        words[first_code].0 = words[first_code - attach_lead].0;
+        words[last_code].1 = words[last_code + attach_trail].1;
+        words.drain(last_code + 1..=last_code + attach_trail);
+        words.drain(first_code - attach_lead..first_code);
     }
     words.into_iter().map(|word| (word, Level::Word)).collect()
 }
@@ -722,6 +729,29 @@ mod tests {
         let chunks = semantic_chunk_text("```\nx = a b c\n```", 3, 0, true);
 
         assert_eq!(chunks, vec!["```\nx =", "a b", "c\n```"]);
+    }
+
+    #[test]
+    fn semantic_nested_fences_respect_chunk_size() {
+        let source = "````markdown\n```python\npass\n```\n````";
+
+        for prefix in ["", "Intro words here.\n\n"] {
+            let text = format!("{prefix}{source}");
+            let chunks = semantic_chunk_text(&text, 4, 3, true);
+
+            assert!(
+                chunks.iter().all(|c| c.split_whitespace().count() <= 4),
+                "{chunks:?}"
+            );
+            assert_eq!(
+                chunks
+                    .join(" ")
+                    .split_whitespace()
+                    .filter(|w| *w == "pass")
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]
