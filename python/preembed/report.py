@@ -36,6 +36,7 @@ def save_report(result, path: str) -> None:
 def _report_data(result) -> dict:
     return {
         "stats": asdict(result.stats),
+        "metrics": asdict(result.metrics),
         "warnings": result.warnings,
         "recommendations": _recommendations(result),
         "chunks": _serialized_chunks(result),
@@ -278,6 +279,7 @@ def _save_json(result, path: str) -> None:
 def _save_markdown(result, path: str) -> None:
     data = _report_data(result)
     s = data["stats"]
+    m = data["metrics"]
     lines = [
         "# preembed Diagnostics Report",
         "",
@@ -288,6 +290,14 @@ def _save_markdown(result, path: str) -> None:
         f"- Average chunk size: {s['average_chunk_size']:.2f}",
         f"- Duplicate ratio: {s['duplicate_ratio']:.2%}",
         f"- Low-quality chunks: {s['low_quality_chunk_count']}",
+        "",
+        "## Metrics",
+        "",
+        f"- Processing time: {_timing(result.metrics)}",
+        f"- Input documents: {m['input_documents']}",
+        f"- Output chunks: {m['output_chunks']}",
+        f"- Dedupe removal rate: {m['dedupe_removal_rate']:.2%}",
+        f"- Chunk size (chars): {_char_sizes(m)}",
         "",
         "## Warnings",
         "",
@@ -317,10 +327,25 @@ def _save_markdown(result, path: str) -> None:
     Path(path).write_text("\n".join(lines), encoding="utf-8")
 
 
+def _char_sizes(m: dict) -> str:
+    return (
+        f"min {m['chunk_chars_min']}, p50 {m['chunk_chars_p50']}, "
+        f"p95 {m['chunk_chars_p95']}, max {m['chunk_chars_max']}, "
+        f"mean {m['chunk_chars_mean']:.1f}"
+    )
+
+
+def _timing(metrics) -> str:
+    stages = ("load", "clean", "chunk", "dedupe", "score")
+    parts = ", ".join(f"{s} {getattr(metrics, f'{s}_seconds'):.2f}s" for s in stages)
+    return f"{metrics.total_seconds:.2f}s ({parts})"
+
+
 @_register({".html", ".htm"})
 def _save_html(result, path: str) -> None:
     data = _report_data(result)
     s = data["stats"]
+    m = data["metrics"]
     warning_items = (
         "".join(f"<li>{escape(w)}</li>" for w in data["warnings"]) or "<li>None</li>"
     )
@@ -360,6 +385,10 @@ def _save_html(result, path: str) -> None:
     <tr><th>Average chunk size</th><td>{s["average_chunk_size"]:.2f}</td></tr>
     <tr><th>Duplicate ratio</th><td>{s["duplicate_ratio"]:.2%}</td></tr>
     <tr><th>Low-quality chunks</th><td>{s["low_quality_chunk_count"]}</td></tr>
+    <tr><th>Processing time</th><td>{_timing(result.metrics)}</td></tr>
+    <tr><th>Input documents</th><td>{m["input_documents"]}</td></tr>
+    <tr><th>Dedupe removal rate</th><td>{m["dedupe_removal_rate"]:.2%}</td></tr>
+    <tr><th>Chunk size (chars)</th><td>{_char_sizes(m)}</td></tr>
   </table>
   <h2>Score distribution</h2>
   {_score_section(data["chunks"])}

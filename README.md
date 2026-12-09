@@ -88,6 +88,8 @@ chunks = dedupe_chunks(chunk_text(text, chunk_size=512, overlap=64))
 scored = score_chunks(chunks)
 ```
 
+`result.metrics` reports seconds spent in load, clean, chunk, dedupe and score, the dedupe removal rate, and chunk sizes in characters (min, p50, p95, max); each `stream()` result covers its batch. A `progress` callback that accepts `elapsed` and `remaining` keyword arguments also gets elapsed seconds and an estimate of the seconds left; `preembed.progress.tqdm_progress()` draws a bar (`pip install "preembed[progress]"`). Skipped, superseded and failed documents and removed duplicates are logged to the `preembed` logger with structured `extra` fields (`event`, `document`, `kept_document`, ...); nothing is printed unless you configure logging. On the CLI, `-v` logs to stderr and `-vv` also logs each removed duplicate.
+
 ## Versioned and duplicated sources
 
 When the same page exists in several places, dedupe keeps one copy. `keep` chooses which: `"first"` (input order, the default), `"newest"`, `"oldest"` (file modification time), or a function that returns a sort key, highest wins. `group` marks files as versions of one document so that only the preferred version is processed:
