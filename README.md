@@ -99,7 +99,7 @@ for chunk in result.scored_chunks:
 print(result.stats.duplicate_ratio)
 ```
 
-`Pipeline.stream(source, batch_size=50)` yields results batch by batch for large corpora. It removes exact, formatting-only and near duplicates across batches, as does `preembed export`, and keeps the same chunks as `run()`. Memory grows with the unique content kept: 1.76 GiB peak for a 1 GiB synthetic corpus in [our scale benchmark](benchmarks/README.md#scale-and-memory), against 4.39 GiB for `run()`; `near_duplicates=False` keeps it near flat. The stages are also available separately:
+`Pipeline.stream(source, batch_size=50)` yields results batch by batch for large corpora. It removes exact, formatting-only and near duplicates across batches, as does `preembed export`, and keeps the same chunks as `run()`. Memory grows with the unique content kept: 1.72 GiB peak for a 1 GiB synthetic corpus in [our scale benchmark](benchmarks/README.md#scale-and-memory), against 4.28 GiB for `run()`; `near_duplicates=False` keeps it near flat. The stages are also available separately:
 
 ```python
 from preembed import chunk_text, clean_text, dedupe_chunks, score_chunks

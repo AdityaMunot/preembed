@@ -14,14 +14,14 @@ All competitor libraries are optional (`pip install -e ".[bench]"`); missing one
 
 ```bash
 pip install -e ".[bench]"
-python benchmarks/run_benchmarks.py --docs 2000
+python benchmarks/run_benchmarks.py --docs 2000 --repeats 5
 ```
 
 The report prints to stdout, and full results (every repeat, machine details, library versions) are written to `benchmarks/results/`. Use `--source PATH` to time your own documents, and `--help` for all options.
 
 **Corpus.** `corpus.py` generates a deterministic mix of markdown (headings, lists, code fences), HTML pages wrapped in `script`, `style`, `nav`, `footer`, and cookie-banner markup, and noisy logs. 15% of documents are injected duplicates, split evenly between seven kinds of increasing difficulty: exact copies, reformatted copies (CRLF and trailing whitespace), 1%, 5% and 15% of words substituted in place, sentences inserted or deleted in prose paragraphs, and blocks reordered (HTML: whole `<h2>` sections inside `<main>`; markdown: blank-line separated blocks after the title; logs: lines). Edits never touch markup, headings, lists, code or boilerplate, so HTML stays well-formed. Cookie banners rotate through nine real-world class or id names: four contain a token preembed's cleaner looks for (`cookie-banner`, `cookie-consent`, `consent`, `gdpr-notice`) and five are held out (`cc-window`, `onetrust-banner-sdk`, `CybotCookiebotDialog`, `qc-cmp2-container`, `truste_overlay`). Each boilerplate region carries a unique marker so leakage can be counted. `--unicode` mixes accented, CJK, Cyrillic, Greek, Arabic, Hebrew and emoji words into the documents.
 
-**Method.** One process, one warmup, median of 3 runs. Chunkers all receive the same cleaned text and target 256 words with 32 overlap (LangChain's character splitter gets the equivalent character count); the token table uses tiktoken `cl100k_base`, with special-token text treated as plain text everywhere. Dedupe rows all receive the same preembed chunks. The quality table compares `Pipeline.run` with BeautifulSoup + LangChain + exact-set dedupe.
+**Method.** One process, one warmup, median of 5 runs (`--repeats 5`; the script defaults to 3). Chunkers all receive the same cleaned text and target 256 words with 32 overlap (LangChain's character splitter gets the equivalent character count); the token table uses tiktoken `cl100k_base`, with special-token text treated as plain text everywhere. Dedupe rows all receive the same preembed chunks. The quality table compares `Pipeline.run` with BeautifulSoup + LangChain + exact-set dedupe.
 
 Measured on an Apple M5 Pro, macOS 27.2.1, CPython 3.12.2, with preembed `main` after 0.4.0 (the 0.5.0 candidate), beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0, semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, and datasketch 2.0.0. All tables are from the current corpus (2,000 documents, 21.6 MB), measured 2026-12-10 on `main` at commit `0114e9a`, median of 5 runs.
 
@@ -224,6 +224,6 @@ Four workers save about 20% end to end. Dedupe and scoring stay sequential, and 
 - Absolute timings come from one machine and vary between runs; ratios are more stable.
 - Chunkers count size differently (characters, words, or tokens), so chunk counts are not directly comparable.
 - The baselines do less work: preembed also normalizes Unicode, tracks offsets, and scores chunks.
-- `run_benchmarks.py` reports the median of 3 runs after a warmup; `real_docs.py` the best of 3; `scale.py` and the parallel table a single run.
+- `run_benchmarks.py` reports the median of 5 runs after a warmup in these tables (`--repeats 5`); `real_docs.py` the best of 3; `scale.py` and the parallel table a single run.
 - In `real_docs.py`, every recipe reads the same staged copies of the files inside its timer; copying them is not timed.
 - BM25 keeps the retrieval test offline and deterministic. Duplicate chunks crowd an embedding retriever's results in the same way.
