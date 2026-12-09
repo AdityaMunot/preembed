@@ -46,6 +46,53 @@ _DEFAULT_BOILERPLATE_TERMS = (
     "copyright",
 )
 
+_CODE_BOILERPLATE_TERMS = (
+    "copyright",
+    "all rights reserved",
+    "licensed under",
+    "spdx-license-identifier",
+    "without warranties",
+    "permission is hereby granted",
+    "auto-generated",
+    "do not edit",
+)
+
+_DISCLAIMER_TERMS = (
+    "all rights reserved",
+    "provided as is",
+    'provided "as is"',
+    "without warranty",
+    "for informational purposes only",
+)
+
+_LEGAL_BOILERPLATE_TERMS = (
+    *_DISCLAIMER_TERMS,
+    "not legal advice",
+    "does not constitute legal advice",
+    "attorney advertising",
+    "no attorney-client relationship",
+    "consult a lawyer",
+    "consult an attorney",
+    "confidentiality notice",
+    "intended recipient",
+    "sign in",
+    "login",
+)
+
+_MEDICAL_BOILERPLATE_TERMS = (
+    *_DISCLAIMER_TERMS,
+    "not medical advice",
+    "not a substitute for professional medical advice",
+    "consult your doctor",
+    "consult your physician",
+    "consult your healthcare provider",
+    "consult a healthcare professional",
+    "privacy policy",
+    "terms of service",
+    "sign in",
+    "login",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ScoreConfig:
@@ -140,6 +187,51 @@ class ScoreConfig:
     def default(cls) -> ScoreConfig:
         """Return the built-in configuration."""
         return cls()
+
+    @classmethod
+    def code(cls) -> ScoreConfig:
+        """Preset for source code and code-heavy docs.
+
+        Code repeats keywords and short symbols, and a complete function can be a few
+        lines, so density counts less and short chunks are not penalized as much.
+        License headers count as boilerplate instead of site navigation words, which
+        are ordinary identifiers in code (``login``, ``home``, ``contact``).
+        """
+        return cls(
+            density_weight=0.15,
+            duplicate_weight=0.25,
+            structure_weight=0.30,
+            too_short_below=5,
+            ideal_min=25,
+            low_density_threshold=0.25,
+            low_density_penalty=0.05,
+            boilerplate_terms=_CODE_BOILERPLATE_TERMS,
+            boilerplate_min_matches=2,
+        )
+
+    @classmethod
+    def legal(cls) -> ScoreConfig:
+        """Preset for contracts, policies, and other legal text.
+
+        Flags chunks with two or more disclaimer phrases ("all rights reserved",
+        "not legal advice", ...). Words such as "copyright", "privacy policy", or
+        "terms of service" are left out because legal text discusses them.
+        """
+        return cls(
+            boilerplate_terms=_LEGAL_BOILERPLATE_TERMS, boilerplate_min_matches=2
+        )
+
+    @classmethod
+    def medical(cls) -> ScoreConfig:
+        """Preset for clinical and health content.
+
+        Flags chunks with two or more disclaimer phrases ("not medical advice",
+        "consult your doctor", ...). "home" and "contact" are left out because they
+        occur in clinical text (home care, contact dermatitis).
+        """
+        return cls(
+            boilerplate_terms=_MEDICAL_BOILERPLATE_TERMS, boilerplate_min_matches=2
+        )
 
     def with_extra_boilerplate(self, terms: Iterable[str]) -> ScoreConfig:
         """Return a copy that also counts ``terms`` as boilerplate indicators."""

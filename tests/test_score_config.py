@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -174,3 +175,64 @@ def test_duplicate_warning_independent_of_duplicate_score():
     assert "duplicate_likelihood" in tuned[0].warnings
     assert tuned[0].score < 1.0
     assert tuned[0].score < score_chunks([_words(100)], config=config)[0].score
+
+
+_CODE_SNIPPET = """def normalize(items):
+    out = []
+    for item in items:
+        if item:
+            out.append(item.strip().lower())
+    return out"""
+
+_DISCLAIMER = (
+    "This content is for informational purposes only and is not medical advice "
+    "or legal advice. It does not constitute legal advice. Always consult your "
+    "doctor. The material is provided as is, without warranty of any kind."
+)
+
+
+def test_code_preset_scores_code_higher_and_flags_license_headers():
+    default, code = (
+        score_chunks([_CODE_SNIPPET], config=config)[0]
+        for config in (ScoreConfig(), ScoreConfig.code())
+    )
+    assert code.score > default.score
+    assert "too_short" in default.warnings and not code.warnings
+
+    header = "# Copyright 2024 Example Inc. All rights reserved.\nimport os"
+    assert "boilerplate" not in score_chunks([header])[0].warnings
+    assert (
+        "boilerplate" in score_chunks([header], config=ScoreConfig.code())[0].warnings
+    )
+
+
+@pytest.mark.parametrize("preset", [ScoreConfig.legal, ScoreConfig.medical])
+def test_domain_presets_penalize_disclaimers(preset):
+    default = score_chunks([_DISCLAIMER])[0]
+    tuned = score_chunks([_DISCLAIMER], config=preset())[0]
+    assert tuned.score < default.score
+    assert "boilerplate" in tuned.warnings and "boilerplate" not in default.warnings
+
+
+def test_medical_preset_keeps_clinical_text_using_nav_words():
+    clinical = (
+        "Contact dermatitis is common in home care. Record the exposure history, "
+        "the affected areas, and the treatment response at each follow-up visit."
+    )
+    assert (
+        "boilerplate"
+        not in score_chunks([clinical], config=ScoreConfig.medical())[0].warnings
+    )
+
+
+def test_presets_are_fresh_and_customizable():
+    preset = ScoreConfig.medical()
+    tuned = replace(preset, boilerplate_min_matches=1)
+    assert tuned.boilerplate_terms == preset.boilerplate_terms
+    assert (
+        "boilerplate" in score_chunks(["Not medical advice."], config=tuned)[0].warnings
+    )
+    assert (
+        "boilerplate"
+        not in score_chunks(["Not medical advice."], config=preset)[0].warnings
+    )
