@@ -8,18 +8,19 @@ Please report vulnerabilities privately through GitHub: **Security → Report a 
 
 preembed runs locally, inside your ingestion pipeline. It has no network access and no server.
 
-**Untrusted:** document contents (HTML, Markdown, frontmatter, any text), file and folder names in a corpus, and the layout of a corpus folder (symlinks, hidden files, depth). Hostile documents must not crash the process with anything other than a Python exception, run code, read files outside the corpus folder, take super-linear time in cleaning, chunking, or frontmatter parsing, or inject markup into HTML reports.
+**Untrusted:** document contents (HTML, Markdown, frontmatter, any text), file and folder names in a corpus, and the layout of a corpus folder (symlinks, hidden files, depth). Hostile documents must not crash the process with anything other than a Python exception, run code, read files outside the corpus folder, take super-linear time (O(n log n) for HTML cleaning) in cleaning, chunking, or frontmatter parsing, or inject markup into HTML reports.
 
 **Trusted:** the Python code that calls preembed, and its arguments: config values, custom tokenizers, keep/group/scorer functions, regex rules from `register_cleaner`/`register_score_rule`, and CLI options. In particular `--keep FILE.py:FUNCTION` and `--group FILE.py:FUNCTION` (and `MODULE:FUNCTION`) import and **execute** that code; only pass files you trust.
 
-**Out of scope:** memory use on very large inputs (each file is read whole; cap file sizes upstream if inputs are unbounded), and near-duplicate detection on corpora built to be pairwise similar, which is inherently costly. `clean_text` extracts text for embedding; it is **not** an HTML sanitizer, and its output must not be rendered as HTML.
+**Out of scope:** an attacker who can modify the corpus while a run is in progress (time-of-check/time-of-use races, e.g. retargeting a symlink between the check and the read; preembed checks paths, it does not open files relative to a directory handle), memory use on very large inputs (each file is read whole; cap file sizes upstream if inputs are unbounded), and near-duplicate detection on corpora built to be pairwise similar, which is inherently costly. `clean_text` extracts text for embedding; it is **not** an HTML sanitizer, and its output must not be rendered as HTML.
 
 ## Audit notes (December 2026)
 
 Fixed:
 
 - Folder loading followed symlinks: a corpus could include e.g. `notes.md -> ~/.ssh/id_rsa` and export it. Symlinked directories are now skipped and symlinked files are read only if they resolve inside the folder.
-- Quadratic or worse time on hostile input: unclosed noise blocks (`<nav>`, `<aside>`, …) and nested `<pre>` tags in the HTML cleaner, `<!`/`<?` with no `>`, a cubic backtracking regex for TOML table headers, and a quadratic escape check on long quoted frontmatter lines.
+- Quadratic or worse time on hostile input in the HTML cleaner: unclosed noise blocks (`<nav>`, `<aside>`, …), unclosed quoted attributes, nested `<pre>` tags, unmatched code spans, and `<!`/`<?` with no `>`. The cleaner now builds sorted indexes of tag delimiters, quotes, tags by name, and backtick runs once per document, so finding the end of a tag, a noise block, or a code span is an O(log n) lookup and cleaning is O(n log n). Nested `<pre>` blocks get one fence sized over the whole outer block.
+- In frontmatter: a cubic backtracking regex for TOML table headers and a quadratic escape check on long quoted lines.
 - Lone surrogates in a Python `str` made `clean_text`/`chunk_text` raise; they are now replaced with U+FFFD before reaching Rust.
 - Markdown reports used a fixed ```` ``` ```` fence, so chunk text containing backticks could break out of its code block.
 
