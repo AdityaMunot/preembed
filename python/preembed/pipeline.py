@@ -200,6 +200,8 @@ class Pipeline:
                 [all_chunks[i] for i in order],
                 context="dedupe_chunks",
             )
+            # Free the native index before scoring; it can outweigh the chunks.
+            del dedupe_index
             # Input position of each retained chunk, indexed by its retained id.
             retained: list[int] = []
             for position, match in zip(order, matches):

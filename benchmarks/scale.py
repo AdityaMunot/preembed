@@ -31,7 +31,7 @@ import tracemalloc
 import urllib.request
 import zipfile
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from itertools import accumulate
 from datetime import datetime, timezone
 from pathlib import Path
@@ -49,8 +49,9 @@ SCORE_BUCKETS = (0.2, 0.4, 0.5, 0.6, 0.8, 0.9, 1.01)
 # Synthetic duplicates copy one of this many recent originals, so generation
 # memory stays bounded at any corpus size.
 _RECENT_ORIGINALS = 2000
-_TITLE = re.compile(r"^ = ([^=].*) = $")
-_HEADING = re.compile(r"^ (=(?: =)+) (.+?) (?:= )+=$")
+# Raw WikiText lines look like " = Title = " and " = = Section = = ", padded with spaces.
+_TITLE = re.compile(r"^= ([^=].*) =$")
+_HEADING = re.compile(r"^(=(?: =)+) (.+?) =(?: =)*$")
 
 MB = 1024 * 1024
 
@@ -77,25 +78,30 @@ def wikitext_articles() -> Iterator[tuple[str, str]]:
             shutil.copyfileobj(response, out)
         partial.rename(archive)
     with zipfile.ZipFile(archive) as bundle, bundle.open(WIKITEXT_MEMBER) as raw:
-        title: str | None = None
-        lines: list[str] = []
-        for line in io.TextIOWrapper(raw, encoding="utf-8"):
-            line = line.rstrip("\n")
-            match = _TITLE.match(line)
-            if match:
-                if title is not None:
-                    yield title, "\n".join(lines) + "\n"
-                title, lines = match.group(1), [f"# {match.group(1)}"]
-                continue
-            heading = _HEADING.match(line)
-            if heading:
-                level = heading.group(1).count("=")
-                lines.append(f"{'#' * level} {heading.group(2)}")
-            elif line.strip():
-                lines.append(line.strip())
-                lines.append("")
-        if title is not None:
-            yield title, "\n".join(lines) + "\n"
+        yield from wikitext_to_markdown(io.TextIOWrapper(raw, encoding="utf-8"))
+
+
+def wikitext_to_markdown(lines: Iterable[str]) -> Iterator[tuple[str, str]]:
+    """Split raw WikiText lines into (title, markdown text) articles."""
+    title: str | None = None
+    body: list[str] = []
+    for line in lines:
+        line = line.strip()
+        match = _TITLE.match(line)
+        if match:
+            if title is not None:
+                yield title, "\n".join(body) + "\n"
+            title, body = match.group(1), [f"# {match.group(1)}"]
+            continue
+        heading = _HEADING.match(line)
+        if heading:
+            level = heading.group(1).count("=")
+            body.append(f"{'#' * level} {heading.group(2)}")
+        elif line:
+            body.append(line)
+            body.append("")
+    if title is not None:
+        yield title, "\n".join(body) + "\n"
 
 
 def synthetic_documents(duplicate_rate: float, seed: int) -> Iterator[tuple[str, str]]:
@@ -137,7 +143,7 @@ def build_corpus(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
     if args.synthetic:
         name = f"synthetic-{args.size_mb}mb-dup{args.duplicate_rate}-seed{args.seed}"
     else:
-        name = f"wikitext103-{args.size_mb}mb"
+        name = f"wikitext103-v2-{args.size_mb}mb"
     folder = CACHE_DIR / "scale" / name
     manifest = folder / ".corpus.json"
     if manifest.exists():
