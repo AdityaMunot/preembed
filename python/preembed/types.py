@@ -329,6 +329,44 @@ class PipelineStats:
 
 
 @dataclass(slots=True)
+class PipelineMetrics:
+    """Where a run spent its time, and the shape of its output.
+
+    Stage times are wall-clock seconds. For ``Pipeline.stream`` each result covers its
+    own batch only.
+    """
+
+    # Reading files (and frontmatter for keep/group), cleaning (including frontmatter
+    # stripping), chunking, dedupe, and scoring.
+    load_seconds: float = 0.0
+    clean_seconds: float = 0.0
+    chunk_seconds: float = 0.0
+    dedupe_seconds: float = 0.0
+    score_seconds: float = 0.0
+    # Documents found in the source, including superseded and failed ones.
+    input_documents: int = 0
+    output_chunks: int = 0
+    # Share of produced chunks that dedupe removed.
+    dedupe_removal_rate: float = 0.0
+    # Output chunk sizes in characters; all 0 when there are no chunks.
+    chunk_chars_min: int = 0
+    chunk_chars_max: int = 0
+    chunk_chars_mean: float = 0.0
+    chunk_chars_p50: int = 0
+    chunk_chars_p95: int = 0
+
+    @property
+    def total_seconds(self) -> float:
+        return (
+            self.load_seconds
+            + self.clean_seconds
+            + self.chunk_seconds
+            + self.dedupe_seconds
+            + self.score_seconds
+        )
+
+
+@dataclass(slots=True)
 class DedupeResult:
     retained_chunks: list[str]
     removed_chunks: list[str]
@@ -352,6 +390,7 @@ class PipelineResult:
     superseded: dict[str, str] = field(default_factory=dict)
     # Documents skipped under Pipeline(on_error="collect"); empty otherwise.
     errors: list[DocumentError] = field(default_factory=list)
+    metrics: PipelineMetrics = field(default_factory=PipelineMetrics)
 
     def save_report(self, path: str) -> None:
         from pathlib import Path

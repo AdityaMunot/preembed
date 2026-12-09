@@ -1,0 +1,124 @@
+import io
+import logging
+import sys
+
+import pytest
+from preembed import Pipeline
+from preembed.cli import main
+
+
+def _corpus(root):
+    (root / "a.txt").write_text("one two three", encoding="utf-8")
+    (root / "b.txt").write_text("one two three", encoding="utf-8")
+    (root / "c.txt").write_text("four five six seven eight", encoding="utf-8")
+    return root
+
+
+def test_run_metrics_for_known_input(tmp_path):
+    metrics = Pipeline().run(str(_corpus(tmp_path))).metrics
+
+    for stage in ("load", "clean", "chunk", "dedupe", "score"):
+        assert getattr(metrics, f"{stage}_seconds") >= 0.0
+    assert metrics.total_seconds > 0.0
+    assert metrics.input_documents == 3
+    assert metrics.output_chunks == 2
+    assert metrics.dedupe_removal_rate == pytest.approx(1 / 3)
+    assert (metrics.chunk_chars_min, metrics.chunk_chars_max) == (13, 25)
+    assert metrics.chunk_chars_mean == 19.0
+    assert (metrics.chunk_chars_p50, metrics.chunk_chars_p95) == (13, 25)
+
+
+def test_stream_metrics_cover_each_batch(tmp_path):
+    batches = list(Pipeline().stream(str(_corpus(tmp_path)), batch_size=2))
+
+    assert sum(b.metrics.input_documents for b in batches) == 3
+    assert [b.metrics.output_chunks for b in batches] == [1, 1]
+    assert batches[0].metrics.dedupe_removal_rate == 0.5
+    assert batches[1].metrics.chunk_chars_max == 25
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_progress_reports_elapsed_and_remaining(tmp_path, streaming):
+    events = []
+
+    def progress(stage, current, total, *, elapsed, remaining):
+        events.append((stage, elapsed, remaining))
+
+    pipe = Pipeline()
+    if streaming:
+        list(pipe.stream(str(_corpus(tmp_path)), batch_size=1, progress=progress))
+    else:
+        pipe.run(str(_corpus(tmp_path)), progress=progress)
+
+    assert all(elapsed >= 0.0 for _, elapsed, _ in events)
+    remaining = [r for _, _, r in events if r is not None]
+    assert remaining and all(r >= 0.0 for r in remaining)
+    assert events[-1][2] == 0.0
+
+
+def test_three_argument_progress_callback_still_works(tmp_path):
+    events = []
+    Pipeline().run(str(_corpus(tmp_path)), progress=lambda *a: events.append(a))
+    assert events[0] == ("clean", 1, 3)
+
+
+def test_duplicate_removal_is_logged_with_fields(tmp_path, caplog):
+    caplog.set_level(logging.DEBUG, logger="preembed")
+    Pipeline().run(str(_corpus(tmp_path)))
+
+    [record] = [
+        r for r in caplog.records if getattr(r, "event", "") == "duplicate_removed"
+    ]
+    assert record.name == "preembed"
+    assert (record.kind, record.document, record.chunk_index) == ("exact", "b.txt", 0)
+    assert (record.kept_document, record.kept_chunk_index) == ("a.txt", 0)
+
+
+def test_superseded_and_failed_documents_are_logged(tmp_path, caplog, monkeypatch):
+    from preembed import pipeline as pipeline_module
+
+    def read(path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(pipeline_module, "_read_text_file", read)
+    caplog.set_level(logging.INFO, logger="preembed")
+    Pipeline(group=lambda doc: "same", on_error="skip").run(str(_corpus(tmp_path)))
+
+    fields = [
+        (r.event, r.document, getattr(r, "kept_document", None))
+        for r in caplog.records
+        if r.event in ("document_superseded", "document_error")
+    ]
+    assert ("document_superseded", "b.txt", "a.txt") in fields
+    assert ("document_error", "a.txt", None) in fields
+
+
+def test_cli_verbose_prints_log_lines(tmp_path, capsys):
+    corpus = str(_corpus(tmp_path))
+
+    main(["check", corpus])
+    assert "preembed: INFO" not in capsys.readouterr().err
+
+    main(["check", corpus, "-vv"])
+    err = capsys.readouterr().err
+    assert "preembed: INFO: processed 3 documents into 2 chunks" in err
+    assert "preembed: DEBUG: removed exact duplicate b.txt#0 (kept a.txt#0" in err
+    assert not logging.getLogger("preembed").handlers[1:]
+
+
+def test_tqdm_progress_draws_bar(tmp_path):
+    pytest.importorskip("tqdm")
+    from preembed.progress import tqdm_progress
+
+    out = io.StringIO()
+    with tqdm_progress(file=out) as bar:
+        Pipeline().run(str(_corpus(tmp_path)), progress=bar)
+    assert "score" in out.getvalue() and "3/3" in out.getvalue()
+
+
+def test_tqdm_progress_without_tqdm_raises(monkeypatch):
+    from preembed.progress import tqdm_progress
+
+    monkeypatch.setitem(sys.modules, "tqdm", None)
+    with pytest.raises(ImportError, match="pip install tqdm"):
+        tqdm_progress()

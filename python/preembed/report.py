@@ -36,6 +36,7 @@ def save_report(result, path: str) -> None:
 def _report_data(result) -> dict:
     return {
         "stats": asdict(result.stats),
+        "metrics": asdict(result.metrics),
         "warnings": result.warnings,
         "recommendations": _recommendations(result),
         "chunks": _serialized_chunks(result),
@@ -317,6 +318,12 @@ def _save_markdown(result, path: str) -> None:
     Path(path).write_text("\n".join(lines), encoding="utf-8")
 
 
+def _timing(metrics) -> str:
+    stages = ("load", "clean", "chunk", "dedupe", "score")
+    parts = ", ".join(f"{s} {getattr(metrics, f'{s}_seconds'):.2f}s" for s in stages)
+    return f"{metrics.total_seconds:.2f}s ({parts})"
+
+
 @_register({".html", ".htm"})
 def _save_html(result, path: str) -> None:
     data = _report_data(result)
@@ -360,6 +367,7 @@ def _save_html(result, path: str) -> None:
     <tr><th>Average chunk size</th><td>{s["average_chunk_size"]:.2f}</td></tr>
     <tr><th>Duplicate ratio</th><td>{s["duplicate_ratio"]:.2%}</td></tr>
     <tr><th>Low-quality chunks</th><td>{s["low_quality_chunk_count"]}</td></tr>
+    <tr><th>Processing time</th><td>{_timing(result.metrics)}</td></tr>
   </table>
   <h2>Score distribution</h2>
   {_score_section(data["chunks"])}

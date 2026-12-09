@@ -6,8 +6,10 @@ import argparse
 import importlib
 import importlib.util
 import json
+import logging
 import sys
 from collections import Counter
+from dataclasses import asdict
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
@@ -135,6 +137,16 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
             "(raise) or skip it with a warning (default: raise)"
         ),
     )
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="count",
+        default=0,
+        help=(
+            "log skipped and superseded documents to stderr; repeat (-vv) to also "
+            "log each removed duplicate"
+        ),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -258,12 +270,24 @@ def main(argv: list[str] | None = None) -> int:
         frontmatter=args.frontmatter,
         score_config=_SCORE_PRESETS[args.score_preset](),
     )
+    logger = logging.getLogger("preembed")
+    handler: logging.Handler | None = None
+    previous_level = logger.level
+    if args.verbose:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("preembed: %(levelname)s: %(message)s"))
+        logger.addHandler(handler)
+        logger.setLevel(logging.INFO if args.verbose == 1 else logging.DEBUG)
     try:
         if args.command == "check":
             return _run_check(args, pipeline)
         return _run_export(args, pipeline)
     except (OSError, ValueError) as exc:
         return _usage_error(str(exc))
+    finally:
+        if handler is not None:
+            logger.removeHandler(handler)
+            logger.setLevel(previous_level)
 
 
 def _load_tokenizer(spec: str | None) -> Tokenizer | None:
@@ -403,6 +427,7 @@ def _summarize(result: PipelineResult, *, min_score: float) -> dict[str, Any]:
             )[:_NEAR_DUPLICATE_COUNT]
         ],
         "worst_chunks": [_chunk_summary(chunk) for chunk in worst],
+        "metrics": asdict(result.metrics),
     }
 
 
@@ -485,6 +510,19 @@ def _print_text_summary(summary: dict[str, Any]) -> None:
             f"{kinds.get('normalized', 0)} formatting-only, "
             f"{kinds.get('near_duplicate', 0)} near (content differs)"
         )
+    metrics = summary["metrics"]
+    if metrics["output_chunks"]:
+        lines.append(
+            f"chunk chars:        min {metrics['chunk_chars_min']}, "
+            f"p50 {metrics['chunk_chars_p50']}, p95 {metrics['chunk_chars_p95']}, "
+            f"max {metrics['chunk_chars_max']}"
+        )
+    stages = ("load", "clean", "chunk", "dedupe", "score")
+    lines.append(
+        f"time:               {sum(metrics[f'{s}_seconds'] for s in stages):.2f}s ("
+        + ", ".join(f"{s} {metrics[f'{s}_seconds']:.2f}s" for s in stages)
+        + ")"
+    )
     for warning in summary["pipeline_warnings"]:
         lines.append(f"pipeline warning:   {warning}")
     if summary["near_duplicates"]:
@@ -547,6 +585,7 @@ def _run_export(args: argparse.Namespace, pipeline: Pipeline) -> int:
                     and chunk.score is not None
                     and chunk.score < args.min_score
                 ):
+                    _log_below_threshold(chunk, args.min_score)
                     continue
                 handle.write(json.dumps(_chunk_record(chunk), ensure_ascii=False))
                 handle.write("\n")
@@ -555,6 +594,23 @@ def _run_export(args: argparse.Namespace, pipeline: Pipeline) -> int:
         print(f"skipped {superseded} superseded documents (--group)", file=sys.stderr)
     print(f"wrote {written} chunks to {output}", file=sys.stderr)
     return EXIT_OK
+
+
+def _log_below_threshold(chunk: Chunk, min_score: float) -> None:
+    logging.getLogger("preembed").debug(
+        "dropped %s#%s: score %.3f below --min-score %s",
+        chunk.source_document,
+        chunk.chunk_index,
+        chunk.score,
+        min_score,
+        extra={
+            "event": "chunk_below_threshold",
+            "document": chunk.source_document,
+            "chunk_index": chunk.chunk_index,
+            "score": chunk.score,
+            "min_score": min_score,
+        },
+    )
 
 
 def _aliases_input(output: Path, source: Path) -> bool:

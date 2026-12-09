@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import errno
+import inspect
+import logging
+import math
+import time
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterator
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -28,13 +33,17 @@ from .types import (
     DocumentError,
     DocumentInfo,
     DuplicateInfo,
+    PipelineMetrics,
     PipelineResult,
     PipelineStats,
     ScoreConfig,
     Tokenizer,
 )
 
-ProgressCallback = Callable[[str, int, int], None]  # (stage, current, total)
+# (stage, current, total). Callbacks that also accept keyword arguments `elapsed`
+# and `remaining` (or **kwargs) get seconds since the run started and an estimate
+# of the seconds left (None until one document is done).
+ProgressCallback = Callable[[str, int, int], None]
 # "first", "newest", "oldest", or a function DocumentInfo -> sort key (highest wins).
 KeepPolicy = str | Callable[[DocumentInfo], Any]
 KEEP_POLICIES = ("first", "newest", "oldest")
@@ -73,6 +82,10 @@ _SKIPPED_SUFFIX_EXAMPLES = 5
 # Files written within this many seconds of each other were likely checked out or
 # copied together, so their modification times say nothing about real edits.
 _MEANINGFUL_MTIME_SPAN = 60.0
+
+# Silent unless the application configures logging (the CLI does with --verbose).
+_logger = logging.getLogger("preembed")
+_logger.addHandler(logging.NullHandler())
 
 
 @dataclass(slots=True)
@@ -118,13 +131,19 @@ class Pipeline:
             raise TypeError("Pipeline.run() expects raw text or a path string.")
         self._validate_config()
 
+        report = _Progress(progress)
+        metrics = PipelineMetrics()
+        started = time.perf_counter()
         documents, skipped = _load_documents(source)
         warnings: list[str] = _skipped_warnings(skipped)
         with_meta = self._needs_frontmatter()
         ranks, superseded, selected = self._apply_keep(
             [document.info(with_meta) for document in documents], warnings
         )
+        metrics.input_documents = len(documents)
         documents = [documents[i] for i in selected]
+        report.total = len(documents)
+        metrics.load_seconds = time.perf_counter() - started
         if ranks is not None:
             ranks = [ranks[i] for i in selected]
         all_chunks: list[str] = []
@@ -133,24 +152,22 @@ class Pipeline:
         failures: list[DocumentError] = []
 
         for doc_index, document in enumerate(documents):
-            if progress:
-                progress("clean", doc_index + 1, len(documents))
             try:
-                chunks, metadata = self._chunk(
-                    document.name, self._prepare(document.read())
-                )
+                chunks, metadata = self._process(document.name, document.read, metrics)
             except _DOCUMENT_ERRORS as exc:
                 self._handle_failure(document.name, exc, failures)
-                continue
+                chunks, metadata = [], []
+            report("clean", doc_index + 1, len(documents), doc_index + 1)
             all_chunks.extend(chunks)
             all_metadata.extend(metadata)
             chunk_document.extend([doc_index] * len(chunks))
 
+        produced_count = len(all_chunks)
         duplicate_ratio = 0.0
         duplicates: list[DuplicateInfo] = []
         if self.dedupe:
-            if progress:
-                progress("dedupe", 0, 1)
+            report("dedupe", 0, 1, len(documents))
+            started = time.perf_counter()
             # Dedupe keeps the earliest copy, so feed preferred documents first and
             # restore input order afterwards.
             order = list(range(len(all_chunks)))
@@ -172,14 +189,17 @@ class Pipeline:
             all_metadata = [all_metadata[i] for i in kept]
             all_chunks = [all_chunks[i] for i in kept]
             duplicate_ratio = dedupe_result.duplicate_ratio
+            metrics.dedupe_seconds = time.perf_counter() - started
+            _log_duplicates(duplicates)
 
-        if progress:
-            progress("score", 0, 1)
+        report("score", 0, 1, len(documents))
+        started = time.perf_counter()
         scored_chunks = (
             _attach_metadata(self._score(all_chunks), all_metadata)
             if self.score
             else []
         )
+        metrics.score_seconds = time.perf_counter() - started
         low_quality_count = sum(
             1
             for chunk in scored_chunks
@@ -203,6 +223,8 @@ class Pipeline:
             warnings.append(_failed_warning(failures))
         if not all_chunks:
             warnings.append("no_chunks_created")
+        _finish_metrics(metrics, all_chunks, produced_count)
+        _log_finished(metrics)
 
         return PipelineResult(
             chunks=all_chunks,
@@ -213,6 +235,7 @@ class Pipeline:
             duplicates=duplicates,
             superseded=superseded,
             errors=failures if self.on_error == "collect" else [],
+            metrics=metrics,
         )
 
     def stream(
@@ -229,6 +252,9 @@ class Pipeline:
             raise ValueError("batch_size must be greater than 0")
         self._validate_config()
 
+        report = _Progress(progress)
+        # Carried to the next yielded result, like pending warnings.
+        metrics = PipelineMetrics()
         path = Path(source)
         if not path.exists():
             raise FileNotFoundError(f"source path does not exist: {source}")
@@ -258,9 +284,12 @@ class Pipeline:
             # Batches are deduped against earlier batches, so process preferred
             # files first. Output then follows the keep policy's order.
             selected.sort(key=ranks.__getitem__)
+        metrics.input_documents = len(file_list) - len(selected)
         file_list = [file_list[i] for i in selected]
 
         total_files = len(file_list)
+        report.total = total_files
+        metrics.load_seconds = time.perf_counter() - report.start
         # Persistent native index: every chunk is checked against all chunks retained in
         # earlier batches as well as earlier in its own batch, like run() does. Retained
         # chunks get consecutive ids, so kept_metadata[id] is the chunk a duplicate matched.
@@ -274,27 +303,30 @@ class Pipeline:
             batch_duplicates: list[DuplicateInfo] = []
             batch_failures: list[DocumentError] = []
 
+            metrics.input_documents += len(batch_files)
             for i, file_path in enumerate(batch_files):
-                if progress:
-                    progress("clean", batch_start + i + 1, total_files)
                 try:
-                    text = _read_text_file(file_path)
-                    chunks, metadata = self._chunk(
-                        doc_name(file_path), self._prepare(text)
+                    chunks, metadata = self._process(
+                        doc_name(file_path),
+                        partial(_read_text_file, file_path),
+                        metrics,
                     )
                 except _DOCUMENT_ERRORS as exc:
                     self._handle_failure(doc_name(file_path), exc, batch_failures)
-                    continue
+                    chunks, metadata = [], []
+                done = batch_start + i + 1
+                report("clean", done, total_files, done)
                 batch_chunks.extend(chunks)
                 batch_metadata.extend(metadata)
 
             produced_count = len(batch_chunks)
+            batch_num = batch_start // batch_size + 1
+            total_batches = -(-total_files // batch_size)
+            batch_done = batch_start + len(batch_files)
 
             if dedupe_index is not None and batch_chunks:
-                batch_num = batch_start // batch_size + 1
-                total_batches = -(-total_files // batch_size)
-                if progress:
-                    progress("dedupe", batch_num, total_batches)
+                report("dedupe", batch_num, total_batches, batch_done)
+                started = time.perf_counter()
                 matches = _native_call(
                     dedupe_index.add, batch_chunks, context="dedupe_chunks"
                 )
@@ -314,6 +346,8 @@ class Pipeline:
                         )
                 batch_chunks = retained_chunks
                 batch_metadata = retained_metadata
+                metrics.dedupe_seconds += time.perf_counter() - started
+                _log_duplicates(batch_duplicates)
 
             if produced_count == 0:
                 # Nothing to yield here, so the failures ride on a later result.
@@ -332,15 +366,16 @@ class Pipeline:
             pending_warnings = []
             batch_superseded, pending_superseded = pending_superseded, {}
 
-            batch_num = batch_start // batch_size + 1
-            total_batches = -(-total_files // batch_size)
-            if progress:
-                progress("score", batch_num, total_batches)
+            report("score", batch_num, total_batches, batch_done)
+            started = time.perf_counter()
             scored_chunks = (
                 _attach_metadata(self._score(batch_chunks), batch_metadata)
                 if self.score
                 else []
             )
+            metrics.score_seconds += time.perf_counter() - started
+            _finish_metrics(metrics, batch_chunks, produced_count)
+            _log_finished(metrics)
             low_quality_count = sum(
                 1 for c in scored_chunks if c.score is not None and c.score < 0.5
             )
@@ -365,7 +400,9 @@ class Pipeline:
                 duplicates=batch_duplicates,
                 superseded=batch_superseded,
                 errors=batch_failures if self.on_error == "collect" else [],
+                metrics=metrics,
             )
+            metrics = PipelineMetrics()
 
         if pending_failures:
             pending_warnings.append(_failed_warning(pending_failures))
@@ -384,6 +421,7 @@ class Pipeline:
                 warnings=pending_warnings,
                 superseded=pending_superseded,
                 errors=pending_failures if self.on_error == "collect" else [],
+                metrics=metrics,
             )
 
     def _handle_failure(
@@ -392,6 +430,33 @@ class Pipeline:
         if self.on_error == "raise":
             raise
         failures.append(DocumentError(name, type(exc).__name__, str(exc)))
+        _logger.info(
+            "skipped document %s: %s: %s",
+            name,
+            type(exc).__name__,
+            exc,
+            extra={
+                "event": "document_error",
+                "document": name,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            },
+        )
+
+    def _process(
+        self, name: str, read: Callable[[], str], metrics: PipelineMetrics
+    ) -> tuple[list[str], list[ChunkMetadata]]:
+        """Read, clean, and chunk one document, adding stage times to metrics."""
+        started = time.perf_counter()
+        text = read()
+        loaded = time.perf_counter()
+        text = self._prepare(text)
+        cleaned = time.perf_counter()
+        chunks, metadata = self._chunk(name, text)
+        metrics.load_seconds += loaded - started
+        metrics.clean_seconds += cleaned - loaded
+        metrics.chunk_seconds += time.perf_counter() - cleaned
+        return chunks, metadata
 
     def _needs_frontmatter(self) -> bool:
         # Only ranking and grouping read frontmatter before a document is processed.
@@ -500,6 +565,16 @@ class Pipeline:
                 selected.append(i)
             else:
                 superseded[infos[i].name] = infos[best[key]].name
+                _logger.info(
+                    "superseded document %s by %s",
+                    infos[i].name,
+                    infos[best[key]].name,
+                    extra={
+                        "event": "document_superseded",
+                        "document": infos[i].name,
+                        "kept_document": infos[best[key]].name,
+                    },
+                )
         return ranks, superseded, selected
 
     def _keep_ranks(
@@ -630,7 +705,112 @@ def _list_folder(root: Path) -> tuple[list[Path], Counter[str]]:
             files.append(file)
         else:
             skipped[file.suffix.lower()] += 1
+            _logger.debug(
+                "skipped unsupported file %s",
+                file,
+                extra={"event": "document_unsupported", "document": str(file)},
+            )
     return sorted(files), skipped
+
+
+class _Progress:
+    """Forwards progress to a callback, with elapsed/remaining when it accepts them."""
+
+    __slots__ = ("callback", "with_eta", "start", "total")
+
+    def __init__(self, callback: ProgressCallback | None) -> None:
+        self.callback = callback
+        self.with_eta = callback is not None and _accepts_eta(callback)
+        self.start = time.perf_counter()
+        # Documents to process; set once they are known.
+        self.total = 0
+
+    def __call__(self, stage: str, current: int, total: int, done: int) -> None:
+        """Report a stage step after ``done`` of ``self.total`` documents finished."""
+        if self.callback is None:
+            return
+        if not self.with_eta:
+            self.callback(stage, current, total)
+            return
+        elapsed = time.perf_counter() - self.start
+        remaining: float | None = None
+        if done >= self.total:
+            remaining = 0.0
+        elif done > 0:
+            remaining = elapsed * (self.total - done) / done
+        callback: Callable[..., None] = self.callback
+        callback(stage, current, total, elapsed=elapsed, remaining=remaining)
+
+
+def _accepts_eta(callback: Callable[..., Any]) -> bool:
+    try:
+        parameters = list(inspect.signature(callback).parameters.values())
+    except (TypeError, ValueError):
+        return False
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters):
+        return True
+    names = {
+        p.name
+        for p in parameters
+        if p.kind
+        in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+    return {"elapsed", "remaining"} <= names
+
+
+def _finish_metrics(
+    metrics: PipelineMetrics, chunks: list[str], produced_count: int
+) -> None:
+    metrics.output_chunks = len(chunks)
+    metrics.dedupe_removal_rate = (
+        (produced_count - len(chunks)) / produced_count if produced_count else 0.0
+    )
+    if not chunks:
+        return
+    sizes = sorted(len(chunk) for chunk in chunks)
+    metrics.chunk_chars_min = sizes[0]
+    metrics.chunk_chars_max = sizes[-1]
+    metrics.chunk_chars_mean = sum(sizes) / len(sizes)
+    # Nearest-rank percentiles: always the size of an actual chunk.
+    metrics.chunk_chars_p50 = sizes[math.ceil(0.50 * len(sizes)) - 1]
+    metrics.chunk_chars_p95 = sizes[math.ceil(0.95 * len(sizes)) - 1]
+
+
+def _log_finished(metrics: PipelineMetrics) -> None:
+    if not _logger.isEnabledFor(logging.INFO):
+        return
+    _logger.info(
+        "processed %d documents into %d chunks in %.2fs",
+        metrics.input_documents,
+        metrics.output_chunks,
+        metrics.total_seconds,
+        extra={"event": "pipeline_finished", **asdict(metrics)},
+    )
+
+
+def _log_duplicates(duplicates: list[DuplicateInfo]) -> None:
+    if not _logger.isEnabledFor(logging.DEBUG):
+        return
+    for duplicate in duplicates:
+        removed, kept = duplicate.removed, duplicate.kept
+        _logger.debug(
+            "removed %s duplicate %s#%d (kept %s#%d, similarity %.3f)",
+            duplicate.kind,
+            removed.source_document,
+            removed.chunk_index,
+            kept.source_document,
+            kept.chunk_index,
+            duplicate.similarity,
+            extra={
+                "event": "duplicate_removed",
+                "kind": duplicate.kind,
+                "similarity": duplicate.similarity,
+                "document": removed.source_document,
+                "chunk_index": removed.chunk_index,
+                "kept_document": kept.source_document,
+                "kept_chunk_index": kept.chunk_index,
+            },
+        )
 
 
 def _skipped_warnings(skipped: Counter[str]) -> list[str]:
