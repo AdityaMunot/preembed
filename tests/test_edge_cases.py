@@ -114,6 +114,74 @@ def test_dedupe_threshold_out_of_range_raises():
         dedupe_chunks(["a"], near_duplicate_threshold=1.5)
 
 
+# 27 words; the copy swaps the last two, so 23 of 27 word 3-shingles match (~0.85).
+NEAR_WORDS = (
+    "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike "
+    "november oscar papa quebec romeo sierra tango uniform victor whiskey xray "
+    "yankee zulu amber"
+).split()
+NEAR_COPY = " ".join([*NEAR_WORDS[:-2], "cobalt", "dune"])
+
+
+def _dedupe_corpus(root: Path) -> Path:
+    original = " ".join(NEAR_WORDS)
+    docs = {
+        "a.txt": original,
+        "b.txt": original,  # exact
+        "c.txt": original.upper(),  # normalized
+        "d.txt": NEAR_COPY,  # near duplicate
+    }
+    for name, text in docs.items():
+        (root / name).write_text(text, encoding="utf-8")
+    return root
+
+
+def _removed(pipeline: Pipeline, root: Path, streamed: bool) -> dict[str, str]:
+    if streamed:
+        batches = list(pipeline.stream(str(root), batch_size=1))
+        duplicates = [d for batch in batches for d in batch.duplicates]
+    else:
+        duplicates = pipeline.run(str(root)).duplicates
+    return {d.removed.source_document: d.kind for d in duplicates}
+
+
+@pytest.mark.parametrize("streamed", [False, True], ids=["run", "stream"])
+@pytest.mark.parametrize(
+    "settings, near_removed",
+    [
+        ({"near_duplicate_threshold": 0.8}, True),
+        ({"near_duplicate_threshold": 0.9}, False),
+        ({"near_duplicate_threshold": 0.8, "near_duplicates": False}, False),
+    ],
+    ids=["threshold-0.8", "threshold-0.9", "near-off"],
+)
+def test_pipeline_near_duplicate_settings(tmp_path, settings, near_removed, streamed):
+    pipeline = Pipeline(chunk_size=100, overlap=0, score=False, **settings)
+
+    removed = _removed(pipeline, _dedupe_corpus(tmp_path), streamed)
+
+    expected = {"b.txt": "exact", "c.txt": "normalized"}
+    if near_removed:
+        expected["d.txt"] = "near_duplicate"
+    assert removed == expected
+
+
+@pytest.mark.parametrize(
+    "settings, error, message",
+    [
+        ({"near_duplicate_threshold": 0}, ValueError, "in \\(0, 1\\]"),
+        ({"near_duplicate_threshold": 1.5}, ValueError, "in \\(0, 1\\]"),
+        ({"near_duplicate_threshold": float("nan")}, ValueError, "in \\(0, 1\\]"),
+        ({"near_duplicate_threshold": True}, TypeError, "must be a number"),
+        ({"near_duplicate_threshold": "0.8"}, TypeError, "must be a number"),
+        ({"near_duplicates": 1}, TypeError, "near_duplicates must be a boolean"),
+    ],
+)
+def test_pipeline_rejects_bad_near_duplicate_settings(settings, error, message):
+    with pytest.raises(error, match=message):
+        Pipeline(**settings).run("some text")
+
+
 def test_score_chunks_max_penalty_floors_at_zero():
     boilerplate = "home login contact privacy policy terms of service copyright"
     scored = score_chunks([boilerplate, boilerplate])

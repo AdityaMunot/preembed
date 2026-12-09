@@ -6,7 +6,7 @@
 |---|---|
 | `exact` | identical text |
 | `normalized` | same text after normalizing formatting (whitespace, case, punctuation) |
-| `near_duplicate` | content differs slightly: Jaccard similarity of 3-word shingles of at least 0.9, computed exactly (no MinHash) |
+| `near_duplicate` | content differs slightly: Jaccard similarity of 3-word shingles of at least `near_duplicate_threshold` (0.9), computed exactly (no MinHash) |
 
 Each removed chunk is listed in `result.duplicates` as a `DuplicateInfo` with its `kind`, `similarity`, and the `ChunkMetadata` of the chunk `removed` and the chunk `kept` in its place. `result.stats.duplicate_ratio` is the share of produced chunks that were removed.
 
@@ -16,6 +16,15 @@ from preembed import Pipeline
 result = Pipeline(chunk_size=128, overlap=16).run("examples/sample_corpus")
 for dup in result.duplicates:
     print(dup.kind, dup.removed.source_document, "->", dup.kept.source_document)
+```
+
+## Tuning
+
+`near_duplicate_threshold` (`--near-threshold`, default 0.9, in (0, 1]) sets how similar two chunks must be to count as near-duplicates; lower it to remove more loosely matching copies. `near_duplicates=False` (`--no-near-dupes`) removes only exact and normalized duplicates. Then no shingles are kept, so the dedupe index stays small: on the 100 MB synthetic scale corpus, `stream()` peaked at 50 MB RSS instead of 253 MB.
+
+```python
+Pipeline(near_duplicate_threshold=0.8)  # also remove chunks about 80% similar
+Pipeline(near_duplicates=False)         # exact and formatting-only copies only
 ```
 
 ## `dedupe_chunks`

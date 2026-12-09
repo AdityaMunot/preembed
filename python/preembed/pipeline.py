@@ -156,6 +156,12 @@ class Pipeline:
     # times in metrics (load, clean, chunk) are summed across threads, so they can
     # exceed the wall-clock time.
     max_workers: int | None = None
+    # Experimental. With dedupe on, exact and normalized copies are always removed;
+    # near_duplicates also removes chunks whose word-shingle Jaccard similarity to a
+    # kept chunk is at least near_duplicate_threshold (in (0, 1]). Turning it off
+    # keeps no shingles, so the dedupe index uses far less memory.
+    near_duplicate_threshold: float = 0.9
+    near_duplicates: bool = True
 
     def to_config(self, *, strict: bool = True) -> dict[str, Any]:
         """Return the settings as a plain dict that from_config() accepts.
@@ -308,7 +314,7 @@ class Pipeline:
                 order.sort(key=lambda i: ranks[chunk_document[i]])
             # The index returns only ids, unlike dedupe_chunks, which also copies every
             # chunk's text back to Python (several times the corpus at peak).
-            dedupe_index = _core.DedupeIndex(0.9, True, True, True)
+            dedupe_index = self._dedupe_index()
             matches = _native_call(
                 dedupe_index.add,
                 [all_chunks[i] for i in order],
@@ -467,7 +473,7 @@ class Pipeline:
         # Persistent native index: every chunk is checked against all chunks retained in
         # earlier batches as well as earlier in its own batch, like run() does. Retained
         # chunks get consecutive ids, so kept_metadata[id] is the chunk a duplicate matched.
-        dedupe_index = _core.DedupeIndex(0.9, True, True, True) if self.dedupe else None
+        dedupe_index = self._dedupe_index() if self.dedupe else None
         kept_metadata: list[ChunkMetadata] = []
         finished = False
         # duplicate_likelihood counts carried across batches: a chunk repeating one of an
@@ -873,16 +879,28 @@ class Pipeline:
         scored, words = _score(chunks, self.tokenizer, self.score_config, duplicates)
         return _attach_metadata(scored, metadata), words
 
+    def _dedupe_index(self) -> _core.DedupeIndex:
+        return _core.DedupeIndex(
+            float(self.near_duplicate_threshold), True, True, self.near_duplicates
+        )
+
     def _validate_config(self) -> None:
         if self.tokenizer is not None and not callable(self.tokenizer):
             raise TypeError("tokenizer must be callable")
-        for name in ("clean", "dedupe", "score"):
+        for name in ("clean", "dedupe", "score", "near_duplicates"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean")
         for name in ("chunk_size", "overlap"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int):
                 raise TypeError(f"{name} must be an integer")
+        threshold = self.near_duplicate_threshold
+        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+            raise TypeError("near_duplicate_threshold must be a number")
+        if not 0 < threshold <= 1:
+            raise ValueError(
+                f"near_duplicate_threshold must be in (0, 1], got {threshold!r}"
+            )
         if self.chunk_size <= 0:
             raise ValueError("chunk_size must be greater than 0")
         if self.overlap < 0:
