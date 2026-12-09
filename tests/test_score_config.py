@@ -147,7 +147,9 @@ def test_bare_string_boilerplate_terms_rejected():
 
 def test_repeated_boilerplate_terms_count_once():
     chunk = f"{_words(40)} home"
-    config = ScoreConfig(boilerplate_terms=["HOME", "home", "Home"])
+    config = ScoreConfig(
+        boilerplate_terms=["HOME", "home", "Home"], boilerplate_min_matches=2
+    )
     assert "boilerplate" not in score_chunks([chunk], config=config)[0].warnings
 
 
