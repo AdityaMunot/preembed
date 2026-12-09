@@ -14,7 +14,7 @@ from typing import Any
 
 from . import __version__
 from .pipeline import KEEP_POLICIES, KeepPolicy, Pipeline, _is_supported_text_file
-from .types import Chunk, DuplicateInfo, PipelineResult, Tokenizer
+from .types import Chunk, DuplicateInfo, PipelineResult, ScoreConfig, Tokenizer
 
 EXIT_OK = 0
 EXIT_THRESHOLD = 1
@@ -24,6 +24,12 @@ _WORST_CHUNK_COUNT = 5
 _PREVIEW_CHARS = 80
 _TOP_WARNING_COUNT = 5
 _NEAR_DUPLICATE_COUNT = 5
+_SCORE_PRESETS: dict[str, Callable[[], ScoreConfig]] = {
+    "default": ScoreConfig.default,
+    "code": ScoreConfig.code,
+    "legal": ScoreConfig.legal,
+    "medical": ScoreConfig.medical,
+}
 
 
 def _positive_int(value: str) -> int:
@@ -113,6 +119,12 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
             "to a key; files sharing a key are versions of one document and only "
             "the one --keep prefers is processed"
         ),
+    )
+    parser.add_argument(
+        "--score-preset",
+        choices=tuple(_SCORE_PRESETS),
+        default="default",
+        help="scoring tuned for a content type (default: default)",
     )
     parser.add_argument(
         "--on-error",
@@ -244,6 +256,7 @@ def main(argv: list[str] | None = None) -> int:
         group=group,
         on_error="collect" if args.on_error == "skip" else "raise",
         frontmatter=args.frontmatter,
+        score_config=_SCORE_PRESETS[args.score_preset](),
     )
     try:
         if args.command == "check":

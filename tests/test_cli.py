@@ -262,3 +262,20 @@ def test_export_records_code_language(tmp_path):
 
     records = [json.loads(line) for line in out.read_text().splitlines()]
     assert {r["code_language"] for r in records[1:]} == {"rust"}
+
+
+def test_score_preset_changes_scores(tmp_path, capsys):
+    source = tmp_path / "notice.txt"
+    source.write_text(
+        "This page is for informational purposes only and is not medical advice. "
+        "Consult your doctor. Provided as is, without warranty of any kind.",
+        encoding="utf-8",
+    )
+    scores = {}
+    for preset in ("default", "medical"):
+        output = tmp_path / f"{preset}.jsonl"
+        args = ["export", str(source), "-o", str(output), "--score-preset", preset]
+        assert main(args) == 0
+        scores[preset] = json.loads(output.read_text().splitlines()[0])["score"]
+    capsys.readouterr()
+    assert scores["medical"] < scores["default"]
