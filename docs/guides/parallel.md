@@ -26,14 +26,14 @@ preembed export docs/ -o chunks.jsonl --workers 4
 
 On the 100 MB synthetic corpus of the [scale benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#scale-and-memory) (Apple M5 Pro, one run each):
 
-| workers | `run` seconds | `stream` seconds | read + clean + chunk in `run` (seconds) |
-|---:|---:|---:|---:|
-| 1 | 5.1 | 5.6 | 1.59 |
-| 2 | 4.8 | 5.1 | 0.97 |
-| 4 | 4.6 | 4.9 | 0.90 |
-| 8 | 4.9 | 5.2 | 1.01 |
+| workers | `run` seconds | `stream` seconds |
+|---:|---:|---:|
+| 1 | 2.15 | 2.36 |
+| 2 | 1.84 | 1.94 |
+| 4 | 1.73 | 1.79 |
+| 8 | 1.96 | 2.02 |
 
-Reading, cleaning, and chunking get about 1.8x faster, but dedupe and scoring take about two thirds of the run and stay sequential, so the whole run is only 10 to 15% faster at 4 workers. Python-side work per document still holds the GIL, so more than 4 threads do not help. Measure on your own corpus with `result.metrics` before raising the count.
+Small documents are grouped into jobs, so four workers save about 20% end to end. Dedupe and scoring stay sequential, and Python-side work per document still holds the GIL, so more than 4 threads do not help. Measure on your own corpus with `result.metrics` before raising the count.
 
 ## Async
 
