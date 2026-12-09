@@ -1,5 +1,7 @@
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::{BuildHasherDefault, DefaultHasher, Hasher};
+
+use crate::fasthash::FnvBuildHasher;
 
 #[derive(Debug, Clone)]
 pub struct DedupeOutput {
@@ -192,6 +194,255 @@ impl NearDuplicateIndex {
             self.postings.entry(hash).or_default().push(index as u32);
         }
     }
+}
+
+/// Result of checking one chunk against a [`DedupeIndex`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexMatch {
+    /// Retained-record id of the chunk it duplicates (ids count retained chunks from 0).
+    pub retained_id: usize,
+    pub kind: &'static str,
+    pub similarity: f64,
+}
+
+/// Retained shingles that must accumulate before the first re-ranking.
+/// End of a posting list.
+const NO_LINK: u32 = u32::MAX;
+
+const DEFAULT_REBUILD_FLOOR: usize = 1 << 15;
+
+/// Dedupe state that persists across calls, for streaming corpora in batches.
+///
+/// Each chunk is checked against every chunk retained so far (exact, normalized, then near
+/// duplicate, as in [`dedupe_chunks_with_config`]) and, if it is not a duplicate, retained.
+///
+/// `NearDuplicateIndex` orders shingles rarest-first by corpus frequency, which needs the
+/// whole corpus up front. Here the corpus is not known, so the order is a frozen snapshot of
+/// the shingle frequencies among retained chunks, ties broken by hash. Prefix filtering is
+/// exact for any one total order shared by the indexed records and the query, so results
+/// match brute force whatever the snapshot is; only speed depends on it. When the retained
+/// shingles have doubled since the snapshot, a new one is taken and every prefix is
+/// re-indexed under it, which keeps total rebuild work linear in the retained content.
+/// Shingles first seen after a snapshot count as frequency 0, i.e. rarest.
+///
+/// Memory is proportional to retained content: 8 bytes per distinct shingle of each retained
+/// chunk, postings for the prefix shingles (about a tenth of them at the default threshold),
+/// a snapshot entry per shingle that repeats, and two 16-byte keys per retained chunk. Exact and normalized lookups compare 128-bit hashes
+/// instead of keeping the text.
+pub struct DedupeIndex {
+    config: DedupeConfig,
+    exact: HashMap<u128, u32, FnvBuildHasher>,
+    normalized: HashMap<u128, u32, FnvBuildHasher>,
+    /// All retained shingle sets, back to back; `offsets[i]..offsets[i + 1]` is record `i`.
+    shingles: Vec<u64>,
+    offsets: Vec<usize>,
+    /// Snapshot frequencies of the shingles that occur in more than one retained chunk.
+    frequency: ShingleMap<u32>,
+    /// Posting lists as linked lists: `heads[shingle]` indexes `links`, whose entries are
+    /// `(record, next link)`. Far smaller than a `Vec` per shingle, since most are singletons.
+    heads: ShingleMap<u32>,
+    links: Vec<(u32, u32)>,
+    visited: Vec<u32>,
+    query_stamp: u32,
+    rebuild_floor: usize,
+    next_rebuild: usize,
+}
+
+impl DedupeIndex {
+    pub fn new(config: DedupeConfig) -> Self {
+        Self::with_rebuild_floor(config, DEFAULT_REBUILD_FLOOR)
+    }
+
+    fn with_rebuild_floor(config: DedupeConfig, rebuild_floor: usize) -> Self {
+        Self {
+            config,
+            exact: HashMap::default(),
+            normalized: HashMap::default(),
+            shingles: Vec::new(),
+            offsets: vec![0],
+            frequency: ShingleMap::default(),
+            heads: ShingleMap::default(),
+            links: Vec::new(),
+            visited: Vec::new(),
+            query_stamp: 0,
+            rebuild_floor,
+            next_rebuild: rebuild_floor,
+        }
+    }
+
+    /// Number of retained chunks.
+    pub fn len(&self) -> usize {
+        self.offsets.len() - 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Returns the duplicate match for `chunk`, or retains it and returns `None`.
+    pub fn check_and_add(&mut self, chunk: &str) -> Option<IndexMatch> {
+        let config = &self.config;
+        let normalized = if config.normalized || config.near_duplicates {
+            normalize_for_dedupe(chunk)
+        } else {
+            String::new()
+        };
+        let exact_key = config.exact.then(|| hash128(chunk));
+        let normalized_key =
+            (config.normalized && !normalized.is_empty()).then(|| hash128(&normalized));
+
+        if let Some(&id) = exact_key.and_then(|key| self.exact.get(&key)) {
+            return Some(IndexMatch {
+                retained_id: id as usize,
+                kind: "exact",
+                similarity: 1.0,
+            });
+        }
+        if let Some(&id) = normalized_key.and_then(|key| self.normalized.get(&key)) {
+            return Some(IndexMatch {
+                retained_id: id as usize,
+                kind: "normalized",
+                similarity: 1.0,
+            });
+        }
+
+        let query = if self.config.near_duplicates {
+            shingle_set(&normalized)
+        } else {
+            Vec::new()
+        };
+        let prefix = self.prefix(&query);
+        if let Some((id, similarity)) = self.find_near(&query, &prefix) {
+            return Some(IndexMatch {
+                retained_id: id,
+                kind: "near_duplicate",
+                similarity: round_similarity(similarity),
+            });
+        }
+
+        let id = self.len() as u32;
+        if let Some(key) = exact_key {
+            self.exact.entry(key).or_insert(id);
+        }
+        if let Some(key) = normalized_key {
+            self.normalized.entry(key).or_insert(id);
+        }
+        for hash in prefix {
+            self.link(hash, id);
+        }
+        self.shingles.extend_from_slice(&query);
+        self.offsets.push(self.shingles.len());
+        self.visited.push(u32::MAX);
+        if self.shingles.len() >= self.next_rebuild {
+            self.rebuild();
+        }
+        None
+    }
+
+    fn link(&mut self, hash: u64, record: u32) {
+        let next = self.heads.insert(hash, self.links.len() as u32);
+        self.links.push((record, next.unwrap_or(NO_LINK)));
+    }
+
+    /// The `|s| - ceil(t * |s|) + 1` rarest shingles of `set` under the current snapshot.
+    fn prefix(&self, set: &[u64]) -> Vec<u64> {
+        let length = prefix_length(set.len(), self.config.near_duplicate_threshold);
+        let mut ranked: Vec<(u32, u64)> = set
+            .iter()
+            .map(|hash| (self.frequency.get(hash).copied().unwrap_or(0), *hash))
+            .collect();
+        if length < ranked.len() {
+            ranked.select_nth_unstable(length);
+            ranked.truncate(length);
+        }
+        ranked.into_iter().map(|(_, hash)| hash).collect()
+    }
+
+    /// Takes a new frequency snapshot and re-indexes every retained prefix under it.
+    fn rebuild(&mut self) {
+        // Sorting a copy keeps the peak far below a map holding every distinct shingle.
+        let mut sorted = self.shingles.clone();
+        sorted.sort_unstable();
+        self.frequency = ShingleMap::default();
+        for run in sorted.chunk_by(|a, b| a == b).filter(|run| run.len() > 1) {
+            self.frequency.insert(run[0], run.len() as u32);
+        }
+        drop(sorted);
+
+        self.heads.clear();
+        self.links.clear();
+        for record in 0..self.len() {
+            let set = &self.shingles[self.offsets[record]..self.offsets[record + 1]];
+            for hash in self.prefix(set) {
+                self.link(hash, record as u32);
+            }
+        }
+        self.next_rebuild = (self.shingles.len() * 2).max(self.rebuild_floor);
+    }
+
+    /// Best retained record with similarity >= threshold; ties go to the earliest record.
+    fn find_near(&mut self, query: &[u64], prefix: &[u64]) -> Option<(usize, f64)> {
+        if query.is_empty() {
+            return None;
+        }
+        let threshold = self.config.near_duplicate_threshold;
+        self.query_stamp = self.query_stamp.wrapping_add(1);
+        if self.query_stamp == u32::MAX {
+            self.visited.fill(u32::MAX);
+            self.query_stamp = 0;
+        }
+
+        let mut best: Option<(usize, f64)> = None;
+        for hash in prefix {
+            let mut link = self.heads.get(hash).copied().unwrap_or(NO_LINK);
+            while link != NO_LINK {
+                let (record, next) = self.links[link as usize];
+                link = next;
+                let record = record as usize;
+                if self.visited[record] == self.query_stamp {
+                    continue;
+                }
+                self.visited[record] = self.query_stamp;
+
+                let candidate = &self.shingles[self.offsets[record]..self.offsets[record + 1]];
+                let (shorter, longer) = if query.len() < candidate.len() {
+                    (query.len(), candidate.len())
+                } else {
+                    (candidate.len(), query.len())
+                };
+                if (shorter as f64) < threshold * longer as f64 - 1e-9 {
+                    continue;
+                }
+                let similarity = jaccard(query, candidate);
+                if similarity < threshold {
+                    continue;
+                }
+                let better = match best {
+                    None => true,
+                    Some((best_record, best_similarity)) => {
+                        similarity > best_similarity
+                            || (similarity == best_similarity && record < best_record)
+                    }
+                };
+                if better {
+                    best = Some((record, similarity));
+                }
+            }
+        }
+        best
+    }
+}
+
+/// 128-bit key from two independently seeded SipHash lanes; a collision would wrongly drop a
+/// chunk, which at this width is not a practical concern.
+fn hash128(text: &str) -> u128 {
+    let lane = |seed: u8| {
+        let mut hasher = DefaultHasher::new();
+        hasher.write_u8(seed);
+        hasher.write(text.as_bytes());
+        hasher.finish()
+    };
+    (u128::from(lane(0)) << 64) | u128::from(lane(1))
 }
 
 fn prefix_length(set_size: usize, threshold: f64) -> usize {
@@ -541,6 +792,44 @@ mod tests {
                 }
             }
             prop_assert_eq!(normalize_ascii(&text), unicode.trim());
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(300))]
+
+        // A small floor forces frequent re-ranking; results must stay exact across snapshots.
+        #[test]
+        fn persistent_index_matches_brute_force(
+            docs in proptest::collection::vec(
+                proptest::collection::vec(prop::sample::select(vec!["alpha", "Beta", "gamma", "delta", "eps", "zeta", "eta"]), 0..12),
+                0..25,
+            ),
+            threshold in 0.0f64..=1.0,
+            exact in any::<bool>(),
+            normalized in any::<bool>(),
+            floor in 1usize..40,
+        ) {
+            let chunks: Vec<String> = docs.iter().map(|words| words.join(" ")).collect();
+            let config = DedupeConfig { near_duplicate_threshold: threshold, exact, normalized, near_duplicates: true };
+
+            let mut index = DedupeIndex::with_rebuild_floor(config.clone(), floor);
+            let mut retained: Vec<usize> = Vec::new();
+            let mut removed = Vec::new();
+            for (position, chunk) in chunks.iter().enumerate() {
+                match index.check_and_add(chunk) {
+                    Some(found) => removed.push((
+                        position,
+                        retained[found.retained_id],
+                        found.kind.to_string(),
+                        found.similarity,
+                    )),
+                    None => retained.push(position),
+                }
+            }
+
+            prop_assert_eq!(removed, reference(&chunks, &config));
+            prop_assert_eq!(index.len(), retained.len());
         }
     }
 

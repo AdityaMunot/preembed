@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import errno
-import hashlib
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterator
@@ -11,9 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import preembed_core as _core
 from .text import (
     PreembedError,
     _closes_fence,
+    _native_call,
     _fence_open,
     chunk_spans,
     clean_text,
@@ -249,11 +250,11 @@ class Pipeline:
         file_list = [file_list[i] for i in selected]
 
         total_files = len(file_list)
-        # Content hash -> (kept chunk, kind, similarity) to report when a later chunk
-        # matches it. Removed chunks are cached as aliases of their keeper, carrying
-        # the relationship found when they were removed.
-        seen_raw: dict[bytes, tuple[ChunkMetadata, str, float]] = {}
-        seen_norm: dict[bytes, tuple[ChunkMetadata, str, float]] = {}
+        # Persistent native index: every chunk is checked against all chunks retained in
+        # earlier batches as well as earlier in its own batch, like run() does. Retained
+        # chunks get consecutive ids, so kept_metadata[id] is the chunk a duplicate matched.
+        dedupe_index = _core.DedupeIndex(0.9, True, True, True) if self.dedupe else None
+        kept_metadata: list[ChunkMetadata] = []
 
         for batch_start in range(0, total_files, batch_size):
             batch_files = file_list[batch_start : batch_start + batch_size]
@@ -278,62 +279,30 @@ class Pipeline:
 
             produced_count = len(batch_chunks)
 
-            # Cross-batch dedupe: filter exact and normalized duplicates from prior batches.
-            if self.dedupe and seen_raw:
-                filtered_chunks = []
-                filtered_metadata = []
-                for chunk, meta in zip(batch_chunks, batch_metadata):
-                    match = seen_raw.get(_content_hash(chunk))
-                    if match is None:
-                        match = seen_norm.get(_normalized_hash(chunk))
-                    if match is None:
-                        filtered_chunks.append(chunk)
-                        filtered_metadata.append(meta)
-                    else:
-                        kept_meta, kind, similarity = match
-                        batch_duplicates.append(
-                            DuplicateInfo(kind, similarity, meta, kept_meta)
-                        )
-                batch_chunks = filtered_chunks
-                batch_metadata = filtered_metadata
-
-            # Within-batch dedupe via Rust.
-            if self.dedupe and batch_chunks:
+            if dedupe_index is not None and batch_chunks:
                 batch_num = batch_start // batch_size + 1
                 total_batches = -(-total_files // batch_size)
                 if progress:
                     progress("dedupe", batch_num, total_batches)
-                dedupe_result = dedupe_chunks(batch_chunks, return_stats=True)
-                keeper = list(range(len(batch_chunks)))
-                relation = [("exact", 1.0)] * len(batch_chunks)
-                for entry in dedupe_result.duplicate_metadata:
-                    keeper[entry["index"]] = entry["retained_index"]
-                    relation[entry["index"]] = (entry["kind"], entry["similarity"])
-                    batch_duplicates.append(
-                        DuplicateInfo(
-                            kind=entry["kind"],
-                            similarity=entry["similarity"],
-                            removed=batch_metadata[entry["index"]],
-                            kept=batch_metadata[entry["retained_index"]],
+                matches = _native_call(
+                    dedupe_index.add, batch_chunks, context="dedupe_chunks"
+                )
+                retained_chunks: list[str] = []
+                retained_metadata: list[ChunkMetadata] = []
+                for chunk, meta, match in zip(batch_chunks, batch_metadata, matches):
+                    if match is None:
+                        retained_chunks.append(chunk)
+                        retained_metadata.append(meta)
+                        kept_metadata.append(meta)
+                    else:
+                        kept_id, kind, similarity = match
+                        batch_duplicates.append(
+                            DuplicateInfo(
+                                kind, similarity, meta, kept_metadata[kept_id]
+                            )
                         )
-                    )
-                # Track removed chunks too (mapped to their keeper) so later batches
-                # filter them as well.
-                for i, chunk in enumerate(batch_chunks):
-                    kept_meta = batch_metadata[keeper[i]]
-                    kind, similarity = relation[i]
-                    # A normalized-hash match differs from this chunk in formatting.
-                    norm_kind = "normalized" if kind == "exact" else kind
-                    seen_raw.setdefault(
-                        _content_hash(chunk), (kept_meta, kind, similarity)
-                    )
-                    seen_norm.setdefault(
-                        _normalized_hash(chunk), (kept_meta, norm_kind, similarity)
-                    )
-                batch_metadata = [
-                    batch_metadata[i] for i in dedupe_result.retained_indices
-                ]
-                batch_chunks = dedupe_result.retained_chunks
+                batch_chunks = retained_chunks
+                batch_metadata = retained_metadata
 
             if produced_count == 0:
                 # Nothing to yield here, so the failures ride on a later result.
@@ -702,12 +671,3 @@ def _attach_metadata(
         chunk.code_language = chunk_metadata.code_language
 
     return scored_chunks
-
-
-def _content_hash(text: str) -> bytes:
-    return hashlib.blake2b(text.encode("utf-8"), digest_size=16).digest()
-
-
-def _normalized_hash(text: str) -> bytes:
-    normalized = " ".join(text.casefold().split())
-    return hashlib.blake2b(normalized.encode("utf-8"), digest_size=16).digest()

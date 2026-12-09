@@ -260,6 +260,62 @@ impl PatternSet {
     }
 }
 
+/// Dedupe state kept across batches: each chunk is checked against everything retained so far.
+#[pyclass(module = "preembed.preembed_core")]
+struct DedupeIndex {
+    index: dedupe::DedupeIndex,
+}
+
+#[pymethods]
+impl DedupeIndex {
+    #[new]
+    fn new(
+        near_duplicate_threshold: f64,
+        exact: bool,
+        normalized: bool,
+        near_duplicates: bool,
+    ) -> PyResult<Self> {
+        if !(0.0..=1.0).contains(&near_duplicate_threshold) {
+            return Err(PreembedError::InvalidConfig {
+                field: "near_duplicate_threshold".into(),
+                message: format!("must be between 0 and 1, got {near_duplicate_threshold}"),
+            }
+            .into());
+        }
+        Ok(Self {
+            index: dedupe::DedupeIndex::new(dedupe::DedupeConfig {
+                near_duplicate_threshold,
+                exact,
+                normalized,
+                near_duplicates,
+            }),
+        })
+    }
+
+    /// Per chunk: `None` if retained (it gets the next retained id), else
+    /// `(retained_id, kind, similarity)` of the earlier retained chunk it duplicates.
+    fn add(
+        &mut self,
+        py: Python<'_>,
+        chunks: Vec<String>,
+    ) -> Vec<Option<(usize, &'static str, f64)>> {
+        py.detach(|| {
+            chunks
+                .iter()
+                .map(|chunk| {
+                    self.index
+                        .check_and_add(chunk)
+                        .map(|found| (found.retained_id, found.kind, found.similarity))
+                })
+                .collect()
+        })
+    }
+
+    fn __len__(&self) -> usize {
+        self.index.len()
+    }
+}
+
 #[pymodule]
 fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(normalize_whitespace, module)?)?;
@@ -272,6 +328,7 @@ fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(score_chunks, module)?)?;
     module.add_class::<CleanRuleSet>()?;
     module.add_class::<PatternSet>()?;
+    module.add_class::<DedupeIndex>()?;
     Ok(())
 }
 

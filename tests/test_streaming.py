@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import importlib
+import sys
 from pathlib import Path
 
 import pytest
 
 from preembed import Pipeline
+
+BENCH_DIR = Path(__file__).resolve().parents[1] / "benchmarks"
 
 
 def test_stream_yields_all_documents(tmp_path: Path):
@@ -136,3 +140,47 @@ def test_stream_reports_batches_removed_by_cross_batch_dedupe(tmp_path: Path):
     assert batches[1].chunks == []
     assert batches[1].stats.duplicate_ratio == 1.0
     assert batches[1].warnings == ["all_chunks_duplicate"]
+
+
+def test_stream_removes_near_duplicates_across_batches(tmp_path: Path):
+    words = [f"word{i}" for i in range(60)]
+    original = " ".join(words)
+    perturbed = " ".join(words[:-1] + ["changed"])
+    (tmp_path / "a.txt").write_text(original, encoding="utf-8")
+    (tmp_path / "b.txt").write_text(perturbed, encoding="utf-8")
+
+    batches = list(Pipeline(chunk_size=200).stream(str(tmp_path), batch_size=1))
+
+    assert [b.stats.total_chunks for b in batches] == [1, 0]
+    (duplicate,) = batches[1].duplicates
+    assert duplicate.kind == "near_duplicate"
+    assert 0.9 <= duplicate.similarity < 1.0
+    assert duplicate.removed.source_document == "b.txt"
+    assert duplicate.kept.source_document == "a.txt"
+    assert batches[1].warnings == ["all_chunks_duplicate"]
+
+
+@pytest.mark.parametrize("batch_size", [1, 3, 7, 50])
+def test_stream_matches_run_on_corpus_with_duplicates(tmp_path: Path, batch_size: int):
+    sys.path.insert(0, str(BENCH_DIR))
+    try:
+        corpus = importlib.import_module("corpus")
+    finally:
+        sys.path.remove(str(BENCH_DIR))
+    corpus.write_corpus(corpus.generate_corpus(60, duplicate_rate=0.4), tmp_path)
+    pipeline = Pipeline(chunk_size=96, overlap=16)
+
+    expected = pipeline.run(str(tmp_path))
+    batches = list(pipeline.stream(str(tmp_path), batch_size=batch_size))
+
+    def describe(result):
+        return [(d.kind, d.similarity, d.removed, d.kept) for d in result.duplicates]
+
+    assert {d.kind for d in expected.duplicates} == {
+        "exact",
+        "normalized",
+        "near_duplicate",
+    }
+    assert [c for b in batches for c in b.chunks] == expected.chunks
+    assert [m for b in batches for m in b.chunk_metadata] == expected.chunk_metadata
+    assert [d for b in batches for d in describe(b)] == describe(expected)
