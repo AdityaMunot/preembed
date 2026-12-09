@@ -67,7 +67,7 @@ A stable name or parameter is not removed or renamed without warning:
 2. It keeps working, with the warning, for at least one minor release.
 3. It is removed no earlier than the release named in the warning.
 
-Each step is listed in the [changelog](../CHANGELOG.md) and [MIGRATING.md](MIGRATING.md). Nothing is deprecated at the moment.
+Each step is listed in the [changelog](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md) and [MIGRATING.md](MIGRATING.md). Nothing is deprecated at the moment.
 
 ## What counts as breaking
 

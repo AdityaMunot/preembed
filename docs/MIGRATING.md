@@ -1,6 +1,6 @@
 # Migrating between preembed versions
 
-Each section lists what changes when you upgrade from the previous release. "Re-index" means chunk text or boundaries can differ for the same input, so embeddings built with the old version no longer line up with new chunks: rebuild them rather than mixing versions. Full details are in the [changelog](../CHANGELOG.md); stability rules are in [API_STABILITY.md](API_STABILITY.md).
+Each section lists what changes when you upgrade from the previous release. "Re-index" means chunk text or boundaries can differ for the same input, so embeddings built with the old version no longer line up with new chunks: rebuild them rather than mixing versions. Full details are in the [changelog](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md); stability rules are in [API_STABILITY.md](API_STABILITY.md).
 
 ## 0.1 to 0.2
 
