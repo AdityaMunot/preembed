@@ -11,6 +11,7 @@ name = "preembed_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+aho-corasick = "1"
 pyo3 = "0.30"
 regex = "1"
 

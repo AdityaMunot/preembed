@@ -36,8 +36,10 @@ pub fn chunk_spans(
         .rev()
         .collect();
 
+    let mut unit_words: Vec<Span> = Vec::new();
     while let Some((unit, is_code_line)) = pending.pop() {
-        let mut unit_words = word_spans(text, unit);
+        unit_words.clear();
+        word_spans_into(text, unit, &mut unit_words);
         if unit_words.is_empty() {
             continue;
         }
@@ -83,7 +85,7 @@ pub fn chunk_spans(
         }
 
         current_units.push((current_words.len(), is_code_line));
-        current_words.extend(unit_words);
+        current_words.extend_from_slice(&unit_words);
     }
 
     flush_words(&mut chunks, &current_words);
@@ -239,11 +241,17 @@ fn extend(current: &mut Option<Span>, line: Span) {
     });
 }
 
-// Kept inline: word mode calls this per unit, and it stopped being inlined once
-// semantic mode added more callers (about 12% slower word chunking).
-#[inline(always)]
-fn word_spans(text: &str, (start, end): Span) -> Vec<Span> {
+fn word_spans(text: &str, unit: Span) -> Vec<Span> {
     let mut words = Vec::new();
+    word_spans_into(text, unit, &mut words);
+    words
+}
+
+/// Appends the word spans of `unit` to `words`. Word mode calls this per unit with one
+/// reused buffer. Kept inline: it stopped being inlined once semantic mode added more
+/// callers (about 12% slower word chunking).
+#[inline(always)]
+fn word_spans_into(text: &str, (start, end): Span, words: &mut Vec<Span>) {
     let mut word_start: Option<usize> = None;
 
     for (offset, character) in text[start..end].char_indices() {
@@ -260,8 +268,6 @@ fn word_spans(text: &str, (start, end): Span) -> Vec<Span> {
     if let Some(begin) = word_start {
         words.push((begin, end));
     }
-
-    words
 }
 
 fn split_words(text: &str, words: &[Span], chunk_size: usize, overlap: usize) -> Vec<Span> {

@@ -205,3 +205,41 @@ def test_stream_counts_empty_documents_like_run(tmp_path: Path, empty: str):
     batches = list(pipeline.stream(str(tmp_path), batch_size=1))
     assert pipeline.run(str(tmp_path)).stats.total_documents == 2
     assert sum(b.stats.total_documents for b in batches) == 2
+
+
+def _flagged(chunks) -> list[bool]:
+    return ["duplicate_likelihood" in chunk.warnings for chunk in chunks]
+
+
+def test_stream_without_dedupe_flags_repeats_of_earlier_batches(tmp_path: Path):
+    text = "Shared paragraph that two files repeat word for word. " * 10
+    (tmp_path / "a.txt").write_text(text, encoding="utf-8")
+    (tmp_path / "b.txt").write_text(text, encoding="utf-8")
+    pipeline = Pipeline(dedupe=False)
+
+    batches = list(pipeline.stream(str(tmp_path), batch_size=1))
+    streamed = [chunk for batch in batches for chunk in batch.scored_chunks]
+
+    assert _flagged(pipeline.run(str(tmp_path)).scored_chunks) == [True, True]
+    # The first copy was yielded before the second was read, so only the repeat is flagged.
+    assert _flagged(streamed) == [False, True]
+
+
+@pytest.mark.parametrize(
+    ("stream", "expected"), [(False, [True, True]), (True, [False, True])]
+)
+def test_chunks_without_words_are_still_flagged_after_dedupe(
+    tmp_path: Path, stream: bool, expected: list[bool]
+):
+    # Dedupe does not key chunks that normalize to empty text, so both stay and repeat.
+    (tmp_path / "a.txt").write_text("* * *", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("- - -", encoding="utf-8")
+    pipeline = Pipeline()
+
+    if stream:
+        batches = pipeline.stream(str(tmp_path), batch_size=1)
+        scored = [chunk for batch in batches for chunk in batch.scored_chunks]
+    else:
+        scored = pipeline.run(str(tmp_path)).scored_chunks
+
+    assert _flagged(scored) == expected

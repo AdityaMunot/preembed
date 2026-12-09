@@ -205,14 +205,30 @@ pub struct IndexMatch {
     pub similarity: f64,
 }
 
-/// Retained shingles that must accumulate before the first re-ranking.
-/// End of a posting list.
+/// End of a posting list; also the one id value records and links never take.
 const NO_LINK: u32 = u32::MAX;
 
+/// Retained shingles that must accumulate before the first re-ranking.
 const DEFAULT_REBUILD_FLOOR: usize = 1 << 15;
-/// Largest batch, in estimated shingles, that gets an up-front snapshot: about 256 MB of
-/// shingle hashes, or a corpus of roughly 190 MB.
-const SNAPSHOT_BATCH_CAP: usize = 1 << 25;
+/// Frequency sketch size bounds, in bits of slot index: 64 KB to 64 MB of counters.
+const MIN_SKETCH_BITS: u32 = 16;
+const MAX_SKETCH_BITS: u32 = 26;
+
+/// A [`DedupeIndex`] cannot hold more than `u32::MAX - 1` retained chunks or posting links.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexFull;
+
+impl std::fmt::Display for IndexFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "dedupe index is full: at most {} retained chunks and posting links",
+            NO_LINK - 1
+        )
+    }
+}
+
+impl std::error::Error for IndexFull {}
 
 /// Dedupe state that persists across calls, for streaming corpora in batches.
 ///
@@ -221,17 +237,19 @@ const SNAPSHOT_BATCH_CAP: usize = 1 << 25;
 ///
 /// `NearDuplicateIndex` orders shingles rarest-first by corpus frequency, which needs the
 /// whole corpus up front. Here the corpus is not known, so the order is a frozen snapshot of
-/// the shingle frequencies among retained chunks, ties broken by hash. Prefix filtering is
-/// exact for any one total order shared by the indexed records and the query, so results
-/// match brute force whatever the snapshot is; only speed depends on it. When the retained
-/// shingles have doubled since the snapshot, a new one is taken and every prefix is
-/// re-indexed under it, which keeps total rebuild work linear in the retained content.
-/// Shingles first seen after a snapshot count as frequency 0, i.e. rarest.
+/// approximate shingle frequencies among retained chunks: saturating 8-bit counters indexed
+/// by the top bits of the shingle hash (a shingle sharing a slot with others counts as more
+/// frequent), ties broken by hash. Prefix filtering is exact for any one total order shared
+/// by the indexed records and the query, so results match brute force whatever the snapshot
+/// is; only speed depends on it. When the retained shingles have doubled since the
+/// snapshot, the counters are rebuilt in one linear pass and every prefix is re-indexed
+/// under them, which keeps total rebuild work linear in the retained content.
 ///
 /// Memory is proportional to retained content: 8 bytes per distinct shingle of each retained
 /// chunk, postings for the prefix shingles (about a tenth of them at the default threshold),
-/// a snapshot entry per shingle that repeats, and two 16-byte keys per retained chunk. Exact and normalized lookups compare 128-bit hashes
-/// instead of keeping the text.
+/// two 16-byte keys per retained chunk, and the counters (about two slots per retained
+/// shingle, at most 64 MB). Exact and normalized lookups compare 128-bit hashes instead of
+/// keeping the text.
 pub struct DedupeIndex {
     config: DedupeConfig,
     exact: HashMap<u128, u32, FnvBuildHasher>,
@@ -239,8 +257,10 @@ pub struct DedupeIndex {
     /// All retained shingle sets, back to back; `offsets[i]..offsets[i + 1]` is record `i`.
     shingles: Vec<u64>,
     offsets: Vec<usize>,
-    /// Snapshot frequencies of the shingles that occur in more than one retained chunk.
-    frequency: ShingleMap<u32>,
+    /// Frozen frequency counters; empty (every shingle ranks 0) until the first rebuild.
+    frequency: Vec<u8>,
+    /// `hash >> frequency_shift` is a shingle's counter slot.
+    frequency_shift: u32,
     /// Posting lists as linked lists: `heads[shingle]` indexes `links`, whose entries are
     /// `(record, next link)`. Far smaller than a `Vec` per shingle, since most are singletons.
     heads: ShingleMap<u32>,
@@ -248,8 +268,11 @@ pub struct DedupeIndex {
     visited: Vec<u32>,
     query_stamp: u32,
     rebuild_floor: usize,
-    batch_cap: usize,
     next_rebuild: usize,
+    /// Most records and links the index may hold (below [`NO_LINK`]); lowered in tests.
+    capacity: usize,
+    /// Upper bound on the sketch size in bits; lowered in tests to force collisions.
+    max_sketch_bits: u32,
 }
 
 impl DedupeIndex {
@@ -264,14 +287,16 @@ impl DedupeIndex {
             normalized: HashMap::default(),
             shingles: Vec::new(),
             offsets: vec![0],
-            frequency: ShingleMap::default(),
+            frequency: Vec::new(),
+            frequency_shift: 64,
             heads: ShingleMap::default(),
             links: Vec::new(),
             visited: Vec::new(),
             query_stamp: 0,
             rebuild_floor,
-            batch_cap: SNAPSHOT_BATCH_CAP,
             next_rebuild: rebuild_floor,
+            capacity: NO_LINK as usize,
+            max_sketch_bits: MAX_SKETCH_BITS,
         }
     }
 
@@ -285,109 +310,54 @@ impl DedupeIndex {
     }
 
     /// Returns the duplicate match for `chunk`, or retains it and returns `None`.
-    pub fn check_and_add(&mut self, chunk: &str) -> Option<IndexMatch> {
-        let normalized = self.normalize(chunk);
-        let normalized_key = self.normalized_key(&normalized);
-        let near = self.config.near_duplicates;
-        // Shingles are built only if the exact and normalized lookups miss.
-        self.check_and_add_prepared(chunk, normalized_key, || {
-            if near {
-                shingle_set(&normalized)
-            } else {
-                Vec::new()
-            }
-        })
-    }
-
-    /// [`check_and_add`](Self::check_and_add) for each chunk in order.
     ///
-    /// For a whole input (`Pipeline.run`): when the index is empty and the batch is small enough to prepare at once (about
-    /// [`SNAPSHOT_BATCH_CAP`] shingles), the frequency snapshot is taken from the whole
-    /// batch up front instead of re-ranking repeatedly while the index grows. Results
-    /// are the same; only the work differs. Larger batches keep the doubling rebuilds,
-    /// since a sampled snapshot ranks many common shingles as rare.
-    pub fn add_batch(&mut self, chunks: &[String]) -> Vec<Option<IndexMatch>> {
-        // About one shingle per word; words average about six bytes.
-        let estimate = chunks.iter().map(String::len).sum::<usize>() / 6;
-        if !self.config.near_duplicates
-            || !self.is_empty()
-            || estimate < self.rebuild_floor
-            || estimate > self.batch_cap
-        {
-            return chunks
-                .iter()
-                .map(|chunk| self.check_and_add(chunk))
-                .collect();
-        }
-        let prepared: Vec<(Option<u128>, Vec<u64>)> = chunks
-            .iter()
-            .map(|chunk| {
-                let normalized = self.normalize(chunk);
-                (self.normalized_key(&normalized), shingle_set(&normalized))
-            })
-            .collect();
-        let sample: Vec<u64> = prepared
-            .iter()
-            .flat_map(|(_, set)| set.iter().copied())
-            .collect();
-        self.rebuild_with(&sample);
-        // Every shingle of the batch is ranked; re-rank once retained content doubles
-        // beyond what the snapshot covered.
-        self.next_rebuild = (sample.len() * 2).max(self.rebuild_floor);
-        drop(sample);
-        chunks
-            .iter()
-            .zip(prepared)
-            .map(|(chunk, (key, set))| self.check_and_add_prepared(chunk, key, || set))
-            .collect()
-    }
-
-    fn normalize(&self, chunk: &str) -> String {
-        if self.config.normalized || self.config.near_duplicates {
+    /// Fails, leaving the index unchanged, if retaining the chunk would exceed the index's
+    /// `u32` record or posting-link ids.
+    pub fn check_and_add(&mut self, chunk: &str) -> Result<Option<IndexMatch>, IndexFull> {
+        let config = &self.config;
+        let normalized = if config.normalized || config.near_duplicates {
             normalize_for_dedupe(chunk)
         } else {
             String::new()
-        }
-    }
-
-    fn normalized_key(&self, normalized: &str) -> Option<u128> {
-        (self.config.normalized && !normalized.is_empty()).then(|| hash128(normalized))
-    }
-
-    fn check_and_add_prepared(
-        &mut self,
-        chunk: &str,
-        normalized_key: Option<u128>,
-        query: impl FnOnce() -> Vec<u64>,
-    ) -> Option<IndexMatch> {
-        let config = &self.config;
+        };
         let exact_key = config.exact.then(|| hash128(chunk));
+        let normalized_key =
+            (config.normalized && !normalized.is_empty()).then(|| hash128(&normalized));
 
         if let Some(&id) = exact_key.and_then(|key| self.exact.get(&key)) {
-            return Some(IndexMatch {
+            return Ok(Some(IndexMatch {
                 retained_id: id as usize,
                 kind: "exact",
                 similarity: 1.0,
-            });
+            }));
         }
         if let Some(&id) = normalized_key.and_then(|key| self.normalized.get(&key)) {
-            return Some(IndexMatch {
+            return Ok(Some(IndexMatch {
                 retained_id: id as usize,
                 kind: "normalized",
                 similarity: 1.0,
-            });
+            }));
         }
 
-        let query = query();
+        // Shingles are built only if the exact and normalized lookups miss.
+        let query = if self.config.near_duplicates {
+            shingle_set(&normalized)
+        } else {
+            Vec::new()
+        };
         let prefix = self.prefix(&query);
         if let Some((id, similarity)) = self.find_near(&query, &prefix) {
-            return Some(IndexMatch {
+            return Ok(Some(IndexMatch {
                 retained_id: id,
                 kind: "near_duplicate",
                 similarity: round_similarity(similarity),
-            });
+            }));
         }
 
+        if self.len() >= self.capacity || self.links.len() + prefix.len() > self.capacity {
+            return Err(IndexFull);
+        }
+        // Both fit below NO_LINK, checked above.
         let id = self.len() as u32;
         if let Some(key) = exact_key {
             self.exact.entry(key).or_insert(id);
@@ -404,21 +374,28 @@ impl DedupeIndex {
         if self.shingles.len() >= self.next_rebuild {
             self.rebuild();
         }
-        None
+        Ok(None)
     }
 
+    /// Callers keep `links.len()` below [`NO_LINK`] (checked in `check_and_add`).
     fn link(&mut self, hash: u64, record: u32) {
         let next = self.heads.insert(hash, self.links.len() as u32);
         self.links.push((record, next.unwrap_or(NO_LINK)));
     }
 
+    #[inline]
+    fn rank(&self, hash: u64) -> u8 {
+        if self.frequency.is_empty() {
+            0
+        } else {
+            self.frequency[(hash >> self.frequency_shift) as usize]
+        }
+    }
+
     /// The `|s| - ceil(t * |s|) + 1` rarest shingles of `set` under the current snapshot.
     fn prefix(&self, set: &[u64]) -> Vec<u64> {
         let length = prefix_length(set.len(), self.config.near_duplicate_threshold);
-        let mut ranked: Vec<(u32, u64)> = set
-            .iter()
-            .map(|hash| (self.frequency.get(hash).copied().unwrap_or(0), *hash))
-            .collect();
+        let mut ranked: Vec<(u8, u64)> = set.iter().map(|&hash| (self.rank(hash), hash)).collect();
         if length < ranked.len() {
             ranked.select_nth_unstable(length);
             ranked.truncate(length);
@@ -426,24 +403,27 @@ impl DedupeIndex {
         ranked.into_iter().map(|(_, hash)| hash).collect()
     }
 
-    /// Takes a new frequency snapshot and re-indexes every retained prefix under it.
+    /// Recounts the frequency snapshot over the retained shingles and re-indexes every
+    /// retained prefix under it.
     fn rebuild(&mut self) {
-        self.rebuild_with(&[]);
-    }
-
-    /// [`rebuild`](Self::rebuild), also counting `upcoming` shingles in the snapshot.
-    fn rebuild_with(&mut self, upcoming: &[u64]) {
-        // Sorting a copy keeps the peak far below a map holding every distinct shingle.
-        let mut sorted = Vec::with_capacity(self.shingles.len() + upcoming.len());
-        sorted.extend_from_slice(&self.shingles);
-        sorted.extend_from_slice(upcoming);
-        sorted.sort_unstable();
-        self.frequency = ShingleMap::default();
-        for run in sorted.chunk_by(|a, b| a == b).filter(|run| run.len() > 1) {
-            self.frequency.insert(run[0], run.len() as u32);
+        // About two slots per shingle keeps collisions rare without a large table.
+        let bits = (self.shingles.len().max(1) * 2)
+            .next_power_of_two()
+            .trailing_zeros()
+            .clamp(
+                MIN_SKETCH_BITS.min(self.max_sketch_bits),
+                self.max_sketch_bits,
+            );
+        self.frequency_shift = 64 - bits;
+        self.frequency.clear();
+        self.frequency.resize(1 << bits, 0);
+        for &hash in &self.shingles {
+            let slot = &mut self.frequency[(hash >> self.frequency_shift) as usize];
+            *slot = slot.saturating_add(1);
         }
-        drop(sorted);
 
+        // Prefix lengths depend only on set sizes, so re-indexing makes exactly as many
+        // links as before: ids stay below NO_LINK.
         self.heads.clear();
         self.links.clear();
         for record in 0..self.len() {
@@ -510,7 +490,7 @@ impl DedupeIndex {
 
 /// 128-bit key from two independently seeded SipHash lanes; a collision would wrongly drop a
 /// chunk, which at this width is not a practical concern.
-fn hash128(text: &str) -> u128 {
+pub(crate) fn hash128(text: &str) -> u128 {
     let lane = |seed: u8| {
         let mut hasher = DefaultHasher::new();
         hasher.write_u8(seed);
@@ -692,38 +672,76 @@ pub fn normalize_for_dedupe(chunk: &str) -> String {
     output.trim().to_string()
 }
 
-/// Sorted, de-duplicated 3-word shingle hashes; texts shorter than 3 words hash as a whole.
 /// Byte-level equivalent of `normalize_for_dedupe` for ASCII input.
 fn normalize_ascii(chunk: &str) -> String {
-    let mut output = String::with_capacity(chunk.len());
+    // Lowercased byte for word characters, 0 for separators.
+    const TABLE: [u8; 128] = {
+        let mut table = [0u8; 128];
+        let mut byte = 0;
+        while byte < 128 {
+            let b = byte as u8;
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                table[byte] = b.to_ascii_lowercase();
+            }
+            byte += 1;
+        }
+        table
+    };
+    let mut output = vec![0u8; chunk.len()];
+    let mut length = 0;
     let mut previous_was_space = true;
 
-    for byte in chunk.bytes() {
-        if byte.is_ascii_alphanumeric() || byte == b'_' {
-            output.push(char::from(byte.to_ascii_lowercase()));
-            previous_was_space = false;
-        } else if !previous_was_space {
-            output.push(' ');
-            previous_was_space = true;
-        }
+    // Branch-free: always write, advance unless this is a repeated separator. `length`
+    // never exceeds the bytes read so far, so the write is in bounds.
+    for &byte in chunk.as_bytes() {
+        let mapped = TABLE[usize::from(byte & 0x7f)];
+        let is_word = mapped != 0;
+        output[length] = if is_word { mapped } else { b' ' };
+        length += usize::from(is_word | !previous_was_space);
+        previous_was_space = !is_word;
     }
+    output.truncate(length);
 
-    if output.ends_with(' ') {
+    if output.last() == Some(&b' ') {
         output.pop();
     }
-    output
+    // Only ASCII bytes were written.
+    String::from_utf8(output).expect("ASCII output")
 }
 
+/// Sorted, de-duplicated 3-word shingle hashes; texts shorter than 3 words hash as a whole.
 fn shingle_set(normalized: &str) -> Vec<u64> {
-    let words: Vec<&str> = normalized.split_whitespace().collect();
-    let mut hashes: Vec<u64> = if words.len() < 3 {
-        if normalized.is_empty() {
-            Vec::new()
+    if normalized.is_empty() {
+        return Vec::new();
+    }
+    // Normalized text is words joined by single spaces: hash each word once (FNV-1a), then
+    // mix each window of three word hashes (murmur3 finalizer).
+    let mut words: Vec<u64> = Vec::with_capacity(normalized.len() / 4 + 1);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in normalized.as_bytes() {
+        if byte == b' ' {
+            words.push(hash);
+            hash = 0xcbf2_9ce4_8422_2325;
         } else {
-            vec![hash_words(&[normalized])]
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
         }
+    }
+    words.push(hash);
+    let mut hashes: Vec<u64> = if words.len() < 3 {
+        vec![hash_words(&[normalized])]
     } else {
-        words.windows(3).map(hash_words).collect()
+        words
+            .windows(3)
+            .map(|w| {
+                let mut h = w[0].wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ w[1];
+                h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ w[2];
+                h ^= h >> 33;
+                h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+                h ^= h >> 33;
+                h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+                h ^ (h >> 33)
+            })
+            .collect()
     };
     hashes.sort_unstable();
     hashes.dedup();
@@ -892,7 +910,7 @@ mod tests {
             let mut retained: Vec<usize> = Vec::new();
             let mut removed = Vec::new();
             for (position, chunk) in chunks.iter().enumerate() {
-                match index.check_and_add(chunk) {
+                match index.check_and_add(chunk).unwrap() {
                     Some(found) => removed.push((
                         position,
                         retained[found.retained_id],
@@ -911,42 +929,64 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(300))]
 
-        // Batches with up-front (sampled) snapshots must give the same results as adding
-        // chunks one at a time.
+        // A tiny sketch (2 to 8 counters) makes most shingles share a counter, so ranks are
+        // mostly collisions. Results must stay exact whatever the ranking.
         #[test]
-        fn batched_index_matches_brute_force(
+        fn colliding_frequency_sketch_matches_brute_force(
             docs in proptest::collection::vec(
                 proptest::collection::vec(prop::sample::select(vec!["alpha", "Beta", "gamma", "delta", "eps", "zeta", "eta"]), 0..12),
                 0..40,
             ),
-            batch in 1usize..20,
             threshold in 0.0f64..=1.0,
             floor in 1usize..40,
-            cap in 1usize..30,
+            bits in 1u32..4,
         ) {
             let chunks: Vec<String> = docs.iter().map(|words| words.join(" ")).collect();
             let config = DedupeConfig { near_duplicate_threshold: threshold, exact: true, normalized: true, near_duplicates: true };
 
             let mut index = DedupeIndex::with_rebuild_floor(config.clone(), floor);
-            index.batch_cap = cap;
+            index.max_sketch_bits = bits;
             let mut retained: Vec<usize> = Vec::new();
             let mut removed = Vec::new();
-            for (start, part) in chunks.chunks(batch).enumerate().map(|(i, part)| (i * batch, part)) {
-                for (offset, found) in index.add_batch(part).into_iter().enumerate() {
-                    match found {
-                        Some(found) => removed.push((
-                            start + offset,
-                            retained[found.retained_id],
-                            found.kind.to_string(),
-                            found.similarity,
-                        )),
-                        None => retained.push(start + offset),
-                    }
+            for (position, chunk) in chunks.iter().enumerate() {
+                match index.check_and_add(chunk).unwrap() {
+                    Some(found) => removed.push((
+                        position,
+                        retained[found.retained_id],
+                        found.kind.to_string(),
+                        found.similarity,
+                    )),
+                    None => retained.push(position),
                 }
             }
 
             prop_assert_eq!(removed, reference(&chunks, &config));
         }
+    }
+
+    #[test]
+    fn full_index_errors_without_changing_state() {
+        let mut index = DedupeIndex::new(DedupeConfig::default());
+        index.capacity = 2;
+        assert_eq!(index.check_and_add("one two three four"), Ok(None));
+        assert_eq!(index.check_and_add("five six seven eight"), Ok(None));
+
+        assert_eq!(
+            index.check_and_add("nine ten eleven twelve"),
+            Err(IndexFull)
+        );
+        assert_eq!(index.len(), 2);
+        // Duplicates of retained chunks still resolve, and the rejected chunk was not kept.
+        assert_eq!(
+            index
+                .check_and_add("one two three four")
+                .map(|m| m.map(|m| m.retained_id)),
+            Ok(Some(0))
+        );
+        assert_eq!(
+            index.check_and_add("nine ten eleven twelve"),
+            Err(IndexFull)
+        );
     }
 
     #[test]

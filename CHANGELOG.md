@@ -30,6 +30,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Pipeline.stream` and `preembed export` now remove near duplicates across batches, not only within one, and keep exactly the chunks `run()` keeps. They hold a native dedupe index of the retained chunks (about 8 bytes per word) instead of per-chunk hashes.
 - `keep="newest"` and `"oldest"` rank a document by its frontmatter date (`updated`, `lastmod`, `last_modified`, or `date`) in preference to file modification time, so they work on git clones. The `keep_policy_unreliable` warning now appears only when all of these dates and times fall within a minute.
 - `Pipeline.run` dedupes with the native index `stream()` uses instead of `dedupe_chunks`, so chunk text is no longer copied back to Python. Output is unchanged; peak memory on 1 GB of synthetic documents fell from 11.6 GB to 6.2 GB.
+- Scoring: boilerplate terms match whole words only (`home` no longer matches "homework", nor `login` "logins"), and a heading needs its `#` marker at the start of a line (`issue # 5` is not a heading). Default scores on the benchmark corpora are unchanged.
+- `Pipeline.stream` flags `duplicate_likelihood` for a chunk that repeats one from an earlier batch, not only within its batch. The earlier copy, already yielded, stays unflagged (`run()` flags every copy).
 
 ### Security
 - Folder loading no longer follows symlinked directories, and reads a symlinked file only if it resolves inside the folder, so a corpus cannot pull in files such as `~/.ssh` keys.
@@ -51,7 +53,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Pipeline.to_config()` raises `ValueError` (warns with `strict=False`) while process-wide `register_cleaner`/`register_score_rule`/`register_scorer` rules are active, since a saved config cannot reproduce them.
 
 ### Performance
-- `Pipeline.run` ranks dedupe shingles over the whole input once for inputs up to about 190 MB instead of re-ranking as the index grows, and word chunking is back to 0.4.0 speed. On the synthetic benchmark `run()` is now 3% faster than 0.4.0 end to end, and 8% faster on 100 MB with about 40% less memory.
+- The dedupe index ranks shingles with a fixed array of 8-bit counters instead of a hash map rebuilt by sorting every retained shingle, so re-ranking as it grows is one linear pass; `run()` and `stream()` share that path at any input size. Scoring makes one pass over each chunk's words, normalization and shingle hashing touch each byte once, and cleaning and chunking allocate less. Output is unchanged. On the 2,000-document synthetic benchmark `run()` takes 448 ms instead of 778 ms; on 100 MB, `run()` takes 2.4 s and 503 MB peak instead of 3.9 s and 844 MB, and `stream()` 2.9 s and 249 MB instead of 5.1 s and 355 MB; on the crewAI docs, dedupe takes 0.35 s instead of 0.99 s.
 - Code-block language detection (`code_language`) runs in Rust and frontmatter detection exits early for documents without it; published wheels and the Docker image use fat LTO (`--profile dist`), while local and CI `--release` builds use thin LTO to build about twice as fast. `Pipeline.run` without dedupe or scoring is back to 0.4.0 speed on the synthetic benchmark.
 
 ## [0.4.0] - 2026-12-02

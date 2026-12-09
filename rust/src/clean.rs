@@ -50,17 +50,23 @@ pub fn normalize_structure(text: &str) -> String {
             continue;
         }
 
-        let normalized = normalize_whitespace(line);
-        if normalized.is_empty() {
+        // Whitespace-normalize the line straight into `output` (no per-line String).
+        let mut words = line.split_whitespace();
+        let Some(first) = words.next() else {
             pending_blank = !output.is_empty();
             continue;
-        }
+        };
         if !output.is_empty() {
             output.push_str(if pending_blank { "\n\n" } else { "\n" });
         }
-        output.push_str(&normalized);
+        let line_start = output.len();
+        output.push_str(first);
+        for word in words {
+            output.push(' ');
+            output.push_str(word);
+        }
         pending_blank = false;
-        fence = fence_open(&normalized);
+        fence = fence_open(&output[line_start..]);
     }
 
     output.truncate(output.trim_end().len());
@@ -81,7 +87,7 @@ pub(crate) fn is_fence_close(line: &str, marker: char, length: usize) -> bool {
 }
 
 /// Python's `str.isspace`: Unicode White_Space plus the ASCII separators U+001C..U+001F.
-fn is_py_space(c: char) -> bool {
+pub(crate) fn is_py_space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
@@ -937,8 +943,14 @@ fn tag_name_len(text: &str) -> usize {
 fn closing_tag_names(text: &str) -> HashSet<String> {
     let mut names = HashSet::new();
     let mut position = 0;
-    while let Some(offset) = text[position..].find("</") {
-        let start = position + offset + 2;
+    // Single-byte search (memchr) for `<`, then check for `/`: much cheaper than a
+    // two-byte substring search over the whole text.
+    while let Some(offset) = text[position..].find('<') {
+        position += offset + 1;
+        if text.as_bytes().get(position) != Some(&b'/') {
+            continue;
+        }
+        let start = position + 1;
         let len = tag_name_len(&text[start..]);
         if len > 0 {
             names.insert(text[start..start + len].to_ascii_lowercase());

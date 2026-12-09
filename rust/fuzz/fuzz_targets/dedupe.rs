@@ -37,7 +37,7 @@ fuzz_target!(|input: (u8, u8, Vec<String>)| {
     let streamed: Vec<usize> = chunks
         .iter()
         .enumerate()
-        .filter(|(_, chunk)| index.check_and_add(chunk).is_none())
+        .filter(|(_, chunk)| index.check_and_add(chunk).unwrap().is_none())
         .map(|(position, _)| position)
         .collect();
     assert_eq!(streamed, output.retained_indices);

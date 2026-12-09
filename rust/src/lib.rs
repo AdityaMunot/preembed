@@ -7,6 +7,7 @@ pub mod rules;
 pub mod score;
 
 use error::PreembedError;
+use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
@@ -99,29 +100,27 @@ fn code_point_spans(text: &str, spans: Vec<(usize, usize)>) -> Vec<(usize, usize
     if text.is_ascii() {
         return spans;
     }
-    // Map byte offsets to code point offsets in one forward pass; span starts and ends
-    // are both non-decreasing.
+    // Code point offset of every distinct boundary, counting only the text between
+    // consecutive boundaries (`chars().count()` is fast on long runs).
     let mut boundaries: Vec<usize> = spans
         .iter()
         .flat_map(|&(start, end)| [start, end])
         .collect();
     boundaries.sort_unstable();
     boundaries.dedup();
-    let mut code_points = std::collections::HashMap::with_capacity(boundaries.len());
-    let mut next = boundaries.iter().peekable();
-    for (count, (byte, _)) in text
-        .char_indices()
-        .chain(std::iter::once((text.len(), ' ')))
-        .enumerate()
-    {
-        while next.peek().is_some_and(|&&b| b == byte) {
-            code_points.insert(byte, count);
-            next.next();
-        }
-    }
+    let (mut previous, mut count) = (0, 0);
+    let code_points: Vec<usize> = boundaries
+        .iter()
+        .map(|&boundary| {
+            count += text[previous..boundary].chars().count();
+            previous = boundary;
+            count
+        })
+        .collect();
+    let code_point = |byte: usize| code_points[boundaries.partition_point(|&b| b < byte)];
     spans
         .into_iter()
-        .map(|(start, end)| (code_points[&start], code_points[&end]))
+        .map(|(start, end)| (code_point(start), code_point(end)))
         .collect()
 }
 
@@ -273,27 +272,60 @@ impl From<ScoreParams> for score::ScoreConfig {
     }
 }
 
+type ScoreRow = (usize, f64, Vec<&'static str>, usize);
+
+/// `(tokens, score, warnings, python_words)` per chunk, where `python_words` is the
+/// `str.split()` word count. `duplicates` carries normalized-text counts across calls;
+/// without it, duplicates are counted within `chunks` only.
 #[pyfunction]
-#[pyo3(signature = (chunks, config=None))]
+#[pyo3(signature = (chunks, config=None, duplicates=None))]
 fn score_chunks(
     py: Python<'_>,
     chunks: Vec<String>,
     config: Option<ScoreParams>,
-) -> PyResult<Py<PyAny>> {
-    let output = PyList::empty(py);
+    duplicates: Option<PyRefMut<'_, DuplicateCounts>>,
+) -> Vec<ScoreRow> {
     let config = config.map(score::ScoreConfig::from).unwrap_or_default();
+    let mut fresh = score::DuplicateCounts::new();
+    let mut duplicates = duplicates;
+    let counts = match duplicates.as_mut() {
+        Some(shared) => &mut shared.counts,
+        None => &mut fresh,
+    };
+    py.detach(|| score::score_chunks_counted(&chunks, &config, counts))
+        .into_iter()
+        .map(|scored| {
+            (
+                scored.tokens,
+                scored.score,
+                scored.warnings,
+                scored.python_words,
+            )
+        })
+        .collect()
+}
 
-    let scored_chunks = py.detach(|| score::score_chunks_with(&chunks, &config));
-    for scored in scored_chunks {
-        let item = PyDict::new(py);
-        item.set_item("text", scored.text)?;
-        item.set_item("tokens", scored.tokens)?;
-        item.set_item("score", scored.score)?;
-        item.set_item("warnings", scored.warnings)?;
-        output.append(item)?;
+/// Normalized-text counts shared by `score_chunks` calls (streamed batches).
+#[pyclass(module = "preembed.preembed_core")]
+struct DuplicateCounts {
+    counts: score::DuplicateCounts,
+}
+
+#[pymethods]
+impl DuplicateCounts {
+    /// `only_empty=True` when the chunks were deduped by normalized text, so only chunks
+    /// that normalize to empty text can repeat.
+    #[new]
+    #[pyo3(signature = (only_empty=false))]
+    fn new(only_empty: bool) -> Self {
+        Self {
+            counts: if only_empty {
+                score::DuplicateCounts::only_empty()
+            } else {
+                score::DuplicateCounts::new()
+            },
+        }
     }
-
-    Ok(output.into_any().unbind())
 }
 
 fn invalid_pattern(message: String) -> PyErr {
@@ -361,6 +393,9 @@ impl PatternSet {
     }
 }
 
+/// `(retained_id, kind, similarity)` of the retained chunk a chunk duplicates.
+type IndexHit = (usize, &'static str, f64);
+
 /// Dedupe state kept across batches: each chunk is checked against everything retained so far.
 #[pyclass(module = "preembed.preembed_core")]
 struct DedupeIndex {
@@ -395,29 +430,19 @@ impl DedupeIndex {
 
     /// Per chunk: `None` if retained (it gets the next retained id), else
     /// `(retained_id, kind, similarity)` of the earlier retained chunk it duplicates.
-    /// `snapshot=True` says `chunks` is the whole input (as in `Pipeline.run`), so the
-    /// index may rank shingles over all of it up front; results are identical either way.
-    #[pyo3(signature = (chunks, snapshot=false))]
-    fn add(
-        &mut self,
-        py: Python<'_>,
-        chunks: Vec<String>,
-        snapshot: bool,
-    ) -> Vec<Option<(usize, &'static str, f64)>> {
+    /// Raises `OverflowError` once the index would exceed its `u32` ids; chunks of `chunks`
+    /// before the failing one stay added.
+    fn add(&mut self, py: Python<'_>, chunks: Vec<String>) -> PyResult<Vec<Option<IndexHit>>> {
         py.detach(|| {
-            let found = if snapshot {
-                self.index.add_batch(&chunks)
-            } else {
-                chunks
-                    .iter()
-                    .map(|chunk| self.index.check_and_add(chunk))
-                    .collect()
-            };
-            found
-                .into_iter()
-                .map(|found| found.map(|found| (found.retained_id, found.kind, found.similarity)))
-                .collect()
+            chunks
+                .iter()
+                .map(|chunk| {
+                    let found = self.index.check_and_add(chunk)?;
+                    Ok(found.map(|found| (found.retained_id, found.kind, found.similarity)))
+                })
+                .collect::<Result<Vec<_>, dedupe::IndexFull>>()
         })
+        .map_err(|error| PyOverflowError::new_err(error.to_string()))
     }
 
     fn __len__(&self) -> usize {
@@ -439,6 +464,7 @@ fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<CleanRuleSet>()?;
     module.add_class::<PatternSet>()?;
     module.add_class::<DedupeIndex>()?;
+    module.add_class::<DuplicateCounts>()?;
     Ok(())
 }
 
@@ -538,10 +564,8 @@ mod tests {
         ];
         let scored = score::score_chunks(&chunks);
 
-        assert!(scored[0].warnings.contains(&"boilerplate".to_string()));
-        assert!(scored[0]
-            .warnings
-            .contains(&"duplicate_likelihood".to_string()));
+        assert!(scored[0].warnings.contains(&"boilerplate"));
+        assert!(scored[0].warnings.contains(&"duplicate_likelihood"));
     }
 }
 
@@ -575,6 +599,19 @@ mod proptest_fuzz {
                 let words: Vec<&str> = c.split_whitespace().collect();
                 prop_assert!(words.len() <= chunk_size, "chunk has {} words, max {}", words.len(), chunk_size);
             }
+        }
+
+        #[test]
+        fn code_point_spans_count_chars_before_each_offset(
+            s in "([a-zé€😀]{1,6}[ \n]){0,80}",
+            chunk_size in 1usize..20,
+        ) {
+            let spans = chunk::chunk_spans(&s, chunk_size, 0, true);
+            let expected: Vec<(usize, usize)> = spans
+                .iter()
+                .map(|&(start, end)| (s[..start].chars().count(), s[..end].chars().count()))
+                .collect();
+            prop_assert_eq!(crate::code_point_spans(&s, spans), expected);
         }
 
         #[test]
