@@ -5,6 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 ## [Unreleased]
 
 ### Added
+- `Pipeline.to_config()`, `Pipeline.from_config(dict | path)`, and `Pipeline.save_config(path)` for reproducible runs: JSON, YAML (optional `yaml` extra), and TOML (read only, Python 3.11+), chosen by suffix. Configs record `preembed_version` (a mismatch warns); unknown keys raise `ValueError`. Functions, tokenizers, and readers raise `ValueError` unless `strict=False` omits them with a warning; `keep`/`group` accept `"FILE.py:FUNCTION"` strings on load (this runs that code). CLI: `--config FILE` on `check`, `export`, and `compare` (given flags override it) and `preembed config dump [flags] [-o FILE]`.
 - Docker image `ghcr.io/adityamunot/preembed` (linux/amd64, linux/arm64), published on each release: `docker run --rm -v "$PWD:/data" ghcr.io/adityamunot/preembed check /data`.
 - `PipelineResult.metrics` (`PipelineMetrics`): per-stage seconds (load, clean, chunk, dedupe, score), input documents, output chunks, dedupe removal rate, and chunk size distribution in characters. `preembed check` prints them and includes them in `--format json`; reports include them too.
 - Progress callbacks that accept `elapsed` and `remaining` keyword arguments receive elapsed and estimated remaining seconds; three-argument callbacks are unchanged. `preembed.progress.tqdm_progress()` renders a tqdm bar (optional `progress` extra). Clean progress is now reported after each document instead of before it, and a final `score` event (`current == total`) follows scoring.
