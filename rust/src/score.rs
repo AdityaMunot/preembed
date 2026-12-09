@@ -306,19 +306,36 @@ mod tests {
             .join(" ")
     }
 
+    // Expected values come from the scorer before ScoreConfig existed.
     #[test]
-    fn default_config_matches_plain_scoring() {
+    fn default_config_reproduces_pre_config_scores() {
+        let boilerplate = "Home Login Contact Privacy Policy Terms of Service Copyright";
         let chunks = vec![
             words(10),
             words(100),
-            words(10),
-            "Home Login Contact Copyright".into(),
+            words(1000),
+            "status ".repeat(30),
+            boilerplate.to_string(),
+            words(30),
+            words(30),
         ];
-        let plain = score_chunks(&chunks);
-        let configured = score_chunks_with(&chunks, &ScoreConfig::default());
-        for (a, b) in plain.iter().zip(&configured) {
-            assert_eq!(a.score.to_bits(), b.score.to_bits());
-            assert_eq!(a.warnings, b.warnings);
+        let expected: [(f64, &[&str]); 7] = [
+            (0.66, &["too_short"]),
+            (0.95, &[]),
+            (0.771, &["too_long"]),
+            (0.41, &["low_information_density"]),
+            (0.41, &["too_short", "boilerplate"]),
+            (0.483, &["duplicate_likelihood"]),
+            (0.483, &["duplicate_likelihood"]),
+        ];
+        for scored in [
+            score_chunks(&chunks),
+            score_chunks_with(&chunks, &ScoreConfig::default()),
+        ] {
+            for (got, (score, warnings)) in scored.iter().zip(expected) {
+                assert_eq!(got.score, score);
+                assert_eq!(got.warnings, warnings);
+            }
         }
     }
 

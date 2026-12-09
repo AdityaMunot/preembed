@@ -1,9 +1,11 @@
+import json
 from pathlib import Path
 
 import pytest
 
 from preembed import Pipeline, ScoreConfig, score_chunks
 
+GOLDEN = Path(__file__).resolve().parent / "fixtures" / "score_golden.json"
 CORPUS = Path(__file__).resolve().parent.parent / "examples" / "sample_corpus"
 
 
@@ -33,6 +35,18 @@ def _corpus_chunks() -> list[str]:
             paragraphs += path.read_text(errors="ignore").split("\n\n")
     assert paragraphs
     return paragraphs
+
+
+def test_default_scores_match_pre_config_golden():
+    # Recorded with the scorer as it was before ScoreConfig existed.
+    golden = json.loads((GOLDEN).read_text(encoding="utf-8"))
+    chunks = [case["text"] for case in golden]
+    for scored in (
+        score_chunks(chunks),
+        score_chunks(chunks, config=ScoreConfig()),
+    ):
+        actual = [(c.score, c.tokens, c.warnings) for c in scored]
+        assert actual == [(g["score"], g["tokens"], g["warnings"]) for g in golden]
 
 
 @pytest.mark.parametrize("make", [_corpus_chunks, _edge_chunks])
