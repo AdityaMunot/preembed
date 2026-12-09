@@ -449,6 +449,7 @@ class Pipeline:
         # chunks get consecutive ids, so kept_metadata[id] is the chunk a duplicate matched.
         dedupe_index = _core.DedupeIndex(0.9, True, True, True) if self.dedupe else None
         kept_metadata: list[ChunkMetadata] = []
+        finished = False
 
         for batch_start in range(0, total_files, batch_size):
             batch_files = file_list[batch_start : batch_start + batch_size]
@@ -529,6 +530,13 @@ class Pipeline:
                 else []
             )
             metrics.score_seconds += time.perf_counter() - started
+            if batch_done == total_files:
+                # Report completion before the last yield so its callback time counts
+                # in this batch's wall_seconds.
+                report(
+                    "score", total_batches, total_batches, total_files, finished=True
+                )
+                finished = True
             _finish_metrics(metrics, batch_chunks, produced_count)
             metrics.wall_seconds = time.perf_counter() - clock
             _log_finished("batch_finished", metrics)
@@ -563,7 +571,8 @@ class Pipeline:
             clock = time.perf_counter()
 
         trailing_documents = metrics.input_documents > 0 and totals.input_documents > 0
-        report("score", total_batches, total_batches, total_files, finished=True)
+        if not finished:
+            report("score", total_batches, total_batches, total_files, finished=True)
         metrics.wall_seconds = time.perf_counter() - clock
         _add_metrics(totals, metrics)
         totals.dedupe_removal_rate = (

@@ -275,3 +275,16 @@ def test_wall_seconds_includes_time_outside_stages(tmp_path, caplog, streaming):
     ]
     assert summary.wall_seconds >= 0.02 * len(calls)
     assert summary.getMessage().endswith(f"in {summary.wall_seconds:.2f}s")
+
+
+def test_stream_completion_callback_counts_in_last_batch(tmp_path):
+    def slow_finish(stage, current, total, *, elapsed, remaining):
+        if remaining == 0.0:
+            time.sleep(0.05)
+
+    batches = list(
+        Pipeline().stream(str(_corpus(tmp_path)), batch_size=1, progress=slow_finish)
+    )
+
+    assert batches[-1].chunks
+    assert batches[-1].metrics.wall_seconds >= 0.05
