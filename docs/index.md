@@ -36,7 +36,9 @@ for chunk in result.scored_chunks:
 - [Getting started](getting-started.md): install, CLI and Python quickstarts, Docker.
 - [Tutorial notebook](https://github.com/AdityaMunot/preembed/blob/main/examples/tutorial.ipynb): an end-to-end walk through the bundled sample corpus.
 - [Python API reference](reference/api.md) and [command line reference](reference/cli.md).
+- [Configuration files](guides/configuration.md): save and reload pipeline settings, share them with the CLI.
 - [Benchmarks](benchmarks.md): speed and quality against common alternatives.
+- [Security](security.md): threat model and how to report a vulnerability.
 
 !!! note "Docs track `main`"
     This site is built from the `main` branch. Features listed under *Unreleased* in the [changelog](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md) are not yet on PyPI; install from source (`pip install git+https://github.com/AdityaMunot/preembed`, which needs a Rust toolchain) to use them early.

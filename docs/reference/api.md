@@ -1,6 +1,6 @@
 # Python API
 
-Everything below is importable from the package root (`from preembed import ...`) and listed in `preembed.__all__`. Which names are stable or experimental is in [API stability](../API_STABILITY.md).
+Everything below except the progress helpers is importable from the package root (`from preembed import ...`) and listed in `preembed.__all__`. The progress helpers live in `preembed.progress` (`from preembed.progress import tqdm_progress`). Which names are stable or experimental is in [API stability](../API_STABILITY.md).
 
 ## Pipeline
 
@@ -20,7 +20,7 @@ Everything below is importable from the package root (`from preembed import ...`
 | `chunk_mode` | `"word"` | `"word"` or `"semantic"` ([Chunking](../guides/chunking.md)) |
 | `readers` | `None` | `{".ext": Path -> str}` merged over the built-in readers |
 
-Invalid values raise `ValueError` (or `TypeError` for wrong types) when `run()` or `stream()` is called.
+Invalid values raise `ValueError` (or `TypeError` for wrong types) when `run()`, `stream()`, or `to_config()` is called. `to_config()`, `from_config()`, and `save_config()` save and load these settings; see [Configuration](../guides/configuration.md).
 
 ::: preembed.Pipeline
 
@@ -85,6 +85,12 @@ Invalid values raise `ValueError` (or `TypeError` for wrong types) when `run()` 
 ::: preembed.PreembedError
 
 ## Progress helpers
+
+Import these from `preembed.progress`, not the package root:
+
+```python
+from preembed.progress import TqdmProgress, tqdm_progress
+```
 
 ::: preembed.progress.tqdm_progress
 

@@ -20,4 +20,4 @@ The crewAI docs keep a copy of every page for each of 65 releases. Standard Lang
 
 ## Scale and memory
 
-On 1 GB corpora, `Pipeline.stream()` keeps the same chunks as `run()` with less than half the peak memory (about 2.6 GB versus 5.7 to 6.2 GB), at 12 to 18 MB/s ([details](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#scale-and-memory)).
+`benchmarks/scale.py` measures throughput and peak memory on 100 MB and 1 GB folders. On 1 GB corpora, `Pipeline.stream()` keeps the same chunks as `run()` with less than half the peak RSS (about 2.6 GB versus 5.7 to 6.2 GB), at 12 to 18 MB/s. Stream memory comes almost entirely from the dedupe index, which grows with unique retained content; without dedupe it peaks at 171 MB for 1 GB ([details](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#scale-and-memory)).

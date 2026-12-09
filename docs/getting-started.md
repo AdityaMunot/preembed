@@ -11,6 +11,7 @@ Wheels are published for CPython 3.10 to 3.14 on Linux, macOS, and Windows. Opti
 | Extra | Adds |
 |---|---|
 | `preembed[progress]` | `tqdm`, for `preembed.progress.tqdm_progress()` |
+| `preembed[yaml]` | PyYAML, for `.yaml` [config files](guides/configuration.md) |
 | `preembed[langchain]` | LangChain adapters, see [integrations](integrations.md) |
 | `preembed[llamaindex]` | LlamaIndex adapters |
 

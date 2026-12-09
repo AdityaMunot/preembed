@@ -55,4 +55,4 @@ comparison = compare("docs/", queries, Pipeline(chunk_size=128, overlap=16), k=5
 print(comparison.baseline.redundant_per_query, comparison.preembed.redundant_per_query)
 ```
 
-`load_queries(path)` reads a queries JSONL file.
+`k` must be a positive integer. `load_queries(path)` reads a queries JSONL file.

@@ -18,7 +18,7 @@ Packs words up to `chunk_size`, preferring structural boundaries. A paragraph la
 
 ## Semantic mode
 
-Keeps paragraphs whole when they fit; otherwise splits at sentence ends (not after abbreviations such as "e.g." or "Dr.", nor inside decimals), then at whitespace, and packs the units greedily up to `chunk_size` words. Overlap repeats whole trailing sentences or paragraphs, never partial ones.
+Keeps paragraphs whole when they fit; otherwise splits at sentence ends (not after abbreviations such as "e.g." or "Dr.", nor inside decimals), then at whitespace, and packs the units greedily up to `chunk_size` words. Overlap repeats whole trailing sentences or paragraphs when they fit in `overlap`. A sentence longer than `chunk_size` falls back to word units, so chunks cut from it, and the overlap after them, can hold part of a sentence.
 
 ```python
 from preembed import chunk_text

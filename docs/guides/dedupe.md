@@ -50,7 +50,7 @@ When chunks from different documents duplicate each other, `keep` chooses which 
 | `"newest"` / `"oldest"` | latest / earliest date: a frontmatter `updated`, `lastmod`, `last_modified`, or `date` value, else the file modification time |
 | a function | `DocumentInfo -> sort key`; the highest key wins, ties keep input order |
 
-On the CLI: `--keep first|newest|oldest`, or `--keep policy.py:function` / `--keep module:function`.
+On the CLI: `--keep first|newest|oldest`, or `--keep policy.py:function` / `--keep module:function`. These import and run that code, so only pass files you trust.
 
 Files from a fresh git clone share nearly the same modification time. If all dates fall within a minute, `newest` and `oldest` fall back to input order and add a `keep_policy_unreliable` warning; use a function instead.
 

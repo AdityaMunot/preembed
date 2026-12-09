@@ -50,6 +50,8 @@ markdown_extensions:
   - pymdownx.highlight
   - pymdownx.inlinehilite
   - pymdownx.superfences
+  - pymdownx.snippets:
+      check_paths: true
 
 nav:
   - Home: index.md
@@ -63,6 +65,7 @@ nav:
       - Observability: guides/observability.md
       - Comparing retrieval: guides/compare.md
       - Large corpora: guides/streaming.md
+      - Configuration files: guides/configuration.md
       - LangChain and LlamaIndex: integrations.md
   - Reference:
       - Python API: reference/api.md
@@ -70,3 +73,4 @@ nav:
       - API stability: API_STABILITY.md
       - Migrating: MIGRATING.md
   - Benchmarks: benchmarks.md
+  - Security: security.md

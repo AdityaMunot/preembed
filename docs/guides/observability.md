@@ -31,6 +31,9 @@ For `Pipeline.stream()`, each result's metrics cover its own batch. `preembed ch
 `run()` and `stream()` take a `progress` callback, called as `progress(stage, current, total)` with stages `"clean"`, `"dedupe"`, and `"score"`. If the callback also accepts the keyword arguments `elapsed` and `remaining`, it gets seconds since the start and an estimate of the seconds left (`None` while unknown, `0.0` at the end):
 
 ```python
+from preembed import Pipeline
+
+
 def report(stage: str, current: int, total: int, *, elapsed: float, remaining: float | None) -> None:
     print(f"{stage} {current}/{total} after {elapsed:.1f}s, eta {remaining}")
 
@@ -54,6 +57,7 @@ preembed logs to the `preembed` logger with structured `extra` fields; nothing i
 | `event` | Level | Fields |
 |---|---|---|
 | `document_unsupported` | DEBUG | `document` |
+| `document_symlink` | DEBUG | `document` (a symlinked folder, or a symlinked file outside the corpus, was skipped) |
 | `document_superseded` | INFO | `document`, `kept_document` |
 | `document_error` | INFO | `document`, `error_type`, `error` |
 | `duplicate_removed` | DEBUG | `kind`, `similarity`, `document`, `chunk_index`, `kept_document`, `kept_chunk_index` |
