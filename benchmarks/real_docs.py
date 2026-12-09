@@ -10,9 +10,15 @@ release), pinned to a commit so results are reproducible:
     python benchmarks/real_docs.py crewAI/docs --lang en
 
 The folder layout must be ``<version>/<lang>/<page>.mdx``. Queries are the
-frontmatter ``description`` of each page in ``--latest`` (default ``edge``); the
-gold answer is that page. Retrieval is BM25 over each recipe's chunks, top-k.
-Competitors are optional and skipped with a note when not installed.
+frontmatter ``description`` of each page in ``--latest`` (default ``edge``). The
+gold answer is that page in that version (``hit_at_k``); ``hit_at_k_any_version``
+also accepts the same page from an older release. Retrieval is BM25 over each
+recipe's chunks, top-k.
+
+The selected files are first copied into a staging folder (not timed). Every
+recipe is then timed on reading those files and processing them; each time is
+the best of ``--repeats`` runs. Competitors are optional and skipped with a note
+when not installed.
 """
 
 from __future__ import annotations
@@ -29,7 +35,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from preembed.compare import BM25, redundant_flags, shingles
+from preembed.compare import BM25, redundant_flags
 
 Chunks = list[tuple[str, str]]  # (relative source path, chunk text)
 # A recipe, plus the recipe whose output (and time) it builds on.
@@ -57,6 +63,13 @@ def load_docs(root: Path, lang: str) -> list[tuple[str, str]]:
     ]
 
 
+def read_staged(staged: Path, paths: list[str]) -> list[tuple[str, str]]:
+    return [
+        (path, (staged / path).read_text(encoding="utf-8", errors="replace"))
+        for path in paths
+    ]
+
+
 def page_of(path: str) -> str:
     """Page identity without the version and language folders."""
     return path.split("/", 2)[2]
@@ -74,8 +87,13 @@ def exact_content_dedupe(chunks: Chunks) -> Chunks:
 
 
 def build_recipes(
-    docs: list[tuple[str, str]], args: argparse.Namespace, encoding, notes: list[str]
+    staged: Path,
+    paths: list[str],
+    args: argparse.Namespace,
+    encoding,
+    notes: list[str],
 ) -> dict[str, Recipe]:
+    """Recipes that read ``paths`` from ``staged`` and return their chunks."""
     # Every recipe treats special-token text such as "<|endoftext|>" as plain text.
     size, overlap = args.chunk_size, args.overlap
     encode = encoding.encode_ordinary
@@ -93,7 +111,9 @@ def build_recipes(
                 disallowed_special=(),
             )
             langchain_cache[:] = [
-                (path, c) for path, text in docs for c in splitter.split_text(text)
+                (path, c)
+                for path, text in read_staged(staged, paths)
+                for c in splitter.split_text(text)
             ]
             return langchain_cache
 
@@ -110,7 +130,10 @@ def build_recipes(
                 chunk_size=size, chunk_overlap=overlap, tokenizer=encode
             )
             nodes = splitter.get_nodes_from_documents(
-                [Document(text=text, metadata={"path": p}) for p, text in docs]
+                [
+                    Document(text=text, metadata={"path": p})
+                    for p, text in read_staged(staged, paths)
+                ]
             )
             return [(n.metadata["path"], n.get_content()) for n in nodes]
 
@@ -128,7 +151,11 @@ def build_recipes(
                 chunk_size=size,
                 chunk_overlap=overlap,
             )
-            return [(p, c.text) for p, text in docs for c in chunker.chunk(text)]
+            return [
+                (p, c.text)
+                for p, text in read_staged(staged, paths)
+                for c in chunker.chunk(text)
+            ]
 
         recipes["chonkie TokenChunker"] = (chonkie, None)
     except ImportError:
@@ -140,39 +167,36 @@ def build_recipes(
             "LangChain recursive splitter",
         )
         try:
-            from datasketch import MinHash, MinHashLSH
+            import datasketch
+            from run_benchmarks import minhash_keep
 
-            def minhash() -> Chunks:
-                lsh = MinHashLSH(threshold=0.9, num_perm=128)
-                kept = []
-                for i, (path, text) in enumerate(langchain_cache):
-                    sig = MinHash(num_perm=128)
-                    sig.update_batch([s.encode() for s in shingles(text)])
-                    if not lsh.query(sig):
-                        lsh.insert(str(i), sig)
-                        kept.append((path, text))
-                return kept
+            def minhash(verify: bool) -> Chunks:
+                keep = minhash_keep(
+                    datasketch,
+                    [text for _, text in langchain_cache],
+                    0.9,
+                    verify=verify,
+                )
+                return [langchain_cache[i] for i in keep]
 
             recipes["LangChain + datasketch MinHashLSH (0.9)"] = (
-                minhash,
+                lambda: minhash(False),
+                "LangChain recursive splitter",
+            )
+            recipes["LangChain + MinHashLSH + exact Jaccard check (0.9)"] = (
+                lambda: minhash(True),
                 "LangChain recursive splitter",
             )
         except ImportError:
-            notes.append("datasketch not installed: MinHash row skipped.")
+            notes.append("datasketch not installed: MinHash rows skipped.")
 
     def preembed(**options: Any) -> Chunks:
         from preembed import Pipeline
 
-        # Pipeline reads a folder, so give it exactly the selected files.
-        with tempfile.TemporaryDirectory() as tmp:
-            for path, _ in docs:
-                dst = Path(tmp, path)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(args.root / path, dst)
-            pipeline = Pipeline(
-                chunk_size=size, overlap=overlap, tokenizer=encode, **options
-            )
-            result = pipeline.run(tmp)
+        pipeline = Pipeline(
+            chunk_size=size, overlap=overlap, tokenizer=encode, **options
+        )
+        result = pipeline.run(str(staged))
         return [
             (meta.source_document, text)
             for meta, text in zip(result.chunk_metadata, result.chunks, strict=True)
@@ -196,18 +220,22 @@ def build_recipes(
 def retrieval_metrics(
     chunks: Chunks, queries: list[tuple[str, str]], k: int
 ) -> dict[str, float]:
+    """BM25 metrics; each query's gold is a ``<version>/<lang>/<page>`` path."""
     index = BM25([text for _, text in chunks])
-    hits = redundant = distinct = returned = 0
+    hits = any_version_hits = redundant = distinct = returned = 0
     for query, gold in queries:
         top = index.top(query, k)
         returned += len(top)
-        pages = [page_of(chunks[i][0]) for i in top]
-        hits += gold in pages
+        paths = [chunks[i][0] for i in top]
+        pages = [page_of(path) for path in paths]
+        hits += gold in paths
+        any_version_hits += page_of(gold) in pages
         distinct += len(set(pages))
         redundant += sum(redundant_flags([chunks[i][1] for i in top]))
     n = max(1, len(queries))
     return {
         "hit_at_k": hits / n,
+        "hit_at_k_any_version": any_version_hits / n,
         "redundant_share_top_k": redundant / max(1, returned),
         "distinct_pages_top_k": distinct / n,
     }
@@ -221,8 +249,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--chunk-size", type=int, default=512, help="tokens")
     parser.add_argument("--overlap", type=int, default=64, help="tokens")
     parser.add_argument("--top-k", type=int, default=5)
+    parser.add_argument(
+        "--repeats", type=int, default=3, help="timed runs per recipe (best is kept)"
+    )
     parser.add_argument("--out", type=Path, help="also write results as JSON")
     args = parser.parse_args(argv)
+    if args.repeats < 1:
+        parser.error("--repeats must be >= 1")
 
     try:
         import tiktoken
@@ -241,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         if path.startswith(f"{args.latest}/{args.lang}/"):
             match = _DESCRIPTION.search(text)
             if match and len(match.group(1).split()) >= 4:
-                queries.append((match.group(1), page_of(path)))
+                queries.append((match.group(1), path))
     if not queries:
         print(
             f"no queries: no {args.latest}/{args.lang} page has a frontmatter "
@@ -253,46 +286,64 @@ def main(argv: list[str] | None = None) -> int:
     notes: list[str] = []
     rows = []
     seconds_by_recipe: dict[str, float] = {}
-    for name, (recipe, base) in build_recipes(docs, args, encoding, notes).items():
-        start = time.perf_counter()
-        chunks = recipe()
-        seconds = time.perf_counter() - start
-        # Dedupe rows reuse the splitter output, so charge them the split time too.
-        seconds += seconds_by_recipe.get(base, 0.0) if base else 0.0
-        seconds_by_recipe[name] = seconds
-        rows.append(
-            {
-                "recipe": name,
-                "seconds": seconds,
-                "chunks": len(chunks),
-                "tokens": sum(len(encode(text)) for _, text in chunks),
-                **retrieval_metrics(chunks, queries, args.top_k),
-            }
-        )
+    paths = [path for path, _ in docs]
+    with tempfile.TemporaryDirectory() as tmp:
+        # Stage exactly the selected files (untimed): preembed reads a folder, and
+        # every recipe then reads the same copies inside its timer.
+        staged = Path(tmp)
+        for path in paths:
+            dst = staged / path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(args.root / path, dst)
+        recipes = build_recipes(staged, paths, args, encoding, notes)
+        for name, (recipe, base) in recipes.items():
+            runs = []
+            for _ in range(args.repeats):
+                start = time.perf_counter()
+                chunks = recipe()
+                runs.append(time.perf_counter() - start)
+            # Dedupe rows reuse the splitter output, so charge them its time too.
+            seconds = min(runs) + (seconds_by_recipe.get(base, 0.0) if base else 0.0)
+            seconds_by_recipe[name] = seconds
+            rows.append(
+                {
+                    "recipe": name,
+                    "seconds": seconds,
+                    "chunks": len(chunks),
+                    "tokens": sum(len(encode(text)) for _, text in chunks),
+                    **retrieval_metrics(chunks, queries, args.top_k),
+                }
+            )
 
     versions = len({p.split("/", 1)[0] for p, _ in docs})
     megabytes = sum(len(t.encode()) for _, t in docs) / 1e6
     k = args.top_k
     print(
         f"{len(docs)} {args.lang} files, {versions} versions, {megabytes:.1f} MB; "
-        f"{len(queries)} queries; {args.chunk_size} tokens, overlap {args.overlap}\n"
+        f"{len(queries)} queries; {args.chunk_size} tokens, overlap {args.overlap}; "
+        f"seconds = best of {args.repeats}\n"
     )
     print(
-        f"| recipe | seconds | chunks | tokens to embed | hit@{k} "
-        f"| redundant in top-{k} | distinct pages in top-{k} |"
+        f"| recipe | seconds | chunks | tokens to embed | hit@{k} (version-aware) "
+        f"| hit@{k} (any version) | redundant in top-{k} "
+        f"| distinct pages in top-{k} |"
     )
-    print("|---|---:|---:|---:|---:|---:|---:|")
+    print("|---|---:|---:|---:|---:|---:|---:|---:|")
     for r in rows:
         print(
             f"| {r['recipe']} | {r['seconds']:.1f} | {r['chunks']:,} "
             f"| {r['tokens'] / 1e6:.2f}M | {r['hit_at_k']:.0%} "
+            f"| {r['hit_at_k_any_version']:.0%} "
             f"| {r['redundant_share_top_k']:.0%} | {r['distinct_pages_top_k']:.1f} |"
         )
     for note in notes:
         print(f"\nnote: {note}")
     if args.out:
         args.out.write_text(
-            json.dumps({"queries": len(queries), "rows": rows}, indent=1)
+            json.dumps(
+                {"queries": len(queries), "repeats": args.repeats, "rows": rows},
+                indent=1,
+            )
         )
     return 0
 

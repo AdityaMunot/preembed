@@ -35,6 +35,7 @@ from corpus import (
     BOILERPLATE_MARKERS,
     DEFAULT_DUPLICATE_RATE,
     DEFAULT_SEED,
+    DUPLICATE_KINDS,
     MANIFEST_NAME,
     Document,
     generate_corpus,
@@ -129,8 +130,17 @@ def bs4_clean(
     return soup.get_text(separator="\n", strip=True)
 
 
-def _normalize(text: str) -> str:
-    return _NON_WORD_RE.sub(" ", text.lower()).strip()
+def preembed_shingles(text: str) -> set[str]:
+    """3-word shingles normalized like preembed's dedupe (lowercase, \\w runs)."""
+    words = _NON_WORD_RE.sub(" ", text.lower()).split()
+    if len(words) < 3:
+        return {" ".join(words)} if words else set()
+    return {" ".join(words[i : i + 3]) for i in range(len(words) - 2)}
+
+
+def jaccard(left: set[str], right: set[str]) -> float:
+    union = len(left | right)
+    return len(left & right) / union if union else 1.0
 
 
 def python_exact_dedupe(chunks: list[str]) -> list[str]:
@@ -149,21 +159,51 @@ def python_normalized_dedupe(chunks: list[str]) -> list[str]:
 
 
 def minhash_dedupe(
-    datasketch: Any, chunks: list[str], threshold: float, num_perm: int = 128
+    datasketch: Any,
+    chunks: list[str],
+    threshold: float,
+    num_perm: int = 128,
+    *,
+    verify: bool = False,
 ) -> list[str]:
-    # Same signal as preembed (word 3-gram shingles, Jaccard threshold), but
-    # approximate: LSH candidates are accepted without exact verification.
+    keep = minhash_keep(datasketch, chunks, threshold, num_perm, verify=verify)
+    return [chunks[index] for index in keep]
+
+
+def minhash_keep(
+    datasketch: Any,
+    chunks: list[str],
+    threshold: float,
+    num_perm: int = 128,
+    *,
+    verify: bool = False,
+) -> list[int]:
+    """Indices kept by greedy MinHashLSH dedupe on preembed's 3-word shingles.
+
+    Signatures are built with ``MinHash.bulk`` (shared permutations, one
+    vectorized update per chunk). Without ``verify``, any LSH candidate removes
+    the chunk (approximate); with it, a candidate must reach ``threshold`` exact
+    Jaccard similarity, as in preembed.
+    """
+    sets = [preembed_shingles(chunk) for chunk in chunks]
+    signatures = datasketch.MinHash.bulk(
+        [[shingle.encode() for shingle in shingle_set] for shingle_set in sets],
+        num_perm=num_perm,
+    )
     lsh = datasketch.MinHashLSH(threshold=threshold, num_perm=num_perm)
-    kept = []
-    for index, chunk in enumerate(chunks):
-        words = _normalize(chunk).split()
-        shingles = {" ".join(words[i : i + 3]) for i in range(max(1, len(words) - 2))}
-        signature = datasketch.MinHash(num_perm=num_perm)
-        signature.update_batch([shingle.encode() for shingle in shingles])
-        if lsh.query(signature):
+    kept: list[int] = []
+    for index, signature in enumerate(signatures):
+        candidates = lsh.query(signature)
+        if verify:
+            duplicate = any(
+                jaccard(sets[index], sets[int(key)]) >= threshold for key in candidates
+            )
+        else:
+            duplicate = bool(candidates)
+        if duplicate:
             continue
         lsh.insert(str(index), signature)
-        kept.append(chunk)
+        kept.append(index)
     return kept
 
 
@@ -537,13 +577,23 @@ def bench_dedupe(
     if comp.datasketch:
         candidates.append(
             (
-                f"datasketch MinHashLSH (3-gram, 128 perm, {threshold})",
+                f"datasketch MinHashLSH (3-word shingles, 128 perm, {threshold})",
                 lambda: minhash_dedupe(comp.datasketch, chunks, threshold),
             )
         )
+        candidates.append(
+            (
+                f"datasketch MinHashLSH + exact Jaccard check ({threshold})",
+                lambda: minhash_dedupe(comp.datasketch, chunks, threshold, verify=True),
+            )
+        )
         notes.append(
-            "datasketch is approximate (LSH candidates are not verified); preembed "
-            "computes exact Jaccard on 3-gram shingles for indexed candidates."
+            "datasketch rows use the same normalized 3-word shingles as preembed and "
+            "build signatures with MinHash.bulk. The first accepts every LSH "
+            "candidate (approximate); the second keeps a chunk unless a candidate "
+            "reaches the threshold in exact Jaccard, which is what preembed "
+            "computes. Neither datasketch row removes exact or normalized copies "
+            "separately; they fall out of the Jaccard check."
         )
     else:
         notes.append("datasketch not installed: MinHash baseline skipped.")
@@ -664,7 +714,7 @@ def quality_metrics(
             **{f"leak_{key}": round(value, 4) for key, value in leakage.items()},
             "original_chunks_removed": before["original"] - after["original"],
         }
-        for kind in ("exact", "reformatted", "near"):
+        for kind in DUPLICATE_KINDS:
             produced = before[kind]
             row[f"dup_{kind}_chunks_before"] = produced
             row[f"dup_{kind}_removed_pct"] = (
@@ -676,11 +726,22 @@ def quality_metrics(
     notes = [
         f"Injected duplicate documents: {dict(injected)}. 'removed %' is the share of "
         "chunks produced from injected duplicate documents that the pipeline "
-        "dropped (100% is ideal). 'original chunks removed' counts chunks dropped "
-        "from original documents (repeated log lines, shared titles, etc.).",
+        "dropped. 'original chunks removed' counts chunks dropped from original "
+        "documents (repeated log lines, shared titles, etc.).",
+        "Kinds whose text is unchanged apart from whitespace: "
+        + ", ".join(kind for kind, differs in DUPLICATE_KINDS.items() if not differs)
+        + ". Kinds whose chunk text differs from the source: "
+        + ", ".join(kind for kind, differs in DUPLICATE_KINDS.items() if differs)
+        + " (near = 1% of words substituted; sentence_edit inserts or deletes "
+        "sentences; reorder shuffles paragraphs). A Jaccard threshold of 0.9 is "
+        "expected to miss many of the harder kinds; whether they should be "
+        "removed at all depends on the corpus.",
         "Leakage is the share of output chunks containing a marker string planted "
-        "only inside that boilerplate region (lower is better). preembed drops the "
-        "cookie banner by its class name; the baselines keep it.",
+        "only inside that boilerplate region (lower is better). cookie_banner uses "
+        "class/id names that contain a token from preembed's boilerplate list; "
+        "cookie_banner_heldout uses real-world names that do not (cc-window, "
+        "onetrust-banner-sdk, CybotCookiebotDialog, qc-cmp2-container, "
+        "truste_overlay).",
     ]
     return rows, notes
 
@@ -749,9 +810,7 @@ _COLUMNS = {
     "quality": (
         "name",
         "output_chunks",
-        "dup_exact_removed_pct",
-        "dup_reformatted_removed_pct",
-        "dup_near_removed_pct",
+        *(f"dup_{kind}_removed_pct" for kind in DUPLICATE_KINDS),
         "original_chunks_removed",
         "leak_any",
         "leak_nav",
@@ -759,6 +818,7 @@ _COLUMNS = {
         "leak_script",
         "leak_style",
         "leak_cookie_banner",
+        "leak_cookie_banner_heldout",
     ),
 }
 
@@ -823,11 +883,15 @@ def _prepare_source(args: argparse.Namespace) -> tuple[Path, str, list[dict] | N
         BENCH_DIR
         / ".corpus"
         / f"docs{args.docs}_seed{args.seed}_dup{args.duplicate_rate}"
+        f"{'_unicode' if args.unicode else ''}"
     )
     # Generate first so invalid arguments fail before anything on disk is touched.
     try:
         documents = generate_corpus(
-            args.docs, seed=args.seed, duplicate_rate=args.duplicate_rate
+            args.docs,
+            seed=args.seed,
+            duplicate_rate=args.duplicate_rate,
+            unicode=args.unicode,
         )
     except ValueError as error:
         raise SystemExit(f"invalid corpus settings: {error}") from error
@@ -842,7 +906,10 @@ def _prepare_source(args: argparse.Namespace) -> tuple[Path, str, list[dict] | N
         shutil.rmtree(corpus_dir)
     write_corpus(documents, corpus_dir)
     manifest = json.loads((corpus_dir / MANIFEST_NAME).read_text())
-    description = f"synthetic (seed={args.seed}, duplicate_rate={args.duplicate_rate})"
+    description = (
+        f"synthetic (seed={args.seed}, duplicate_rate={args.duplicate_rate}"
+        f"{', unicode' if args.unicode else ''})"
+    )
     return corpus_dir, description, manifest
 
 
@@ -934,6 +1001,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             **chunk_args,
             "near_threshold": args.near_threshold,
             "token_docs": args.token_docs,
+            "unicode": args.unicode,
             "skip_competitors": args.skip_competitors,
         },
         "corpus": {
@@ -955,6 +1023,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--docs", type=int, default=500, help="synthetic documents")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--duplicate-rate", type=float, default=DEFAULT_DUPLICATE_RATE)
+    parser.add_argument(
+        "--unicode",
+        action="store_true",
+        help="mix accented, CJK and emoji words into the synthetic documents",
+    )
     parser.add_argument(
         "--source",
         type=Path,

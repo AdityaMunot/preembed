@@ -1,8 +1,8 @@
 """Scale benchmark: throughput and peak memory of Pipeline.run() and Pipeline.stream().
 
-Builds a folder corpus of ``--size-mb`` megabytes, then runs each mode in a fresh
+Builds a folder corpus of ``--size-mb`` MiB (sizes are in MiB throughout), then runs each mode in a fresh
 subprocess so peak RSS is measured per mode. Default corpus is WikiText-103 (raw
-train split, about 516 MB of Wikipedia articles, CC BY-SA), downloaded once over
+train split, about 511 MiB of Wikipedia articles, CC BY-SA), downloaded once over
 HTTPS into ``benchmarks/.cache``. Sizes beyond one copy repeat the articles, so the
 extra passes are exact duplicates. ``--synthetic`` builds realistic markdown, HTML
 and log documents offline with a controlled duplicate rate instead.
@@ -54,6 +54,7 @@ _RECENT_ORIGINALS = 2000
 _TITLE = re.compile(r"^= ([^=].*) =$")
 _HEADING = re.compile(r"^(=(?: =)+) (.+?) =(?: =)*$")
 
+# All sizes this script reports are binary MiB (JSON keys keep the "mb" names).
 MB = 1024 * 1024
 
 
@@ -226,7 +227,7 @@ def measure(
         tracemalloc.start()
     pipeline = Pipeline(dedupe=mode != "stream-nodedupe", max_workers=workers)
     summary = _Summary()
-    # (MB read so far, peak RSS MB) after each stream batch.
+    # (MiB read so far, peak RSS MiB) after each stream batch.
     growth: list[tuple[float, float]] = []
     started = time.perf_counter()
     if mode == "run":
@@ -258,7 +259,7 @@ def measure(
 
 
 def growth_per_mb(points: list[list[float]]) -> float | None:
-    """Peak-RSS slope (MB per input MB) over the last three quarters of the input."""
+    """Peak-RSS slope (MiB per input MiB) over the last three quarters of the input."""
     if len(points) < 2:
         return None
     total = points[-1][0]
@@ -292,11 +293,11 @@ def machine() -> dict[str, str]:
 
 def report(corpus: dict[str, Any], rows: list[dict[str, Any]]) -> str:
     lines = [
-        f"Corpus: {corpus['source']}, {corpus['bytes'] / MB:.0f} MB, "
+        f"Corpus: {corpus['source']}, {corpus['bytes'] / MB:.0f} MiB, "
         f"{corpus['files']} files, {corpus['passes']} pass(es)",
         "",
-        "| mode | seconds | MB/s | peak RSS (MB) | Python peak (MB) | chunks "
-        "| duplicates removed | low quality | RSS growth (MB per input MB) |",
+        "| mode | seconds | MiB/s | peak RSS (MiB) | Python peak (MiB) | chunks "
+        "| duplicates removed | low quality | RSS growth (MiB per input MiB) |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in rows:
@@ -317,7 +318,7 @@ def report(corpus: dict[str, Any], rows: list[dict[str, Any]]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--size-mb", type=int, default=100)
+    parser.add_argument("--size-mb", type=int, default=100, help="corpus size in MiB")
     parser.add_argument("--synthetic", action="store_true")
     parser.add_argument("--duplicate-rate", type=float, default=0.15)
     parser.add_argument("--seed", type=int, default=1337)
