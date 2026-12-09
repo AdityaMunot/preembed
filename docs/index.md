@@ -25,7 +25,7 @@ for chunk in result.scored_chunks:
 
 | Stage | What it does | Guide |
 |---|---|---|
-| Clean | Strips frontmatter, HTML tags, scripts, navigation, footers, and cookie banners; normalizes whitespace and Unicode. | [Cleaning](guides/cleaning.md) |
+| Clean | Reduces frontmatter to its title and description, strips HTML tags, scripts, navigation, footers, and cookie banners; normalizes whitespace and Unicode. | [Cleaning](guides/cleaning.md) |
 | Chunk | Splits on headings, code fences, paragraphs, and optionally sentences, up to `chunk_size` words or tokens. | [Chunking](guides/chunking.md) |
 | Dedupe | Removes exact, formatting-only, and near-duplicate chunks, and lets you choose which copy or version to keep. | [Deduplication](guides/dedupe.md) |
 | Score | Rates each chunk from 0 to 1 on length, information density, and structure, with warning labels. | [Scoring](guides/scoring.md) |

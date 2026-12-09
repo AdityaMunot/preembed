@@ -63,7 +63,7 @@ No code changes are needed.
 
 **Re-index if your Markdown has frontmatter, or if you use `stream()` / `preembed export`.**
 
-- Changed default: leading YAML (`---`) or TOML (`+++`) frontmatter is stripped before cleaning (`Pipeline(frontmatter="strip")`), so chunks no longer start with metadata. Offsets still index the cleaned text.
+- Changed default: leading YAML (`---`) or TOML (`+++`) frontmatter is replaced by its `title`, `description`, and `summary` values as plain text before cleaning (`Pipeline(frontmatter="text")`), so chunks no longer start with metadata syntax. `frontmatter="strip"` drops the block entirely. Offsets still index the cleaned text.
 - `Pipeline.stream()` and `preembed export` remove near duplicates across batches, keeping exactly the chunks `run()` keeps, so they can return fewer chunks than in 0.4.
 - `keep="newest"` / `"oldest"` rank documents by frontmatter dates (`updated`, `lastmod`, `last_modified`, `date`) before file modification time, so the copy kept can change.
 - The HTML report is a standalone dashboard and lists at most 200 chunks; JSON and Markdown reports are unchanged.

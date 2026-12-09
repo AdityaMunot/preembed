@@ -18,11 +18,21 @@ def _run(text: str, **options):
     return Pipeline(chunk_size=1000, overlap=0, **options).run(text)
 
 
-def test_yaml_frontmatter_is_stripped_from_raw_text():
-    result = _run(f"---\ntitle: Setup\ntags: [a, b]\n---\n# Heading\n\n{BODY}")
-    assert result.chunks
-    assert "title:" not in result.chunks[0]
+def test_default_keeps_descriptive_frontmatter_values_as_text():
+    block = "---\ntitle: Setup\ndescription: Install the CLI.\ntags: [a, b]\n---\n"
+    result = _run(f"{block}# Heading\n\n{BODY}")
+    assert result.chunks[0].startswith("Setup\n\nInstall the CLI.\n\n# Heading")
+    assert "title:" not in result.chunks[0] and "tags" not in result.chunks[0]
+
+
+def test_strip_mode_removes_frontmatter_entirely():
+    result = _run(f"---\ntitle: Setup\n---\n# Heading\n\n{BODY}", frontmatter="strip")
     assert result.chunks[0].startswith("# Heading")
+
+
+def test_frontmatter_without_descriptive_values_leaves_only_the_body():
+    result = _run(f"---\nslug: setup\nweight: 3\n---\n{BODY}")
+    assert result.chunks[0].startswith("Agents coordinate")
 
 
 def test_keep_mode_leaves_frontmatter_in_text():
@@ -273,3 +283,20 @@ def test_hostile_frontmatter_parses_in_linear_time(block):
 def test_toml_table_name_is_trimmed(tmp_path: Path):
     values = _parsed(tmp_path, '+++\n[  params  ] # c\ndate = "2030-01-01"\n+++')
     assert set(values) == {"params"}
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        ("description: Install the CLI\n  with pip.", "Install the CLI with pip."),
+        ('description: "Install the CLI\n  with pip."', "Install the CLI with pip."),
+        (
+            "description: |\n  First part.\n\n  Second part.",
+            "First part.\n\nSecond part.",
+        ),
+        ("description: >\n  Folded\n  line.\n\n  Next.", "Folded line.\nNext."),
+    ],
+)
+def test_multiline_description_is_kept_whole(block, expected):
+    result = _run(f"---\n{block}\n---\n{BODY}")
+    assert result.chunks[0].startswith(expected)

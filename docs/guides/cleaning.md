@@ -39,6 +39,6 @@ Rules are process-wide: call `clear_cleaners()` to remove them all.
 
 ## Frontmatter
 
-`Pipeline(frontmatter="strip")` (the default, `--frontmatter strip`) removes a leading YAML or TOML frontmatter block before cleaning, so chunks do not start with metadata. `frontmatter="keep"` leaves it in the text. Either way, the parsed values reach `keep` and `group` functions as [`DocumentInfo.frontmatter`](dedupe.md#versioned-sources): scalars as strings, lists as lists of strings, and anything more complex as its raw text.
+`Pipeline(frontmatter="text")` (the default, `--frontmatter text`) replaces a leading YAML or TOML frontmatter block with its `title`, `description`, and `summary` values as plain paragraphs, so chunks keep the words that describe the page but not the metadata syntax. `frontmatter="strip"` removes the block entirely, and `frontmatter="keep"` leaves it in the text. Either way, the parsed values reach `keep` and `group` functions as [`DocumentInfo.frontmatter`](dedupe.md#versioned-sources): scalars as strings, lists as lists of strings, and anything more complex as its raw text.
 
 CSV, TSV, and JSON files are data, so a leading `---` record in them is never treated as frontmatter.
