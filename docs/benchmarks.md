@@ -9,12 +9,12 @@ How much preembed removes depends on how much duplication the corpus has: most o
 | Task | preembed | Comparison |
 |---|---|---|
 | HTML cleaning | 0.053 s (`clean_text`) | BeautifulSoup (`html.parser`) `get_text`: 0.431 s (about 8x slower); stdlib regex: 0.285 s (about 5x slower) |
-| Near-duplicate removal (12,405 chunks) | 0.221 s, verified Jaccard at 0.9 on 3-word shingles | datasketch `MinHashLSH`, same shingles: 2.35 s (about 11x slower), with or without an exact check |
+| Near-duplicate removal (12,583 chunks) | 0.163 s, verified Jaccard at 0.9 on 3-word shingles | datasketch `MinHashLSH`, same shingles: 2.27 s (about 14x slower), with or without an exact check |
 | Word chunking (256 words) | 0.035 s | LangChain recursive splitter: 0.047 s |
 | Token chunking (cl100k_base, 100 documents) | 0.140 s, every chunk verified | chonkie `TokenChunker`: 0.044 s (about 3x faster) |
 | End to end, 2,000 files | 0.771 s, with near-dedupe and scoring | BeautifulSoup + LangChain + exact dedupe: 0.575 s |
 
-On injected duplicates, `Pipeline.run` removed 100% of exact and reformatted copies and 94% of copies with 1% of words changed, but only 18% with 5% changed, none with 15% changed, 39% with sentences inserted or deleted, and almost none with paragraphs reordered: it catches light edits, not rewrites. BeautifulSoup + LangChain + exact dedupe removed about 25 to 30% of reformatted and 1% copies. No navigation or footer markers were left in preembed's chunks; cookie banners whose class names are in its list were removed, and banners with held-out names (such as `cc-window` or `onetrust-banner-sdk`) leaked into 3.7% of chunks, as they did for the baselines.
+On injected duplicates, `Pipeline.run` removed 100% of exact and reformatted copies and 94% of copies with 1% of words changed, but only 27% with 5% changed, none with 15% changed, 39% with sentences inserted or deleted, and 3% with sections reordered: it catches light edits, not rewrites. BeautifulSoup + LangChain + exact dedupe removed 12% of reformatted and about 23% of 1% copies. No navigation or footer markers were left in preembed's chunks; cookie banners whose class names are in its list were removed, and banners with held-out names (such as `cc-window` or `onetrust-banner-sdk`) leaked into 3.6% of chunks, as they did for the baselines.
 
 ## Real corpus: a versioned docs folder
 

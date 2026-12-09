@@ -733,7 +733,7 @@ def quality_metrics(
         + ". Kinds whose chunk text differs from the source: "
         + ", ".join(kind for kind, differs in DUPLICATE_KINDS.items() if differs)
         + " (near = 1% of words substituted; sentence_edit inserts or deletes "
-        "sentences; reorder shuffles paragraphs). A Jaccard threshold of 0.9 is "
+        "sentences in prose; reorder shuffles HTML sections, markdown blocks or log lines). A Jaccard threshold of 0.9 is "
         "expected to miss many of the harder kinds; whether they should be "
         "removed at all depends on the corpus.",
         "Leakage is the share of output chunks containing a marker string planted "

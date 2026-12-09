@@ -19,11 +19,11 @@ python benchmarks/run_benchmarks.py --docs 2000
 
 The report prints to stdout, and full results (every repeat, machine details, library versions) are written to `benchmarks/results/`. Use `--source PATH` to time your own documents, and `--help` for all options.
 
-**Corpus.** `corpus.py` generates a deterministic mix of markdown (headings, lists, code fences), HTML pages wrapped in `script`, `style`, `nav`, `footer`, and cookie-banner markup, and noisy logs. 15% of documents are injected duplicates, split evenly between seven kinds of increasing difficulty: exact copies, reformatted copies (CRLF and trailing whitespace), 1%, 5% and 15% of words substituted in place, sentences inserted or deleted, and paragraphs reordered. Cookie banners rotate through nine real-world class or id names: four contain a token preembed's cleaner looks for (`cookie-banner`, `cookie-consent`, `consent`, `gdpr-notice`) and five are held out (`cc-window`, `onetrust-banner-sdk`, `CybotCookiebotDialog`, `qc-cmp2-container`, `truste_overlay`). Each boilerplate region carries a unique marker so leakage can be counted. `--unicode` mixes accented, CJK, Cyrillic, Greek, Arabic, Hebrew and emoji words into the documents.
+**Corpus.** `corpus.py` generates a deterministic mix of markdown (headings, lists, code fences), HTML pages wrapped in `script`, `style`, `nav`, `footer`, and cookie-banner markup, and noisy logs. 15% of documents are injected duplicates, split evenly between seven kinds of increasing difficulty: exact copies, reformatted copies (CRLF and trailing whitespace), 1%, 5% and 15% of words substituted in place, sentences inserted or deleted in prose paragraphs, and blocks reordered (HTML: whole `<h2>` sections inside `<main>`; markdown: blank-line separated blocks after the title; logs: lines). Edits never touch markup, headings, lists, code or boilerplate, so HTML stays well-formed. Cookie banners rotate through nine real-world class or id names: four contain a token preembed's cleaner looks for (`cookie-banner`, `cookie-consent`, `consent`, `gdpr-notice`) and five are held out (`cc-window`, `onetrust-banner-sdk`, `CybotCookiebotDialog`, `qc-cmp2-container`, `truste_overlay`). Each boilerplate region carries a unique marker so leakage can be counted. `--unicode` mixes accented, CJK, Cyrillic, Greek, Arabic, Hebrew and emoji words into the documents.
 
 **Method.** One process, one warmup, median of 3 runs. Chunkers all receive the same cleaned text and target 256 words with 32 overlap (LangChain's character splitter gets the equivalent character count); the token table uses tiktoken `cl100k_base`, with special-token text treated as plain text everywhere. Dedupe rows all receive the same preembed chunks. The quality table compares `Pipeline.run` with BeautifulSoup + LangChain + exact-set dedupe.
 
-Measured on an Apple M5 Pro, macOS 27.2.1, CPython 3.12.2, with preembed `main` after 0.4.0 (the 0.5.0 candidate), beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0, semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, and datasketch 2.0.0. The cleaning, chunking and end-to-end tables are from the 2,000-document corpus before the harder duplicate kinds and held-out banners were added (21.5 MB); the dedupe and quality tables are from the current corpus (2,000 documents, 21.2 MB, measured 2026-12-10 at commit `ef2695c`). A rerun of the speed tables on the current corpus the same day, with other jobs on the machine, was 1 to 13% slower per row; ratios between rows moved by about 10% or less.
+Measured on an Apple M5 Pro, macOS 27.2.1, CPython 3.12.2, with preembed `main` after 0.4.0 (the 0.5.0 candidate), beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0, semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, and datasketch 2.0.0. The cleaning, chunking and end-to-end tables are from the 2,000-document corpus before the harder duplicate kinds and held-out banners were added (21.5 MB); they also predate the Rust core speedups in #40. The dedupe and quality tables are from the current corpus (2,000 documents, 21.6 MB), measured 2026-12-10 on `main` at commit `6cb3834` (after #40).
 
 ### Cleaning (21.5 MB, all documents)
 
@@ -53,18 +53,18 @@ Measured on an Apple M5 Pro, macOS 27.2.1, CPython 3.12.2, with preembed `main` 
 | semchunk (tiktoken) | 0.042 | 26.0 | 1834 | 165 | 211 |
 | chonkie `TokenChunker` (tiktoken) | 0.044 | 25.1 | 1225 | 246 | 256 |
 
-### Dedupe (12,405 preembed chunks)
+### Dedupe (12,583 preembed chunks)
 
 | implementation | median (s) | removed |
 |---|---:|---:|
-| preembed `dedupe_chunks` (exact + normalized + near @ 0.9) | 0.221 | 874 |
-| preembed `dedupe_chunks` (exact only) | 0.020 | 603 |
-| Python `dict.fromkeys` (exact) | 0.0005 | 603 |
-| Python set, casefold + whitespace normalized | 0.098 | 603 |
-| datasketch `MinHashLSH` (128 perm, 0.9) | 2.349 | 829 |
-| datasketch `MinHashLSH` + exact Jaccard check (0.9) | 2.328 | 805 |
+| preembed `dedupe_chunks` (exact + normalized + near @ 0.9) | 0.163 | 1022 |
+| preembed `dedupe_chunks` (exact only) | 0.020 | 703 |
+| Python `dict.fromkeys` (exact) | 0.0005 | 703 |
+| Python set, casefold + whitespace normalized | 0.088 | 703 |
+| datasketch `MinHashLSH` (128 perm, 0.9) | 2.270 | 957 |
+| datasketch `MinHashLSH` + exact Jaccard check (0.9) | 2.318 | 933 |
 
-Both datasketch rows use the same normalized 3-word shingles as preembed and build signatures with `MinHash.bulk`. The first removes a chunk whenever LSH returns a candidate; the second only when a candidate reaches 0.9 exact Jaccard, which is what preembed computes. The verified row removes fewer chunks than preembed because LSH misses some pairs at or above the threshold: a greedy exact Jaccard pass over all shingle-sharing pairs also removes 874, the same as preembed.
+Both datasketch rows use the same normalized 3-word shingles as preembed and build signatures with `MinHash.bulk`. The first removes a chunk whenever LSH returns a candidate; the second only when a candidate reaches 0.9 exact Jaccard, which is what preembed computes. The verified row removes fewer chunks than preembed because LSH misses some pairs at or above the threshold: a greedy exact Jaccard pass over all shingle-sharing pairs also removes 1022, the same as preembed.
 
 ### End-to-end (2000 files from disk)
 
@@ -78,29 +78,29 @@ Both datasketch rows use the same normalized 3-word shingles as preembed and bui
 
 Share of chunks from injected duplicate documents that each pipeline removed. The first two kinds have the same text as the source apart from whitespace; in the others the chunk text differs.
 
-| pipeline | exact | reformatted | 1% words | 5% words | 15% words | sentences edited | paragraphs reordered | original chunks removed |
+| pipeline | exact | reformatted | 1% words | 5% words | 15% words | sentences edited | blocks reordered | original chunks removed |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | *text differs from source?* | *no* | *whitespace only* | *yes* | *yes* | *yes* | *yes* | *yes* | |
-| preembed `Pipeline.run` | 100% | 100% | 94.4% | 18.3% | 0% | 38.7% | 0.4% | 0 |
-| bs4 + LangChain + exact dedupe | 100% | 26.3% | 29.2% | 1.9% | 0.6% | 16.4% | 0% | 17 |
-| bs4 (also drops nav/footer) + LangChain + exact dedupe | 100% | 25.3% | 29.0% | 1.5% | 0.3% | 16.0% | 0% | 0 |
+| preembed `Pipeline.run` | 100% | 100% | 93.8% | 26.9% | 0% | 38.6% | 2.6% | 0 |
+| bs4 + LangChain + exact dedupe | 100% | 11.9% | 23.1% | 1.4% | 0.4% | 19.4% | 0.8% | 16 |
+| bs4 (also drops nav/footer) + LangChain + exact dedupe | 100% | 11.9% | 22.8% | 0.7% | 0.4% | 20.2% | 0.8% | 0 |
 
-At a 0.9 Jaccard threshold on 3-word shingles, preembed catches light edits but not heavier rewrites: one substituted word in 20 already drops most chunk pairs below the threshold, and reordered paragraphs produce different chunks. Whether those should count as duplicates depends on the corpus.
+At a 0.9 Jaccard threshold on 3-word shingles, preembed catches light edits but not heavier rewrites: one substituted word in 20 already drops most chunk pairs below the threshold, and reordered blocks produce different chunks. Whether those should count as duplicates depends on the corpus.
 
 Share of output chunks containing a boilerplate marker:
 
 | pipeline | nav | footer | cookie banner, name in cleaner's list | cookie banner, held-out name |
 |---|---:|---:|---:|---:|
-| preembed `Pipeline.run` | 0% | 0% | 0% | 3.7% |
-| bs4 + LangChain + exact dedupe | 7.1% | 6.9% | 3.1% | 3.9% |
-| bs4 (also drops nav/footer) + LangChain + exact dedupe | 0% | 0% | 3.1% | 4.0% |
+| preembed `Pipeline.run` | 0% | 0% | 0% | 3.6% |
+| bs4 + LangChain + exact dedupe | 6.7% | 6.6% | 2.9% | 3.8% |
+| bs4 (also drops nav/footer) + LangChain + exact dedupe | 0% | 0% | 3.0% | 3.8% |
 
-preembed removes banners whose class or id contains a token such as `cookie`, `consent` or `gdpr`; it keeps every held-out banner, the same as the baselines. No pipeline leaked `<script>` or `<style>` content. With `--unicode` (22.5 MB) the quality numbers stay within a few points of these, and one of 12,179 preembed chunks keeps an in-list banner.
+preembed removes banners whose class or id contains a token such as `cookie`, `consent` or `gdpr`; it keeps every held-out banner, the same as the baselines. No pipeline leaked `<script>` or `<style>` content. With `--unicode` (22.7 MB) preembed removes 95.5%, 40.0%, 0.6%, 40.5% and 5.7% of the five edited kinds and leaks no in-list banner. With about 43 documents per kind, the harder kinds swing by 10 points or more between corpora, so read them as rough levels.
 
 ### Summary
 
 - Cleaning is about 8x faster than BeautifulSoup with `html.parser` and about 5x faster than the stdlib regex baseline, and word chunking is the fastest tested while emitting exact slices of the cleaned text.
-- Near-duplicate removal computes exact Jaccard on candidates and is about 11x faster than datasketch MinHashLSH on the same shingles, with or without an exact check. It removed all reformatted copies and 94% of 1% edits; exact-set baselines kept about 70% of them. It removes few heavier edits (5% and 15% substitutions, reordered paragraphs).
+- Near-duplicate removal computes exact Jaccard on candidates and is about 14x faster than datasketch MinHashLSH on the same shingles, with or without an exact check. It removed all reformatted copies and 94% of 1% edits; exact-set baselines kept 77 to 88% of them. It removes few heavier edits (5% and 15% substitutions, reordered blocks).
 - Token-mode chunking is within about 1.2x of LangChain and about 3x behind semchunk and chonkie, because preembed verifies every chunk against the token budget.
 - End to end, preembed takes about 1.3x the time of the minimal BeautifulSoup + LangChain recipe while also removing near duplicates and scoring every chunk.
 - preembed removes cookie banners whose class or id names are in its list; held-out names leak as they do for the baselines.
