@@ -43,10 +43,10 @@ from .text import (
     _active_registrations,
     _native_call,
     _native_text_call,
+    _score,
     _token_count,
     chunk_spans,
     clean_text,
-    score_chunks,
 )
 from .types import (
     Chunk,
@@ -301,7 +301,6 @@ class Pipeline:
             matches = _native_call(
                 dedupe_index.add,
                 [all_chunks[i] for i in order],
-                True,
                 context="dedupe_chunks",
             )
             # Free the native index before scoring; it can outweigh the chunks.
@@ -331,10 +330,9 @@ class Pipeline:
 
         report("score", 0, 1, len(documents))
         started = time.perf_counter()
-        scored_chunks = (
-            _attach_metadata(self._score(all_chunks), all_metadata)
-            if self.score
-            else []
+        # After dedupe, only chunks that normalize to empty text can repeat.
+        scored_chunks, words = self._score(
+            all_chunks, all_metadata, _core.DuplicateCounts(self.dedupe)
         )
         metrics.score_seconds = time.perf_counter() - started
         report("score", 1, 1, len(documents), finished=True)
@@ -343,11 +341,7 @@ class Pipeline:
             for chunk in scored_chunks
             if chunk.score is not None and chunk.score < 0.5
         )
-        average_chunk_size = (
-            sum(len(chunk.split()) for chunk in all_chunks) / len(all_chunks)
-            if all_chunks
-            else 0.0
-        )
+        average_chunk_size = _average_words(all_chunks, words)
 
         stats = PipelineStats(
             total_documents=len(documents) - len(failures),
@@ -384,7 +378,12 @@ class Pipeline:
         batch_size: int = 50,
         progress: ProgressCallback | None = None,
     ) -> Iterator[PipelineResult]:
-        """Yield PipelineResult per document batch. Memory-efficient for large corpora."""
+        """Yield PipelineResult per document batch. Memory-efficient for large corpora.
+
+        The ``duplicate_likelihood`` score warning counts chunks of earlier batches, but a
+        batch is yielded before later ones are read: a chunk is flagged when it repeats an
+        earlier chunk, not when only a later batch repeats it (``run()`` flags every copy).
+        """
         if not isinstance(source, str):
             raise TypeError("Pipeline.stream() expects a path string")
         if batch_size <= 0:
@@ -450,6 +449,9 @@ class Pipeline:
         dedupe_index = _core.DedupeIndex(0.9, True, True, True) if self.dedupe else None
         kept_metadata: list[ChunkMetadata] = []
         finished = False
+        # duplicate_likelihood counts carried across batches: a chunk repeating one of an
+        # earlier batch is flagged, but the earlier, already yielded copy is not.
+        duplicate_counts = _core.DuplicateCounts(self.dedupe)
 
         for batch_start in range(0, total_files, batch_size):
             batch_files = file_list[batch_start : batch_start + batch_size]
@@ -524,10 +526,8 @@ class Pipeline:
 
             report("score", batch_num, total_batches, batch_done)
             started = time.perf_counter()
-            scored_chunks = (
-                _attach_metadata(self._score(batch_chunks), batch_metadata)
-                if self.score
-                else []
+            scored_chunks, words = self._score(
+                batch_chunks, batch_metadata, duplicate_counts
             )
             metrics.score_seconds += time.perf_counter() - started
             if batch_done == total_files:
@@ -543,11 +543,7 @@ class Pipeline:
             low_quality_count = sum(
                 1 for c in scored_chunks if c.score is not None and c.score < 0.5
             )
-            average_chunk_size = (
-                sum(len(c.split()) for c in batch_chunks) / len(batch_chunks)
-                if batch_chunks
-                else 0.0
-            )
+            average_chunk_size = _average_words(batch_chunks, words)
 
             yield PipelineResult(
                 chunks=batch_chunks,
@@ -803,8 +799,17 @@ class Pipeline:
 
         return fits
 
-    def _score(self, chunks: list[str]) -> list[Chunk]:
-        return score_chunks(chunks, tokenizer=self.tokenizer, config=self.score_config)
+    def _score(
+        self,
+        chunks: list[str],
+        metadata: list[ChunkMetadata],
+        duplicates: _core.DuplicateCounts,
+    ) -> tuple[list[Chunk], list[int] | None]:
+        """Scored chunks with metadata, and each chunk's word count if scored."""
+        if not self.score:
+            return [], None
+        scored, words = _score(chunks, self.tokenizer, self.score_config, duplicates)
+        return _attach_metadata(scored, metadata), words
 
     def _validate_config(self) -> None:
         if self.tokenizer is not None and not callable(self.tokenizer):
@@ -1365,6 +1370,15 @@ def _frontmatter_text(values: dict[str, Any]) -> str:
 def _code_blocks(text: str) -> list[tuple[int, int, str]]:
     """``(content start, content end, language)`` of each fenced code block."""
     return _native_text_call(_core.code_blocks, text, context="code_blocks")
+
+
+def _average_words(chunks: list[str], words: list[int] | None) -> float:
+    """Mean ``str.split()`` word count, reusing the scorer's counts when available."""
+    if not chunks:
+        return 0.0
+    if words is None:
+        words = [len(chunk.split()) for chunk in chunks]
+    return sum(words) / len(chunks)
 
 
 def _attach_metadata(

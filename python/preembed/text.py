@@ -850,19 +850,29 @@ def score_chunks(
         raise TypeError("tokenizer must be callable.")
     if config is not None and not isinstance(config, ScoreConfig):
         raise TypeError("config must be a ScoreConfig.")
-    params = asdict(config) if config is not None else None
+    return _score(chunk_texts, tokenizer, config)[0]
 
+
+def _score(
+    chunk_texts: list[str],
+    tokenizer: Tokenizer | None,
+    config: ScoreConfig | None,
+    duplicates: _core.DuplicateCounts | None = None,
+) -> tuple[list[Chunk], list[int]]:
+    """Scored chunks and each chunk's ``str.split()`` word count.
+
+    ``duplicates`` carries the ``duplicate_likelihood`` counts across calls.
+    """
+    params = asdict(config) if config is not None else None
+    rows = _native_call(
+        _core.score_chunks, chunk_texts, params, duplicates, context="score_chunks"
+    )
+    # Chunk text is the caller's string; the native call returns only the scores.
     scored = [
-        Chunk(
-            text=item["text"],
-            tokens=item["tokens"],
-            score=item["score"],
-            warnings=item["warnings"],
-        )
-        for item in _native_call(
-            _core.score_chunks, chunk_texts, params, context="score_chunks"
-        )
+        Chunk(text=text, tokens=tokens, score=score, warnings=warnings)
+        for text, (tokens, score, warnings, _) in zip(chunk_texts, rows, strict=True)
     ]
+    words = [row[3] for row in rows]
 
     if tokenizer is not None:
         for chunk in scored:
@@ -872,7 +882,7 @@ def score_chunks(
     if _score_pattern_set is not None and scored:
         _apply_score_rules(scored, _score_pattern_set.matches(chunk_texts))
 
-    return scored
+    return scored, words
 
 
 def _blend_custom_scorers(scored: list[Chunk]) -> None:

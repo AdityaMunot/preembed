@@ -241,3 +241,44 @@ def test_presets_are_fresh_and_customizable():
 def test_with_extra_boilerplate_rejects_bare_string():
     with pytest.raises(TypeError, match="not a single string"):
         ScoreConfig().with_extra_boilerplate("subscribe")
+
+
+def test_boilerplate_terms_match_whole_words_only():
+    filler = _words(40)
+    scored = score_chunks(
+        [
+            f"{filler} homework logins contacts copyrighted",
+            f"{filler} Home | Login | Contact | Copyright",
+        ]
+    )
+    assert "boilerplate" not in scored[0].warnings
+    assert "boilerplate" in scored[1].warnings
+
+
+def test_hash_inside_a_line_is_not_a_heading():
+    config = ScoreConfig(
+        length_weight=0.0,
+        density_weight=0.0,
+        duplicate_weight=0.0,
+        structure_weight=1.0,
+    )
+    inline, heading = score_chunks(
+        [f"{_words(30)} issue # 5 is fixed", f"## Setup\n{_words(30)}"], config=config
+    )
+    assert (inline.score, heading.score) == (0.75, 1.0)
+
+
+def test_scored_chunks_reuse_the_input_strings():
+    chunks = [_words(30), _words(31)]
+    assert all(
+        scored.text is chunk for scored, chunk in zip(score_chunks(chunks), chunks)
+    )
+
+
+def test_average_chunk_size_counts_python_separators():
+    # str.split() also splits on U+001C..U+001F, which Rust's whitespace does not.
+    text = "alpha\x1cbeta gamma\x1fdelta epsilon"
+    result = Pipeline().run(text)
+    expected = sum(len(c.split()) for c in result.chunks) / len(result.chunks)
+    assert result.chunks and "\x1c" in result.chunks[0]
+    assert result.stats.average_chunk_size == expected == 5

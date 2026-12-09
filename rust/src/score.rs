@@ -1,7 +1,10 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use crate::dedupe::normalize_for_dedupe;
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
+
+use crate::clean::is_py_space;
+use crate::dedupe::{hash128, normalize_for_dedupe};
 use crate::fasthash::FnvBuildHasher;
 
 /// Tunable scoring parameters. `Default` reproduces the built-in scorer exactly.
@@ -78,12 +81,56 @@ impl Default for ScoreConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ScoredChunk {
-    pub text: String,
+    /// Whitespace-separated words (`str::split_whitespace`).
     pub tokens: usize,
+    /// Words as Python's `str.split()` counts them (it also splits on U+001C..U+001F).
+    pub python_words: usize,
     pub score: f64,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<&'static str>,
+}
+
+/// Counts of normalized chunk texts behind the `duplicate_likelihood` warning. Reusing one
+/// across calls flags chunks that repeat a chunk scored in an earlier call (streamed
+/// batches); chunks of earlier calls are not revisited.
+#[derive(Debug, Default)]
+pub struct DuplicateCounts {
+    /// Saturating: only whether a text occurs more than once matters.
+    counts: HashMap<u128, u8, FnvBuildHasher>,
+    only_empty: bool,
+}
+
+impl DuplicateCounts {
+    /// Counts every chunk's normalized text.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// For chunks already deduped by a normalized-text index: such chunks can only repeat
+    /// when they normalize to empty text (which dedupe does not key), so only those are
+    /// counted and the normalization of every other chunk is skipped.
+    pub fn only_empty() -> Self {
+        Self {
+            only_empty: true,
+            ..Self::default()
+        }
+    }
+
+    fn key(&self, chunk: &str) -> Option<u128> {
+        if self.only_empty {
+            // Any ASCII word character survives normalization.
+            if chunk
+                .bytes()
+                .any(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            {
+                return None;
+            }
+            let normalized = normalize_for_dedupe(chunk);
+            return normalized.is_empty().then(|| hash128(&normalized));
+        }
+        Some(hash128(&normalize_for_dedupe(chunk)))
+    }
 }
 
 pub fn score_chunks(chunks: &[String]) -> Vec<ScoredChunk> {
@@ -91,58 +138,74 @@ pub fn score_chunks(chunks: &[String]) -> Vec<ScoredChunk> {
 }
 
 pub fn score_chunks_with(chunks: &[String], config: &ScoreConfig) -> Vec<ScoredChunk> {
-    let normalized_cache: Vec<String> = chunks
-        .iter()
-        .map(|chunk| normalize_for_dedupe(chunk))
-        .collect();
-    let mut normalized_counts: HashMap<&str, usize, FnvBuildHasher> = HashMap::default();
-    for normalized in &normalized_cache {
-        *normalized_counts.entry(normalized.as_str()).or_insert(0) += 1;
-    }
+    score_chunks_counted(chunks, config, &mut DuplicateCounts::new())
+}
 
+/// [`score_chunks_with`], counting duplicates in `duplicates` together with earlier calls.
+pub fn score_chunks_counted(
+    chunks: &[String],
+    config: &ScoreConfig,
+    duplicates: &mut DuplicateCounts,
+) -> Vec<ScoredChunk> {
+    let keys: Vec<Option<u128>> = chunks.iter().map(|chunk| duplicates.key(chunk)).collect();
+    for key in keys.iter().flatten() {
+        let count = duplicates.counts.entry(*key).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+    let boilerplate = Boilerplate::new(config);
+    let mut unique = HashSet::default();
     chunks
         .iter()
-        .zip(normalized_cache.iter())
-        .map(|(chunk, normalized)| score_chunk(chunk, normalized, &normalized_counts, config))
+        .zip(keys)
+        .map(|(chunk, key)| {
+            let is_duplicate = key.is_some_and(|key| duplicates.counts[&key] > 1);
+            score_chunk(chunk, is_duplicate, &boilerplate, &mut unique, config)
+        })
         .collect()
 }
 
-fn score_chunk(
-    chunk: &str,
-    normalized: &str,
-    normalized_counts: &HashMap<&str, usize, FnvBuildHasher>,
+fn score_chunk<'a>(
+    chunk: &'a str,
+    is_duplicate: bool,
+    boilerplate: &Boilerplate,
+    unique: &mut HashSet<Cow<'a, str>, FnvBuildHasher>,
     config: &ScoreConfig,
 ) -> ScoredChunk {
-    let words: Vec<&str> = chunk.split_whitespace().collect();
-    let token_count = words.len();
+    let stats = word_stats(chunk, unique);
+    let token_count = stats.tokens;
     let mut warnings = Vec::new();
 
     let length_score = length_score(token_count, config);
-    let density_score = information_density_score(&words);
-    let structure_score = structure_score(chunk);
+    let density_score = stats.density();
+    let structure_score = if chunk.contains("```") || has_markdown_heading(chunk) {
+        1.0
+    } else if stats.list_marker {
+        0.85
+    } else {
+        0.75
+    };
 
-    let is_duplicate = normalized_counts.get(normalized).copied().unwrap_or(0) > 1;
     let duplicate_score = if is_duplicate {
         config.duplicate_score
     } else {
         1.0
     };
-    let is_boilerplate = looks_like_boilerplate(chunk, config);
+    let is_boilerplate = boilerplate.matches(chunk, config.boilerplate_min_matches);
 
     if token_count < config.too_short_below {
-        warnings.push("too_short".to_string());
+        warnings.push("too_short");
     }
     if token_count > config.too_long_above {
-        warnings.push("too_long".to_string());
+        warnings.push("too_long");
     }
     if density_score < config.low_density_threshold {
-        warnings.push("low_information_density".to_string());
+        warnings.push("low_information_density");
     }
     if is_duplicate {
-        warnings.push("duplicate_likelihood".to_string());
+        warnings.push("duplicate_likelihood");
     }
     if is_boilerplate {
-        warnings.push("boilerplate".to_string());
+        warnings.push("boilerplate");
     }
 
     let raw_score = length_score * config.length_weight
@@ -152,9 +215,19 @@ fn score_chunk(
     let score = ((raw_score - warning_penalty(&warnings, config)).clamp(0.0, 1.0) * 1000.0).round()
         / 1000.0;
 
+    // Python's str.split() also splits on the ASCII separators U+001C..U+001F.
+    let python_words = if chunk.bytes().any(|byte| (0x1c..=0x1f).contains(&byte)) {
+        chunk
+            .split(is_py_space)
+            .filter(|word| !word.is_empty())
+            .count()
+    } else {
+        token_count
+    };
+
     ScoredChunk {
-        text: chunk.to_string(),
         tokens: token_count,
+        python_words,
         score,
         warnings,
     }
@@ -174,22 +247,60 @@ fn length_score(token_count: usize, config: &ScoreConfig) -> f64 {
     (1.0 - ((token_count - config.ideal_max) as f64 / config.ideal_max as f64)).max(0.2)
 }
 
-fn information_density_score(words: &[&str]) -> f64 {
-    if words.is_empty() {
-        return 0.0;
-    }
+/// Per-chunk word statistics, gathered in one pass over the whitespace-separated words.
+struct WordStats {
+    tokens: usize,
+    /// Sum of word lengths in characters.
+    chars: usize,
+    /// Distinct lowercase words.
+    unique: usize,
+    /// Whether some word is a list marker: `-`, `*`, or digits followed by `.`.
+    list_marker: bool,
+}
 
-    let mut unique: HashSet<Cow<str>, FnvBuildHasher> = HashSet::default();
-    for word in words {
+impl WordStats {
+    /// Information density: 70% distinct-word ratio, 30% average word length (5+ chars
+    /// counts fully).
+    fn density(&self) -> f64 {
+        if self.tokens == 0 {
+            return 0.0;
+        }
+        let unique_ratio = self.unique as f64 / self.tokens as f64;
+        let length_factor = (self.chars as f64 / self.tokens as f64 / 5.0).min(1.0);
+        ((unique_ratio * 0.7) + (length_factor * 0.3)).clamp(0.0, 1.0)
+    }
+}
+
+/// `unique` is scratch space reused across chunks; it is left empty.
+fn word_stats<'a>(chunk: &'a str, unique: &mut HashSet<Cow<'a, str>, FnvBuildHasher>) -> WordStats {
+    let ascii = chunk.is_ascii();
+    let mut stats = WordStats {
+        tokens: 0,
+        chars: 0,
+        unique: 0,
+        list_marker: false,
+    };
+    unique.clear();
+    for word in chunk.split_whitespace() {
+        stats.tokens += 1;
+        stats.chars += if ascii {
+            word.len()
+        } else {
+            word.chars().count()
+        };
+        stats.list_marker = stats.list_marker
+            || word == "-"
+            || word == "*"
+            || (word.len() > 1
+                && word.ends_with('.')
+                && word.as_bytes()[..word.len() - 1]
+                    .iter()
+                    .all(u8::is_ascii_digit));
         unique.insert(lowercase(word));
     }
-
-    let unique_ratio = unique.len() as f64 / words.len() as f64;
-    let average_word_length =
-        words.iter().map(|word| word.chars().count()).sum::<usize>() as f64 / words.len() as f64;
-    let length_factor = (average_word_length / 5.0).min(1.0);
-
-    ((unique_ratio * 0.7) + (length_factor * 0.3)).clamp(0.0, 1.0)
+    stats.unique = unique.len();
+    unique.clear();
+    stats
 }
 
 /// `word.to_lowercase()`, borrowing when lowering would not change the word.
@@ -205,55 +316,95 @@ fn lowercase(word: &str) -> Cow<'_, str> {
     }
 }
 
-fn structure_score(chunk: &str) -> f64 {
-    if chunk.contains("```") {
-        return 1.0;
-    }
-    if has_markdown_heading(chunk) {
-        return 1.0;
-    }
-    if has_list_marker(chunk) {
-        return 0.85;
-    }
-    0.75
-}
-
+/// Whether a line starts with a Markdown heading marker: a word of only `#` followed by
+/// more text on the same line. A `#` later in a line (`issue # 5`) is not a heading.
 fn has_markdown_heading(chunk: &str) -> bool {
-    let mut prev_was_hashes = false;
-    for (i, word) in chunk.split_whitespace().enumerate() {
-        if i > 0 && prev_was_hashes {
-            return true;
+    chunk.split('\n').any(|line| {
+        let line = line.trim_start();
+        if !line.starts_with('#') {
+            return false;
         }
-        prev_was_hashes = word.starts_with('#') && word.chars().all(|c| c == '#');
-    }
-    false
-}
-
-fn has_list_marker(chunk: &str) -> bool {
-    chunk.split_whitespace().any(|word| {
-        word == "-"
-            || word == "*"
-            || (word.ends_with('.')
-                && word.len() > 1
-                && word[..word.len() - 1].chars().all(|c| c.is_ascii_digit()))
+        let rest = line.trim_start_matches('#');
+        rest.starts_with(char::is_whitespace) && !rest.trim().is_empty()
     })
 }
 
-fn looks_like_boilerplate(chunk: &str, config: &ScoreConfig) -> bool {
-    let normalized = chunk.to_lowercase();
-    let matches = config
-        .boilerplate_terms
-        .iter()
-        .filter(|term| normalized.contains(term.as_str()))
-        .count();
-
-    matches >= config.boilerplate_min_matches
+/// Boilerplate terms, matched in one pass over the lowercase chunk. A term counts only as
+/// whole words: `home` matches "Home page" but not "homework".
+struct Boilerplate {
+    automaton: Option<AhoCorasick>,
+    /// Whether each term starts / ends with a word character, so needs a boundary there.
+    edges: Vec<(bool, bool)>,
 }
 
-fn warning_penalty(warnings: &[String], config: &ScoreConfig) -> f64 {
+impl Boilerplate {
+    fn new(config: &ScoreConfig) -> Self {
+        let terms = &config.boilerplate_terms;
+        let edges = terms
+            .iter()
+            .map(|term| {
+                (
+                    term.chars().next().is_some_and(is_word_char),
+                    term.chars().next_back().is_some_and(is_word_char),
+                )
+            })
+            .collect();
+        // Terms are lowercase (see `set_boilerplate_terms`), so ASCII case-insensitive
+        // search on an ASCII chunk equals searching its lowercase form.
+        let automaton = AhoCorasickBuilder::new()
+            .ascii_case_insensitive(true)
+            .build(terms)
+            .ok();
+        Self { automaton, edges }
+    }
+
+    fn matches(&self, chunk: &str, min_matches: usize) -> bool {
+        if min_matches == 0 {
+            return true;
+        }
+        let Some(automaton) = &self.automaton else {
+            return false;
+        };
+        let lowered;
+        let text = if chunk.is_ascii() {
+            chunk
+        } else {
+            lowered = chunk.to_lowercase();
+            lowered.as_str()
+        };
+        let mut found = vec![false; self.edges.len()];
+        let mut count = 0;
+        for hit in automaton.find_overlapping_iter(text) {
+            let term = hit.pattern().as_usize();
+            if found[term] {
+                continue;
+            }
+            let (start_word, end_word) = self.edges[term];
+            let before = text[..hit.start()].chars().next_back();
+            let after = text[hit.end()..].chars().next();
+            if (start_word && before.is_some_and(is_word_char))
+                || (end_word && after.is_some_and(is_word_char))
+            {
+                continue;
+            }
+            found[term] = true;
+            count += 1;
+            if count >= min_matches {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn is_word_char(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+fn warning_penalty(warnings: &[&str], config: &ScoreConfig) -> f64 {
     warnings
         .iter()
-        .map(|warning| match warning.as_str() {
+        .map(|warning| match *warning {
             "boilerplate" => config.boilerplate_penalty,
             "duplicate_likelihood" => config.duplicate_penalty,
             "low_information_density" => config.low_density_penalty,
@@ -268,7 +419,7 @@ mod equivalence {
     use super::*;
     use proptest::prelude::*;
 
-    /// Original allocation-heavy implementation of the unique-word ratio.
+    /// Original allocation-heavy implementation of the information density.
     fn reference_density(words: &[&str]) -> f64 {
         if words.is_empty() {
             return 0.0;
@@ -285,7 +436,8 @@ mod equivalence {
         #[test]
         fn density_matches_reference(text in "(([A-Za-z]{1,6}|ÄÖÜ|ǅ|İstanbul|straße|ΣΑΣ)[ \n]){0,60}") {
             let words: Vec<&str> = text.split_whitespace().collect();
-            prop_assert_eq!(information_density_score(&words), reference_density(&words));
+            let stats = word_stats(&text, &mut HashSet::default());
+            prop_assert_eq!(stats.density(), reference_density(&words));
         }
 
         #[test]
@@ -297,7 +449,9 @@ mod equivalence {
 
 #[cfg(test)]
 mod tests {
-    use super::{score_chunks, score_chunks_with, ScoreConfig};
+    use super::{
+        score_chunks, score_chunks_counted, score_chunks_with, DuplicateCounts, ScoreConfig,
+    };
 
     fn words(count: usize) -> String {
         (0..count)
@@ -350,8 +504,8 @@ mod tests {
             ..ScoreConfig::default()
         };
         let warnings = &score_chunks_with(&chunks, &config)[0].warnings;
-        assert!(warnings.contains(&"too_short".to_string()));
-        assert!(warnings.contains(&"too_long".to_string()));
+        assert!(warnings.contains(&"too_short"));
+        assert!(warnings.contains(&"too_long"));
     }
 
     #[test]
@@ -376,7 +530,7 @@ mod tests {
         config.boilerplate_min_matches = 2;
         assert!(!score_chunks_with(&chunks, &config)[0]
             .warnings
-            .contains(&"boilerplate".to_string()));
+            .contains(&"boilerplate"));
     }
 
     #[test]
@@ -387,9 +541,7 @@ mod tests {
             ..ScoreConfig::default()
         };
         let scored = score_chunks_with(&chunks, &config);
-        assert!(scored[0]
-            .warnings
-            .contains(&"duplicate_likelihood".to_string()));
+        assert!(scored[0].warnings.contains(&"duplicate_likelihood"));
         assert!(scored[0].score < 1.0);
     }
 
@@ -400,10 +552,8 @@ mod tests {
         config.set_boilerplate_terms(["ALPHA", "beta"]);
         config.boilerplate_min_matches = 2;
         let warnings = &score_chunks_with(&chunks, &config)[0].warnings;
-        assert!(warnings.contains(&"boilerplate".to_string()));
-        assert!(!score_chunks(&chunks)[0]
-            .warnings
-            .contains(&"boilerplate".to_string()));
+        assert!(warnings.contains(&"boilerplate"));
+        assert!(!score_chunks(&chunks)[0].warnings.contains(&"boilerplate"));
     }
 
     #[test]
@@ -423,9 +573,7 @@ mod tests {
         )]);
 
         assert!(scored[0].score < 0.40);
-        assert!(scored[0]
-            .warnings
-            .contains(&"low_information_density".to_string()));
+        assert!(scored[0].warnings.contains(&"low_information_density"));
     }
 
     #[test]
@@ -435,7 +583,7 @@ mod tests {
         )]);
 
         assert!(scored[0].score < 0.40);
-        assert!(scored[0].warnings.contains(&"boilerplate".to_string()));
+        assert!(scored[0].warnings.contains(&"boilerplate"));
     }
 
     #[test]
@@ -447,9 +595,7 @@ mod tests {
         let scored = score_chunks(&chunks);
 
         assert!(scored[0].score < 0.60);
-        assert!(scored[0]
-            .warnings
-            .contains(&"duplicate_likelihood".to_string()));
+        assert!(scored[0].warnings.contains(&"duplicate_likelihood"));
     }
 
     #[test]
@@ -459,5 +605,90 @@ mod tests {
         )]);
 
         assert!(scored[0].score >= 0.60);
+    }
+
+    #[test]
+    fn boilerplate_terms_match_whole_words_only() {
+        let filler = words(40);
+        let inside_words = format!("{filler} homework logins contacts copyrighted");
+        let whole_words = format!("{filler} Home | Login | Contact | Copyright");
+        let scored = score_chunks(&[inside_words, whole_words]);
+        assert!(!scored[0].warnings.contains(&"boilerplate"));
+        assert!(scored[1].warnings.contains(&"boilerplate"));
+    }
+
+    #[test]
+    fn multi_word_and_non_ascii_terms_respect_boundaries() {
+        let mut config = ScoreConfig::default();
+        config.set_boilerplate_terms(["sign in", "über"]);
+        config.boilerplate_min_matches = 2;
+        let chunks = [
+            format!("{} Sign in über", words(40)),
+            format!("{} sign inside überall", words(40)),
+        ];
+        let scored = score_chunks_with(&chunks, &config);
+        assert!(scored[0].warnings.contains(&"boilerplate"));
+        assert!(!scored[1].warnings.contains(&"boilerplate"));
+    }
+
+    #[test]
+    fn heading_needs_hashes_at_line_start() {
+        let config = ScoreConfig {
+            length_weight: 0.0,
+            density_weight: 0.0,
+            duplicate_weight: 0.0,
+            structure_weight: 1.0,
+            ..ScoreConfig::default()
+        };
+        let chunks = [
+            format!("{} issue # 5 is fixed", words(30)),
+            format!("{}\n  ## Setup steps\nmore", words(30)),
+        ];
+        let scored = score_chunks_with(&chunks, &config);
+        assert_eq!(scored[0].score, 0.75);
+        assert_eq!(scored[1].score, 1.0);
+    }
+
+    #[test]
+    fn shared_counts_flag_repeats_of_earlier_calls() {
+        let config = ScoreConfig::default();
+        let mut counts = DuplicateCounts::new();
+        let first = score_chunks_counted(&[words(30)], &config, &mut counts);
+        let second = score_chunks_counted(&[words(31), words(30)], &config, &mut counts);
+        assert!(first[0].warnings.is_empty());
+        assert!(second[0].warnings.is_empty());
+        assert_eq!(second[1].warnings, ["duplicate_likelihood"]);
+    }
+
+    #[test]
+    fn only_empty_counts_chunks_without_words() {
+        let config = ScoreConfig {
+            too_short_below: 0,
+            low_density_threshold: 0.0,
+            ..ScoreConfig::default()
+        };
+        let chunks = ["---", "***", "same text", "same text", "ÄÖ"].map(String::from);
+        let flagged = |scored: Vec<super::ScoredChunk>| -> Vec<bool> {
+            scored
+                .iter()
+                .map(|c| c.warnings.contains(&"duplicate_likelihood"))
+                .collect()
+        };
+        let all = score_chunks_counted(&chunks, &config, &mut DuplicateCounts::new());
+        let empty = score_chunks_counted(&chunks, &config, &mut DuplicateCounts::only_empty());
+        assert_eq!(flagged(all), [true, true, true, true, false]);
+        assert_eq!(flagged(empty), [true, true, false, false, false]);
+    }
+
+    #[test]
+    fn duplicate_counts_saturate_across_many_calls() {
+        let config = ScoreConfig::default();
+        let mut counts = DuplicateCounts::new();
+        let chunk = [words(30)];
+        for _ in 0..300 {
+            score_chunks_counted(&chunk, &config, &mut counts);
+        }
+        let last = score_chunks_counted(&chunk, &config, &mut counts);
+        assert_eq!(last[0].warnings, ["duplicate_likelihood"]);
     }
 }
