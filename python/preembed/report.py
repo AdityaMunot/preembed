@@ -340,7 +340,7 @@ def _char_sizes(m: dict) -> str:
 def _timing(metrics) -> str:
     stages = ("load", "clean", "chunk", "dedupe", "score")
     parts = ", ".join(f"{s} {getattr(metrics, f'{s}_seconds'):.2f}s" for s in stages)
-    return f"{metrics.total_seconds:.2f}s ({parts})"
+    return f"{metrics.wall_seconds:.2f}s elapsed ({parts})"
 
 
 def _markdown_fence(text: str) -> str:

@@ -18,6 +18,7 @@ assert same == pipeline
 - `from_config()` accepts that dict or a `.json`, `.yaml`, `.yml`, or `.toml` file (TOML is read-only and needs Python 3.11+). `score_config` is a nested mapping of `ScoreConfig` fields.
 - Unknown keys raise `ValueError`, in the pipeline settings and in `score_config`. A config saved by a different preembed version loads with a `UserWarning`, because output may differ.
 - Functions and objects cannot be saved: a `tokenizer`, `keep` or `group` functions, and `readers` raise `ValueError` naming the field. `to_config(strict=False)` and `save_config(path, strict=False)` leave them out with a `UserWarning` instead; set them again after loading.
+- Rules and scorers registered with `register_cleaner`, `register_score_rule`, or `register_scorer` are process-wide and not part of the config. While any are registered (and the pipeline cleans or scores), `to_config()` raises `ValueError`; `strict=False` saves the rest with a `UserWarning`. Register them again before loading.
 
 ```python
 import warnings

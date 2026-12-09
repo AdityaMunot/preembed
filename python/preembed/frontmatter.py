@@ -54,6 +54,9 @@ def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     # A block with no key lines is just a horizontal rule around prose.
     if block and not any(key.match(line.strip() if toml else line) for line in block):
         return {}, text
+    # Prose between two thematic breaks is not YAML just because one line has a colon.
+    if not toml and not all(_is_yaml_line(line) for line in block):
+        return {}, text
     values = _parse_toml(block) if toml else _parse_yaml(block)
     offset = start + sum(len(line) + 1 for line in lines[: end + 1])
     return values, text[min(offset, len(text)) :]
@@ -170,6 +173,19 @@ def _parse_toml(lines: list[str]) -> dict[str, Any]:
             # A newline right after the opening delimiter is not part of the value.
             buffer = [raw[3:]] if raw[3:] else []
     return values
+
+
+def _is_yaml_line(line: str) -> bool:
+    """Whether ``line`` can appear in a YAML frontmatter block.
+
+    Blank, indented (continuation or block scalar), comment, list item and key lines do.
+    """
+    stripped = line.rstrip()
+    if not stripped or line.startswith((" ", "\t")):
+        return True
+    if stripped.startswith("#") or stripped == "-" or stripped.startswith("- "):
+        return True
+    return _YAML_KEY.match(stripped) is not None
 
 
 def _continues(lines: list[str], start: int) -> bool:

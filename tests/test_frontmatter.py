@@ -59,6 +59,13 @@ def test_malformed_frontmatter_stays_text(text):
     assert "---" in _run(text).chunks[0]
 
 
+def test_thematic_break_with_one_key_like_line_keeps_all_text():
+    text = "---\nThis is a rule\ntitle: looks like yaml\n---\nBody stays."
+    chunk = _run(text).chunks[0]
+    assert "This is a rule" in chunk and "title: looks like yaml" in chunk
+    assert "Body stays." in chunk
+
+
 def test_invalid_frontmatter_option():
     with pytest.raises(ValueError, match="frontmatter"):
         Pipeline(frontmatter="drop").run("text")
@@ -143,8 +150,8 @@ def _parsed(tmp_path: Path, block: str) -> dict:
 
 
 def test_url_in_block_is_not_a_key(tmp_path: Path):
-    values = _parsed(tmp_path, "---\ntitle: Setup\nhttps://example.com\n---")
-    assert values == {"title": "Setup"}
+    # An unkeyed line means the block is prose, not frontmatter.
+    assert _parsed(tmp_path, "---\ntitle: Setup\nhttps://example.com\n---") == {}
     assert "https" not in _parsed(tmp_path, "---\nlink: https://example.com\n---")
 
 

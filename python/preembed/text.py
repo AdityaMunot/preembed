@@ -39,6 +39,9 @@ def register_cleaner(pattern: str, replacement: str = "") -> None:
 
     ``replacement`` uses Rust regex syntax: ``$1``/``${name}`` insert groups, ``$$`` is a
     literal dollar. Raises ``ValueError`` for an invalid pattern.
+
+    The registry is process-wide: it applies to every ``Pipeline`` in this process
+    and is not saved by ``Pipeline.to_config()``.
     """
     global _clean_rule_set
     if not isinstance(pattern, str) or not isinstance(replacement, str):
@@ -62,6 +65,9 @@ def register_score_rule(
 
     Use a negative weight to penalize boilerplate the built-in scorer misses (for example
     non-English navigation text) and ``warning`` to label matching chunks.
+
+    The registry is process-wide: it applies to every ``Pipeline`` in this process
+    and is not saved by ``Pipeline.to_config()``.
     """
     global _score_pattern_set
     if not isinstance(pattern, str):
@@ -95,6 +101,9 @@ def register_scorer(name: str, *, weight: float = 0.1) -> Callable[[Scorer], Sco
     The function must accept a chunk string and return a float in [0.0, 1.0].
     The weight determines how much this scorer contributes to the final blended score.
     Rust-computed base score is weighted at (1 - sum_of_custom_weights).
+
+    The registry is process-wide: it applies to every ``Pipeline`` in this process
+    and is not saved by ``Pipeline.to_config()``.
     """
     if not 0 < weight <= 1:
         raise ValueError("weight must be between 0 (exclusive) and 1 (inclusive)")
@@ -111,6 +120,18 @@ def register_scorer(name: str, *, weight: float = 0.1) -> Callable[[Scorer], Sco
 def clear_scorers() -> None:
     """Remove all registered custom scorers."""
     _custom_scorers.clear()
+
+
+def _active_registrations(*, clean: bool, score: bool) -> list[str]:
+    """Names of the process-wide registries in use that affect a pipeline's output."""
+    active = []
+    if clean and _clean_rules:
+        active.append("register_cleaner")
+    if score and _score_rules:
+        active.append("register_score_rule")
+    if score and _custom_scorers:
+        active.append("register_scorer")
+    return active
 
 
 def clean_text(text: str, *, preserve_structure: bool = False) -> str:
@@ -236,8 +257,8 @@ def _validate_chunk_config(text: str, chunk_size: int, overlap: int) -> None:
 
 # --- Token-mode chunking (Python, uses caller's tokenizer) ---
 #
-# Mirrors the Rust word chunker: words are (start, end) character spans into the source and
-# every chunk is an exact slice of it, so token budgets apply to the text actually emitted.
+# Mirrors the Rust word chunker: words are (start, end) character spans into the text being
+# chunked (the cleaned text in a Pipeline) and every chunk is an exact slice of it, so token budgets apply to the text actually emitted.
 
 _Span = tuple[int, int]
 _WORD = re.compile(r"\S+")

@@ -1,6 +1,6 @@
 # Chunking
 
-Chunks are exact slices of the cleaned text, with offsets (`Chunk.start_offset`, `Chunk.end_offset`). The chunker splits on headings, code fences, and paragraphs without exceeding `chunk_size`, and repeats about `overlap` units between neighbors. `overlap` must be smaller than `chunk_size`.
+Chunks are exact slices of the cleaned text, not the raw file, with offsets into that cleaned text (`Chunk.start_offset`, `Chunk.end_offset`). Cleaning, including Unicode NFKC normalization, can change characters, so offsets do not index the original file. The chunker splits on headings, code fences, and paragraphs without exceeding `chunk_size`, and repeats about `overlap` units between neighbors. `overlap` must be smaller than `chunk_size`.
 
 Oversized code blocks split between lines with their fences attached; pieces from inside a block carry its language in `Chunk.code_language`.
 

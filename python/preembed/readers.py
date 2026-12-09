@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -43,29 +44,35 @@ def read_json(path: Path) -> str:
 # The csv module's default 128 KiB cell limit would reject valid long cells; these
 # are chunked like any oversized record instead. 2**31 - 1 fits a C long everywhere.
 _FIELD_SIZE_LIMIT = 2**31 - 1
+# csv.field_size_limit is process-wide: it is raised only while preembed parses and then
+# restored. The lock keeps concurrent reads (max_workers) from restoring it mid-parse;
+# other code calling the csv module meanwhile sees the raised limit.
+_FIELD_SIZE_LOCK = threading.Lock()
 
 
 def _read_delimited(path: Path, delimiter: str) -> str:
-    # The limit is process-wide, so only ever raise it.
-    if csv.field_size_limit() < _FIELD_SIZE_LIMIT:
-        csv.field_size_limit(_FIELD_SIZE_LIMIT)
-    rows = csv.reader(
-        io.StringIO(_read_structured(path), newline=""),
-        delimiter=delimiter,
-        strict=True,
-    )
-    try:
-        header = [_inline(name) for name in next(rows, [])]
-        records = [
-            [
-                (_column(header, index), _inline(value))
-                for index, value in enumerate(row)
-                if value.strip()
+    text = _read_structured(path)
+    with _FIELD_SIZE_LOCK:
+        previous = csv.field_size_limit(_FIELD_SIZE_LIMIT)
+        try:
+            rows = csv.reader(
+                io.StringIO(text, newline=""), delimiter=delimiter, strict=True
+            )
+            header = [_inline(name) for name in next(rows, [])]
+            records = [
+                [
+                    (_column(header, index), _inline(value))
+                    for index, value in enumerate(row)
+                    if value.strip()
+                ]
+                for row in rows
             ]
-            for row in rows
-        ]
-    except csv.Error as exc:
-        raise ValueError(f"invalid {path.suffix or 'delimited'} file: {exc}") from exc
+        except csv.Error as exc:
+            raise ValueError(
+                f"invalid {path.suffix or 'delimited'} file: {exc}"
+            ) from exc
+        finally:
+            csv.field_size_limit(previous)
     return _paragraphs(iter(records))
 
 

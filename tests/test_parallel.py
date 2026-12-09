@@ -51,6 +51,7 @@ def _comparable(result: PipelineResult) -> PipelineResult:
         chunk_seconds=0.0,
         dedupe_seconds=0.0,
         score_seconds=0.0,
+        wall_seconds=0.0,
     )
     return replace(result, metrics=metrics)
 
