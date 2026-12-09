@@ -66,7 +66,7 @@ No code changes are needed.
 - `Pipeline.stream()` and `preembed export` remove near duplicates across batches, keeping exactly the chunks `run()` keeps, so they can return fewer chunks than in 0.4.
 - `keep="newest"` / `"oldest"` rank documents by frontmatter dates (`updated`, `lastmod`, `last_modified`, `date`) before file modification time, so the copy kept can change.
 - The HTML report is a standalone dashboard and lists at most 200 chunks; JSON and Markdown reports are unchanged.
-- New, with defaults that keep 0.4 behavior: `Pipeline(on_error="raise")` / `--on-error`, `PipelineResult.errors` and `DocumentError`, `ScoreConfig` via `score_chunks(config=...)` and `Pipeline(score_config=...)`, `Chunk.code_language` and `ChunkMetadata.code_language`.
+- New, with defaults that keep 0.4 behavior: `Pipeline(on_error="raise")` / `--on-error`, `PipelineResult.errors` and `DocumentError`, `ScoreConfig` (with `code()`, `legal()`, `medical()` presets and `--score-preset`) via `score_chunks(config=...)` and `Pipeline(score_config=...)`, `Chunk.code_language` and `ChunkMetadata.code_language`.
 
 To keep frontmatter in chunk text as before:
 
