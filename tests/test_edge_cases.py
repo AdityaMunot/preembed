@@ -422,7 +422,6 @@ def test_chunk_functions_reject_wrong_argument_types(kwargs, message):
             chunk("a b c", **options)
 
 
-
 @pytest.mark.parametrize(
     ("config", "message"),
     [

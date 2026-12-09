@@ -337,9 +337,7 @@ def test_unknown_tiktoken_encoding_is_usage_error(tmp_path, capsys):
     assert "cannot load tiktoken encoding 'nope'" in capsys.readouterr().err
 
 
-def test_group_file_that_fails_to_import_is_usage_error(
-    tmp_path, capsys, monkeypatch
-):
+def test_group_file_that_fails_to_import_is_usage_error(tmp_path, capsys, monkeypatch):
     corpus = _good_corpus(tmp_path)
     policy = tmp_path / "policy.py"
     policy.write_text("raise RuntimeError('broken policy')\n")
