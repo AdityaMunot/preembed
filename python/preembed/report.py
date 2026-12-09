@@ -167,7 +167,9 @@ def _score_section(chunks: list[dict]) -> str:
     counts = [0] * _SCORE_BINS
     for score in scores:
         counts[min(max(int(score * _SCORE_BINS), 0), _SCORE_BINS - 1)] += 1
-    labels = [f"{i / _SCORE_BINS:.1f}-{(i + 1) / _SCORE_BINS:.1f}" for i in range(10)]
+    labels = [
+        f"{i / _SCORE_BINS:.1f}-{(i + 1) / _SCORE_BINS:.1f}" for i in range(_SCORE_BINS)
+    ]
     marker = _LOW_QUALITY_THRESHOLD * _SCORE_BINS
     return _bar_chart(
         "score-chart",
@@ -186,13 +188,16 @@ def _size_section(chunks: list[dict]) -> str:
         for c in chunks
     ]
     low, high = min(sizes), max(sizes)
-    bins = 1 if low == high else 10
-    step = (high - low + 1) / bins
+    # Integer-width bins so every label is a real, non-overlapping size range.
+    step = -(-(high - low + 1) // 10)
+    bins = -(-(high - low + 1) // step)
     counts = [0] * bins
     for size in sizes:
-        counts[min(int((size - low) / step), bins - 1)] += 1
+        counts[(size - low) // step] += 1
     labels = [
-        f"{low + round(i * step)}-{low + round((i + 1) * step) - 1}"
+        f"{low + i * step}"
+        if step == 1
+        else f"{low + i * step}-{low + (i + 1) * step - 1}"
         for i in range(bins)
     ]
     return _bar_chart(

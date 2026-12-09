@@ -314,3 +314,18 @@ def test_html_report_caps_document_rows_and_chunk_details(tmp_path: Path):
     assert "lowest-scoring of 105 documents" in text
     assert text.count("<h3>Chunk ") == min(200, result.stats.total_chunks)
     assert text.count("<tr><td>doc") == 100
+
+
+def test_html_report_size_bins_are_integer_ranges(tmp_path: Path):
+    result = Pipeline(chunk_size=3, overlap=0).run("a b c d e f g")
+    report = tmp_path / "report.html"
+
+    result.save_report(str(report))
+
+    content = report.read_text(encoding="utf-8")
+    chart = content[
+        content.index('id="size-chart"') : content.index(
+            "</svg>", content.index('id="size-chart"')
+        )
+    ]
+    assert ">1-0<" not in chart and ">1<" in chart and ">3<" in chart
