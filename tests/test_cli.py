@@ -516,3 +516,37 @@ def _check_json(corpus, capsys, extra):
         k: v for k, v in result["metrics"].items() if not k.endswith("_seconds")
     }
     return result
+
+
+def test_check_ranks_warnings_of_a_rescored_wordless_chunk_like_a_full_run(
+    tmp_path, monkeypatch
+):
+    import preembed.cli as cli
+    from preembed import Pipeline, ScoreConfig
+
+    for i in range(4):
+        (tmp_path / f"d{i}.md").write_text(PROSE.replace("Vector", f"Topic{i}"))
+    # Wordless chunks (not exact copies, which dedupe removes) in the first and last
+    # batch: rescoring the first one inserts duplicate_likelihood before boilerplate,
+    # which then ties with it 2-2.
+    (tmp_path / "a0.md").write_text("©")
+    (tmp_path / "z9.md").write_text("© ©")
+    config = ScoreConfig(
+        boilerplate_terms=("©",),
+        boilerplate_min_matches=1,
+        too_short_below=1,
+        low_density_threshold=0.0,
+    )
+    pipeline = Pipeline(score_config=config)
+    monkeypatch.setattr(cli, "_CHECK_BATCH_SIZE", 2)
+
+    streamed = cli._stream_summary(pipeline, str(tmp_path), min_score=0.5)
+    full = cli._summarize(pipeline.run(str(tmp_path)), min_score=0.5)
+
+    assert list(full["warning_counts"].items()) == [
+        ("duplicate_likelihood", 2),
+        ("boilerplate", 2),
+    ]
+    assert list(streamed["warning_counts"].items()) == list(
+        full["warning_counts"].items()
+    )

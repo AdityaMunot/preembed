@@ -717,7 +717,14 @@ class Pipeline:
     def _process_group(
         self, group: Sequence[tuple[str, Callable[[], tuple[str, bool]], int]]
     ) -> list[tuple[str, _Outcome]]:
-        return [(name, self._process(name, read)) for name, read, _ in group]
+        outcomes = []
+        for name, read, _ in group:
+            outcome = self._process(name, read)
+            outcomes.append((name, outcome))
+            if outcome.error is not None and self.on_error == "raise":
+                # The run stops at this document, so the rest of the group is moot.
+                break
+        return outcomes
 
     def _record(
         self,
