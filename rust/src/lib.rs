@@ -395,19 +395,27 @@ impl DedupeIndex {
 
     /// Per chunk: `None` if retained (it gets the next retained id), else
     /// `(retained_id, kind, similarity)` of the earlier retained chunk it duplicates.
+    /// `snapshot=True` says `chunks` is the whole input (as in `Pipeline.run`), so the
+    /// index may rank shingles over all of it up front; results are identical either way.
+    #[pyo3(signature = (chunks, snapshot=false))]
     fn add(
         &mut self,
         py: Python<'_>,
         chunks: Vec<String>,
+        snapshot: bool,
     ) -> Vec<Option<(usize, &'static str, f64)>> {
         py.detach(|| {
-            chunks
-                .iter()
-                .map(|chunk| {
-                    self.index
-                        .check_and_add(chunk)
-                        .map(|found| (found.retained_id, found.kind, found.similarity))
-                })
+            let found = if snapshot {
+                self.index.add_batch(&chunks)
+            } else {
+                chunks
+                    .iter()
+                    .map(|chunk| self.index.check_and_add(chunk))
+                    .collect()
+            };
+            found
+                .into_iter()
+                .map(|found| found.map(|found| (found.retained_id, found.kind, found.similarity)))
                 .collect()
         })
     }

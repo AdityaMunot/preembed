@@ -289,6 +289,7 @@ class Pipeline:
             matches = _native_call(
                 dedupe_index.add,
                 [all_chunks[i] for i in order],
+                True,
                 context="dedupe_chunks",
             )
             # Free the native index before scoring; it can outweigh the chunks.

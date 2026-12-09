@@ -45,6 +45,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `preembed.compare.evaluate`/`compare` reject `k <= 0`; a negative `k` silently retrieved all but the last results.
 
 ### Performance
+- `Pipeline.run` ranks dedupe shingles over the whole input once for inputs up to about 190 MB instead of re-ranking as the index grows, and word chunking is back to 0.4.0 speed. On the synthetic benchmark `run()` is now 3% faster than 0.4.0 end to end, and 8% faster on 100 MB with about 40% less memory.
 - Code-block language detection (`code_language`) runs in Rust and frontmatter detection exits early for documents without it; release builds use fat LTO. `Pipeline.run` without dedupe or scoring is back to 0.4.0 speed on the synthetic benchmark.
 
 ## [0.4.0] - 2026-12-02
