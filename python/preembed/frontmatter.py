@@ -105,12 +105,17 @@ def _parse_yaml(lines: list[str]) -> dict[str, Any]:
         if match is None:
             continue
         key, raw = match.group(1), (match.group(2) or "").strip()
-        # Indented lines and "- item" lines continue the value of an empty or block key.
+        # Indented lines and "- item" lines continue the value of an empty or block key;
+        # blank lines belong to the value when more indented lines follow.
         nested: list[str] = []
-        while i < len(lines) and (
-            lines[i].startswith((" ", "\t")) or lines[i].startswith("- ")
-        ):
-            nested.append(lines[i].rstrip())
+        while i < len(lines):
+            line = lines[i]
+            if line.startswith((" ", "\t")) and line.strip() or line.startswith("- "):
+                nested.append(line.rstrip())
+            elif not line.strip() and _continues(lines, i + 1):
+                nested.append("")
+            else:
+                break
             i += 1
         values[key] = _parse_value(raw, nested)
     return values
@@ -167,10 +172,40 @@ def _parse_toml(lines: list[str]) -> dict[str, Any]:
     return values
 
 
+def _continues(lines: list[str], start: int) -> bool:
+    """Whether the next non-blank line from ``start`` is indented."""
+    for line in lines[start:]:
+        if line.strip():
+            return line.startswith((" ", "\t"))
+    return False
+
+
+def _fold(parts: list[str]) -> str:
+    """YAML folding: lines join with spaces, and a blank line becomes a line break."""
+    paragraphs: list[list[str]] = [[]]
+    for part in parts:
+        if part:
+            paragraphs[-1].append(part)
+        elif paragraphs[-1]:
+            paragraphs.append([])
+    return "\n".join(" ".join(words) for words in paragraphs if words)
+
+
 def _parse_value(raw: str, nested: list[str]) -> Any:
     if raw[:1] in ("|", ">") and not raw[1:].strip(" +-0123456789"):
         parts = [line.strip() for line in nested]
-        return ("\n" if raw[0] == "|" else " ").join(parts)
+        if raw[0] == "|":
+            return "\n".join(parts).strip("\n")
+        return _fold(parts)
+    if (
+        raw
+        and nested
+        and not raw.startswith("[")
+        and not any(line.startswith("- ") for line in nested)
+    ):
+        # A plain or quoted scalar wrapped onto indented lines.
+        raw = _fold([raw.strip(), *(line.strip() for line in nested)])
+        return _unquote(raw) if raw[:1] in "\"'" else _strip_comment(raw)
     raw = _strip_comment(raw)
     if raw:
         if raw.startswith("[") and raw.endswith("]"):

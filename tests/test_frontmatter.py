@@ -283,3 +283,20 @@ def test_hostile_frontmatter_parses_in_linear_time(block):
 def test_toml_table_name_is_trimmed(tmp_path: Path):
     values = _parsed(tmp_path, '+++\n[  params  ] # c\ndate = "2030-01-01"\n+++')
     assert set(values) == {"params"}
+
+
+@pytest.mark.parametrize(
+    ("block", "expected"),
+    [
+        ("description: Install the CLI\n  with pip.", "Install the CLI with pip."),
+        ('description: "Install the CLI\n  with pip."', "Install the CLI with pip."),
+        (
+            "description: |\n  First part.\n\n  Second part.",
+            "First part.\n\nSecond part.",
+        ),
+        ("description: >\n  Folded\n  line.\n\n  Next.", "Folded line.\nNext."),
+    ],
+)
+def test_multiline_description_is_kept_whole(block, expected):
+    result = _run(f"---\n{block}\n---\n{BODY}")
+    assert result.chunks[0].startswith(expected)
