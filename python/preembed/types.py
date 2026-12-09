@@ -84,6 +84,16 @@ class DuplicateInfo:
 
 
 @dataclass(slots=True)
+class DocumentError:
+    """A document skipped because reading or processing it failed."""
+
+    name: str
+    # Exception class name, e.g. "PermissionError".
+    error_type: str
+    message: str
+
+
+@dataclass(slots=True)
 class PipelineStats:
     total_documents: int = 0
     total_chunks: int = 0
@@ -114,6 +124,8 @@ class PipelineResult:
     duplicates: list[DuplicateInfo] = field(default_factory=list)
     # Superseded document name -> name of the version kept (Pipeline.group).
     superseded: dict[str, str] = field(default_factory=dict)
+    # Documents skipped under Pipeline(on_error="collect"); empty otherwise.
+    errors: list[DocumentError] = field(default_factory=list)
 
     def save_report(self, path: str) -> None:
         from pathlib import Path

@@ -5,6 +5,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 ## [Unreleased]
 
 ### Added
+- `Pipeline(on_error="skip" | "collect")` and `--on-error skip` keep going when a document cannot be read or processed (OSError, `PreembedError`, `ValueError` for that document) instead of aborting. Skipped documents are summarized in a `skipped_failed_documents` warning; `"collect"` also lists them in `PipelineResult.errors` as `DocumentError`. `stats.total_documents` counts documents actually processed. The default `"raise"` is unchanged.
 - `Chunk.code_language` and `ChunkMetadata.code_language` (also in `preembed export` records): the language of the fenced code block a chunk starts inside, so pieces from the middle of a split code block keep it. Chunk text and boundaries are unchanged.
 
 ### Fixed
