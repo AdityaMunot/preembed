@@ -33,6 +33,8 @@ def _custom() -> Pipeline:
         frontmatter="keep",
         chunk_mode="semantic",
         max_workers=4,
+        near_duplicate_threshold=0.75,
+        near_duplicates=False,
         score_config=ScoreConfig.code().with_extra_boilerplate(["sponsored"]),
     )
 
@@ -180,6 +182,29 @@ def test_cli_workers_overrides_config_only_when_given(tmp_path, capsys):
 
     assert kept["max_workers"] == 2
     assert overridden["max_workers"] == 3
+
+
+def test_cli_near_duplicate_flags_override_config(tmp_path, capsys):
+    base = tmp_path / "base.json"
+    Pipeline(near_duplicate_threshold=0.7, near_duplicates=False).save_config(base)
+
+    near_on = tmp_path / "near_on.json"
+    Pipeline(near_duplicate_threshold=0.7).save_config(near_on)
+    flags = ["--near-threshold", "0.8", "--no-near-dupes"]
+
+    assert main(["config", "dump", "--config", str(base)]) == 0
+    kept = Pipeline.from_config(json.loads(capsys.readouterr().out))
+    assert main(["config", "dump", "--config", str(near_on), *flags]) == 0
+    overridden = Pipeline.from_config(json.loads(capsys.readouterr().out))
+
+    assert kept == Pipeline(near_duplicate_threshold=0.7, near_duplicates=False)
+    assert overridden == Pipeline(near_duplicate_threshold=0.8, near_duplicates=False)
+
+
+@pytest.mark.parametrize("value", ["0", "1.5", "high"])
+def test_cli_rejects_bad_near_threshold(value, capsys):
+    assert main(["config", "dump", "--near-threshold", value]) == 2
+    assert "--near-threshold" in capsys.readouterr().err
 
 
 def test_cli_export_uses_config_and_flags_override_it(tmp_path):

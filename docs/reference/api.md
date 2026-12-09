@@ -20,6 +20,8 @@ Everything below except the progress helpers is importable from the package root
 | `chunk_mode` | `"word"` | `"word"` or `"semantic"` ([Chunking](../guides/chunking.md)) |
 | `readers` | `None` | `{".ext": Path -> str}` merged over the built-in readers |
 | `max_workers` | `None` | threads that read, clean, and chunk documents in parallel; `None` or `1` is sequential ([Parallel and async](../guides/parallel.md)) |
+| `near_duplicate_threshold` | `0.9` | shingle similarity in (0, 1] at which a chunk counts as a near-duplicate ([Deduplication](../guides/dedupe.md#tuning)) |
+| `near_duplicates` | `True` | also remove near-duplicates; `False` keeps exact and formatting-only dedupe and uses far less memory |
 
 Invalid values raise `ValueError` (or `TypeError` for wrong types) when `run()`, `stream()`, or `to_config()` is called. `to_config()`, `from_config()`, and `save_config()` save and load these settings; see [Configuration](../guides/configuration.md). `arun()` and `astream()` are async versions of `run()` and `stream()`; see [Parallel and async](../guides/parallel.md).
 

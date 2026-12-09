@@ -69,6 +69,16 @@ def _positive_int(value: str) -> int:
     return number
 
 
+def _threshold(value: str) -> float:
+    try:
+        number = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected a number, got {value!r}")
+    if not 0 < number <= 1:
+        raise argparse.ArgumentTypeError(f"must be in (0, 1], got {value}")
+    return number
+
+
 def _non_negative_int(value: str) -> int:
     try:
         number = int(value)
@@ -131,6 +141,25 @@ def _add_pipeline_args(parser: argparse.ArgumentParser, source: bool = True) -> 
     parser.add_argument("--no-clean", action="store_true", help="skip text cleaning")
     parser.add_argument(
         "--no-dedupe", action="store_true", help="skip duplicate removal"
+    )
+    parser.add_argument(
+        "--near-threshold",
+        type=_threshold,
+        metavar="FLOAT",
+        default=None,
+        help=(
+            "word-shingle similarity in (0, 1] at which a chunk counts as a "
+            "near-duplicate (default: 0.9)"
+        ),
+    )
+    parser.add_argument(
+        "--no-near-dupes",
+        action="store_const",
+        const=True,
+        default=None,
+        help=(
+            "remove only exact and normalized duplicates; uses much less dedupe memory"
+        ),
     )
     parser.add_argument(
         "--tokenizer",
@@ -412,6 +441,10 @@ def _apply_flags(base: Pipeline, args: argparse.Namespace) -> Pipeline:
         overrides["clean"] = False
     if args.no_dedupe:
         overrides["dedupe"] = False
+    if args.near_threshold is not None:
+        overrides["near_duplicate_threshold"] = args.near_threshold
+    if args.no_near_dupes:
+        overrides["near_duplicates"] = False
     if args.tokenizer is not None:
         overrides["tokenizer"] = _load_tokenizer(args.tokenizer)
     if args.keep is not None:
