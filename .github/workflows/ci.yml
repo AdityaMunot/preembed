@@ -55,7 +55,7 @@ jobs:
           python -m pip install -e ".[dev]"
 
       - name: Run Python tests
-        run: python -m pytest -q --tb=short --cov=preembed --cov-report=term-missing
+        run: python -m pytest -q --tb=short --cov=preembed --cov-report=term-missing --cov-fail-under=88
 
   integration-tests:
     name: Integration Tests (LangChain, LlamaIndex)

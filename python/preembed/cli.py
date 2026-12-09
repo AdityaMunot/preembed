@@ -325,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command != "config":
         source = Path(args.source)
-        if not source.exists():
+        if not args.source or not source.exists():
             return _usage_error(
                 f"source path does not exist: {args.source} "
                 "(preembed CLI accepts a file or folder path, not raw text)"

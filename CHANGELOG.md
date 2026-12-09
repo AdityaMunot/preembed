@@ -30,6 +30,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Fixed
 - `Pipeline.run` raised `OSError: File name too long` for raw text longer than the operating system's path limit.
+- `Pipeline.run("")`, `preembed.compare.baseline_chunks("")` and `preembed check ""` treated the empty string as the current directory; it is now empty text (a usage error on the CLI).
+- `chunk_text`/`chunk_spans` raise `TypeError` for a non-integer `chunk_size`/`overlap` or non-boolean `preserve_headings` instead of `PreembedError`, matching `Pipeline`.
+- `preembed.compare.evaluate`/`compare` reject `k <= 0`; a negative `k` silently retrieved all but the last results.
 
 ## [0.4.0] - 2026-12-02
 

@@ -205,3 +205,48 @@ def test_html_report_includes_metrics(tmp_path):
     text = report.read_text(encoding="utf-8")
     assert "<tr><th>Input documents</th><td>3</td></tr>" in text
     assert "min 13, p50 13, p95 25, max 25" in text
+
+
+class _FakeBar:
+    """Records what TqdmProgress does to a tqdm bar, without needing tqdm."""
+
+    created: list["_FakeBar"] = []
+
+    def __init__(self, total, **options):
+        self.total, self.n, self.options = total, 0, options
+        self.descriptions: list[str] = []
+        self.postfixes: list[str] = []
+        self.refreshes = self.closes = 0
+        _FakeBar.created.append(self)
+
+    def set_description_str(self, text, refresh=True):
+        self.descriptions.append(text)
+
+    def set_postfix_str(self, text, refresh=True):
+        self.postfixes.append(text)
+
+    def refresh(self):
+        self.refreshes += 1
+
+    def close(self):
+        self.closes += 1
+
+
+def test_tqdm_progress_drives_one_bar_per_run_and_closes_it(tmp_path):
+    from preembed.progress import TqdmProgress
+
+    _FakeBar.created = []
+    with TqdmProgress(_FakeBar, {"leave": False}) as progress:
+        Pipeline().run(str(_corpus(tmp_path)), progress=progress)
+        progress.close()
+
+    [bar] = _FakeBar.created
+    assert bar.options == {"leave": False}
+    assert (bar.n, bar.total) == (3, 3)
+    assert {"clean", "dedupe", "score"} <= set(bar.descriptions)
+    assert bar.postfixes and all(p.startswith("eta ") for p in bar.postfixes)
+    assert bar.refreshes == len(bar.descriptions)
+    assert bar.closes == 1
+
+    progress("clean", 1, 2)
+    assert len(_FakeBar.created) == 2

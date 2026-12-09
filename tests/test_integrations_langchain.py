@@ -234,3 +234,24 @@ def test_from_huggingface_tokenizer_uses_tokenize():
 def test_from_huggingface_tokenizer_rejects_objects_without_tokenize():
     with pytest.raises(TypeError, match="tokenize"):
         PreembedTextSplitter.from_huggingface_tokenizer(object())
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "message"),
+    [
+        ({"dedupe": "yes"}, TypeError, "dedupe must be a boolean"),
+        ({"score": 1}, TypeError, "score must be a boolean"),
+        ({"min_score": True}, TypeError, "min_score must be a number"),
+        ({"min_score": "0.5"}, TypeError, "min_score must be a number"),
+        ({"min_score": 1.5}, ValueError, "min_score must be between 0 and 1"),
+        ({"near_duplicate_threshold": -0.1}, ValueError, "near_duplicate_threshold"),
+    ],
+)
+def test_transformer_rejects_bad_config(kwargs, error, message):
+    with pytest.raises(error, match=message):
+        PreembedDocumentTransformer(**kwargs)
+
+
+def test_splitter_rejects_negative_overlap():
+    with pytest.raises(ValueError, match="chunk_overlap must be greater than"):
+        PreembedTextSplitter(chunk_size=10, chunk_overlap=-1)

@@ -892,7 +892,8 @@ def _load_documents(
 ) -> tuple[list[_Document], Counter[str]]:
     path = Path(source)
     try:
-        exists = path.exists()
+        # Path("") means the current directory; an empty source is empty text.
+        exists = bool(source) and path.exists()
     except OSError as error:
         # Raw text longer than the OS path limit cannot be a path; other errors are real.
         if error.errno != errno.ENAMETOOLONG:

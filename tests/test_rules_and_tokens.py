@@ -17,6 +17,7 @@ from preembed import (
     clear_cleaners,
     clear_score_rules,
     clear_scorers,
+    dedupe_chunks,
     register_cleaner,
     register_score_rule,
     register_scorer,
@@ -334,3 +335,56 @@ def test_overlap_limit_holds_when_fitting_drops_leading_words():
     overlaps = _overlap_token_counts(text, spans, lambda part: len(tokenizer(part)))
     assert all(count <= 3 for count in overlaps)
     assert all(len(tokenizer(text[a:b])) <= 20 for a, b in spans)
+
+
+@pytest.mark.parametrize(
+    ("register", "message"),
+    [
+        (lambda: register_cleaner(1), "pattern and replacement must be strings"),
+        (
+            lambda: register_cleaner("x", None),
+            "pattern and replacement must be strings",
+        ),
+        (lambda: register_score_rule(1, 0.5), "pattern must be a string"),
+        (lambda: register_score_rule("x", 0.5, warning=1), "warning must be a string"),
+        (lambda: register_scorer("x")(1), "scorer must be callable"),
+        (lambda: score_chunks(["a"], tokenizer=1), "tokenizer must be callable"),
+        (lambda: score_chunks(["a"], tokenizer=len), "must return an iterable"),
+        (lambda: score_chunks(["a"], config={}), "config must be a ScoreConfig"),
+    ],
+)
+def test_registration_and_scoring_reject_wrong_types(register, message):
+    with pytest.raises(TypeError, match=message):
+        register()
+
+
+def test_rejected_score_rule_is_not_registered():
+    before = score_chunks([PROSE])
+
+    with pytest.raises(TypeError):
+        register_score_rule("tokens", -0.5, warning=1)  # type: ignore[arg-type]
+
+    assert score_chunks([PROSE]) == before
+
+
+def test_register_scorer_rejects_out_of_range_weight():
+    with pytest.raises(ValueError, match="weight must be between 0"):
+        register_scorer("x", weight=0)
+    with pytest.raises(ValueError, match="weight must be between 0"):
+        register_scorer("x", weight=1.5)
+
+
+def test_custom_scorer_that_raises_counts_as_neutral():
+    base = score_chunks([PROSE])[0].score
+
+    @register_scorer("broken", weight=0.5)
+    def _broken(text: str) -> float:
+        raise RuntimeError("boom")
+
+    assert score_chunks([PROSE])[0].score == round(0.5 * base + 0.25, 3)
+
+
+@pytest.mark.parametrize("flag", ["exact", "normalized", "near_duplicates"])
+def test_dedupe_chunks_rejects_non_boolean_flags(flag):
+    with pytest.raises(TypeError, match=f"{flag} must be a boolean"):
+        dedupe_chunks(["a", "a"], **{flag: 1})

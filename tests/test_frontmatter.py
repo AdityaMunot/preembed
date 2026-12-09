@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -199,3 +200,54 @@ def test_hash_inside_quoted_array_elements_is_kept(tmp_path: Path):
     assert yaml == {"tags": ["a # b", "c # d", "e"]}
     toml = _parsed(tmp_path, '+++\ntags = ["a \\" # b", "c"] # note\n+++')
     assert toml == {"tags": ['a \\" # b', "c"]}
+
+
+def test_keep_compares_frontmatter_dates_across_utc_offsets(tmp_path: Path):
+    # Local clocks read a > c > b, but in UTC a (04:30) < c (04:45) < b (05:00).
+    docs = _versions(
+        tmp_path,
+        {
+            "a": "2025-01-05T10:00:00+05:30",
+            "b": "2025-01-05 05:00Z",
+            "c": "2025-01-05T00:15:00-0430",
+        },
+    )
+    for keep, winner in (("newest", "b"), ("oldest", "a")):
+        result = Pipeline(chunk_size=1000, overlap=0, keep=keep).run(str(docs))
+        assert [m.source_document for m in result.chunk_metadata] == [
+            f"{winner}/page.md"
+        ]
+
+
+def test_frontmatter_time_skips_unparseable_dates():
+    from preembed.frontmatter import frontmatter_time
+
+    assert frontmatter_time({"updated": "2025-02-30", "date": "2024-01-01"}) == (
+        datetime(2024, 1, 1, tzinfo=timezone.utc).timestamp()
+    )
+    assert frontmatter_time({"updated": "soon", "lastmod": 20250105}) is None
+
+
+def test_yaml_block_scalars_and_crlf_line_endings(tmp_path: Path):
+    values = _parsed(
+        tmp_path,
+        "---\r\ntitle: A\r\ndesc: |\r\n  line one\r\n  line two\r\n"
+        "fold: >-\r\n  a\r\n  b\r\nempty:\r\n---",
+    )
+    assert values == {
+        "title": "A",
+        "desc": "line one\nline two",
+        "fold": "a b",
+        "empty": "",
+    }
+
+
+def test_toml_multiline_string_inside_table_stays_in_table(tmp_path: Path):
+    values = _parsed(
+        tmp_path,
+        '+++\ntitle = "T"\n[params]\n# note\ntext = """\ndate = 1\n"""\n+++',
+    )
+    assert values == {
+        "title": "T",
+        "params": '# note\ntext = """\ndate = 1\n"""',
+    }

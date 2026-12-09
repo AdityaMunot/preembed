@@ -180,6 +180,8 @@ def chunk_spans(
 ) -> list[tuple[int, int]]:
     """Return ``(start, end)`` offsets of the chunks ``chunk_text`` produces."""
     _validate_chunk_config(text, chunk_size, overlap)
+    if not isinstance(preserve_headings, bool):
+        raise TypeError("preserve_headings must be a boolean.")
     if mode not in {"word", "token", "semantic"}:
         raise ValueError("mode must be 'word', 'token', or 'semantic'.")
     if mode == "token":
@@ -203,6 +205,9 @@ def chunk_spans(
 def _validate_chunk_config(text: str, chunk_size: int, overlap: int) -> None:
     if not isinstance(text, str):
         raise TypeError("chunk_text() expects a string.")
+    for name, value in (("chunk_size", chunk_size), ("overlap", overlap)):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{name} must be an integer.")
     if chunk_size <= 0:
         raise ValueError("chunk_size must be greater than 0.")
     if overlap < 0:
