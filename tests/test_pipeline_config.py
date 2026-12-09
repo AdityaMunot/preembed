@@ -154,3 +154,16 @@ def test_cli_rejects_bad_config(tmp_path, capsys):
 
     assert code == 2
     assert "chunk_sise" in capsys.readouterr().err
+
+
+def test_cli_check_scores_even_when_config_disables_scoring(tmp_path, capsys):
+    doc = tmp_path / "doc.md"
+    doc.write_text(PROSE, encoding="utf-8")
+    config = tmp_path / "pipeline.json"
+    Pipeline(score=False).save_config(config)
+
+    code = main(["check", str(doc), "--config", str(config), "--format", "json"])
+
+    summary = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert summary["worst_chunks"][0]["score"] is not None

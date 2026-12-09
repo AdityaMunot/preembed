@@ -386,7 +386,10 @@ def _apply_flags(base: Pipeline, args: argparse.Namespace) -> Pipeline:
         overrides["score_config"] = _SCORE_PRESETS[args.score_preset]()
     if args.on_error is not None:
         overrides["on_error"] = "collect" if args.on_error == "skip" else "raise"
-    if args.command == "compare":
+    # check and export report scores; compare ranks unscored chunks.
+    if args.command in ("check", "export"):
+        overrides["score"] = True
+    elif args.command == "compare":
         overrides["score"] = False
     return replace(base, **overrides)
 
