@@ -22,6 +22,11 @@ criterion = { version = "0.8", default-features = false, features = ["cargo_benc
 name = "primitives"
 harness = false
 
+# Thin LTO keeps local and CI builds fast; published wheels and the Docker image use dist.
 [profile.release]
+lto = "thin"
+
+[profile.dist]
+inherits = "release"
 lto = "fat"
 codegen-units = 1

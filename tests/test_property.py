@@ -263,3 +263,57 @@ def test_chunk_text_handles_adversarial_html_quickly(
     assert time.perf_counter() - started < _TIME_BOUND
     for chunk in chunks:
         assert chunk in text
+
+
+# --- fence detection parity ---
+
+# Python's whitespace (incl. Unicode and U+001C..U+001F), non-whitespace look-alikes
+# (U+200B, U+FEFF), fence characters, and some text.
+_LINE_CHARS = st.text(
+    alphabet=st.sampled_from(
+        list("`~ \t\r\x0b\x0ca")
+        + ["\x1c", "\x1f", "\x85", "\xa0", "\u2003", "\u3000", "\u200b", "\ufeff", "é"]
+    ),
+    max_size=4,
+)
+_FENCE_LINE = st.builds(
+    lambda head, marker, count, tail: head + marker * count + tail,
+    _LINE_CHARS,
+    st.sampled_from("`~"),
+    st.integers(min_value=0, max_value=5),
+    _LINE_CHARS,
+)
+
+
+def _python_code_blocks(text: str) -> list[tuple[int, int, str]]:
+    """``code_blocks`` rebuilt from the fence helpers token-mode chunking uses."""
+    from preembed.text import _closes_fence, _fence_open
+
+    blocks: list[tuple[int, int, str]] = []
+    fence: tuple[str, int] | None = None
+    content_start, language, position = 0, "", 0
+    for line in text.split("\n"):
+        line_end = position + len(line) + 1
+        stripped = line.strip()
+        if fence is None:
+            if (opened := _fence_open(stripped)) is not None:
+                fence, content_start = opened, line_end
+                language = next(iter(stripped[opened[1] :].split()), "")
+        elif _closes_fence(stripped, *fence):
+            blocks.append((content_start, position, language))
+            fence = None
+        position = line_end
+    if fence is not None:
+        blocks.append((content_start, len(text), language))
+    return blocks
+
+
+@given(lines=st.lists(_FENCE_LINE, max_size=12))
+@settings(max_examples=500)
+def test_python_and_rust_fence_detection_agree(lines: list[str]):
+    from preembed import preembed_core
+
+    text = "\n".join(lines)
+    assert [tuple(block) for block in preembed_core.code_blocks(text)] == (
+        _python_code_blocks(text)
+    )
