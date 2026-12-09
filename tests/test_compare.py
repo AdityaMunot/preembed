@@ -71,6 +71,40 @@ def test_baseline_chunks_are_overlapping_fixed_windows_of_raw_text(tmp_path):
     ]
 
 
+def test_baseline_token_windows_measure_joined_text_and_split_long_words(tmp_path):
+    doc = tmp_path / "doc.txt"
+    doc.write_text("aa aa aa aa abcdefghij")
+
+    chunks = baseline_chunks(str(doc), chunk_size=4, overlap=0, tokenizer=list)
+
+    assert [text for _, text in chunks] == [
+        "aa",
+        "aa",
+        "aa",
+        "aa",
+        "abcd",
+        "efgh",
+        "ij",
+    ]
+
+
+def test_compare_skips_documents_the_tokenizer_rejects(tmp_path):
+    corpus = _versioned_corpus(tmp_path)
+
+    def tokenizer(text):
+        if "Memory" in text:
+            raise ValueError("unsupported text")
+        return text.split()
+
+    pipeline = Pipeline(
+        chunk_size=64, overlap=8, tokenizer=tokenizer, on_error="collect"
+    )
+    result = compare(str(corpus), [Query("agents")], pipeline)
+
+    assert [e.name for e in result.baseline_errors] == ["v3/memory.md"]
+    assert [e.name for e in result.preembed_errors] == ["v3/memory.md"]
+
+
 def test_cli_compare_prints_side_by_side_table_and_json(tmp_path, capsys):
     corpus = _versioned_corpus(tmp_path)
     queries = _queries(

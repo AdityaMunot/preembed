@@ -14,7 +14,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .pipeline import Pipeline, _failed_warning, _load_documents
+from .pipeline import (
+    _DOCUMENT_ERRORS,
+    Pipeline,
+    _failed_warning,
+    _load_documents,
+)
 from .text import _token_count
 from .types import DocumentError, Tokenizer
 
@@ -203,39 +208,77 @@ def baseline_chunks(
     """Naive fixed-size windows over each raw document: no cleaning or dedupe.
 
     Windows hold ``chunk_size`` whitespace words with ``overlap`` words shared
-    between neighbors. With a tokenizer, a window holds as many words as fit in
-    ``chunk_size`` tokens, counting each word's tokens separately. A document that
-    cannot be read raises, or is skipped and appended to ``errors`` when given.
+    between neighbors. With a tokenizer, each window is the most words whose
+    joined text fits in ``chunk_size`` tokens; a word longer than that is split.
+    A document that fails raises, or is skipped and appended to ``errors``.
     """
     documents, _ = _load_documents(source)
     chunks: list[SourcedChunk] = []
     for document in documents:
         try:
-            words = document.read().split()
-        except OSError as exc:
+            windows = _windows(document.read(), chunk_size, overlap, tokenizer)
+        except _DOCUMENT_ERRORS as exc:
             if errors is None:
                 raise
             errors.append(DocumentError(document.name, type(exc).__name__, str(exc)))
             continue
-        costs = [_token_count(w, tokenizer) if tokenizer else 1 for w in words]
-        start = 0
-        while start < len(words):
-            end, used = start, 0
-            while end < len(words) and (
-                end == start or used + costs[end] <= chunk_size
-            ):
-                used += costs[end]
-                end += 1
-            chunks.append((document.name, " ".join(words[start:end])))
-            if end == len(words):
-                break
-            # Step back so about `overlap` units repeat, always moving forward.
-            back, shared = end, 0
-            while back - 1 > start and shared + costs[back - 1] <= overlap:
-                back -= 1
-                shared += costs[back]
-            start = back
+        chunks.extend((document.name, window) for window in windows)
     return chunks
+
+
+def _windows(
+    text: str, chunk_size: int, overlap: int, tokenizer: Tokenizer | None
+) -> list[str]:
+    def count(piece: str) -> int:
+        return _token_count(piece, tokenizer) if tokenizer else len(piece.split())
+
+    words = text.split()
+    if tokenizer:
+        words = [
+            part for word in words for part in _split_word(word, chunk_size, count)
+        ]
+    # Per-word costs only estimate a window; the joined text is measured below.
+    costs = [count(w) if tokenizer else 1 for w in words]
+    windows = []
+    start = 0
+    while start < len(words):
+        end, used = start, 0
+        while end < len(words) and (end == start or used + costs[end] <= chunk_size):
+            used += costs[end]
+            end += 1
+        while (
+            tokenizer
+            and end - start > 1
+            and count(" ".join(words[start:end])) > chunk_size
+        ):
+            end -= 1
+        windows.append(" ".join(words[start:end]))
+        if end == len(words):
+            break
+        # Step back so about `overlap` units repeat, always moving forward.
+        back, shared = end, 0
+        while back - 1 > start and shared + costs[back - 1] <= overlap:
+            back -= 1
+            shared += costs[back]
+        start = back
+    return windows
+
+
+def _split_word(word: str, chunk_size: int, count: Callable[[str], int]) -> list[str]:
+    """Split ``word`` into the longest prefixes that fit in ``chunk_size`` tokens."""
+    parts = []
+    while count(word) > chunk_size and len(word) > 1:
+        low, high = 1, len(word) - 1
+        while low < high:
+            middle = (low + high + 1) // 2
+            if count(word[:middle]) <= chunk_size:
+                low = middle
+            else:
+                high = middle - 1
+        parts.append(word[:low])
+        word = word[low:]
+    parts.append(word)
+    return parts
 
 
 @dataclass(slots=True)
