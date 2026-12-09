@@ -586,7 +586,8 @@ def _read_frontmatter(path: Path) -> dict[str, Any]:
     except OSError:
         return {}
     text = head.decode("utf-8", errors="replace")
-    return split_frontmatter(text, partial=len(head) == HEAD_BYTES)[0]
+    # A block that does not close within the head yields no values, like the full parser.
+    return split_frontmatter(text)[0]
 
 
 def _effective_time(

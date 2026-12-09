@@ -115,3 +115,55 @@ def test_stream_strips_frontmatter_and_ranks_by_it(tmp_path: Path):
     )
     chunks = [c for batch in batches for c in batch.chunks]
     assert len(chunks) == 1 and "updated" not in chunks[0] and "Version b" in chunks[0]
+
+
+def _parsed(tmp_path: Path, block: str) -> dict:
+    (tmp_path / "a.md").write_text(f"{block}\n{BODY}")
+    (tmp_path / "b.md").write_text(BODY)
+    seen: list[DocumentInfo] = []
+
+    def keep(info: DocumentInfo) -> int:
+        seen.append(info)
+        return 0
+
+    Pipeline(keep=keep).run(str(tmp_path))
+    return next(info.frontmatter for info in seen if info.name == "a.md")
+
+
+def test_url_in_block_is_not_a_key(tmp_path: Path):
+    values = _parsed(tmp_path, "---\ntitle: Setup\nhttps://example.com\n---")
+    assert values == {"title": "Setup"}
+    assert "https" not in _parsed(tmp_path, "---\nlink: https://example.com\n---")
+
+
+def test_toml_tables_do_not_leak_into_root(tmp_path: Path):
+    values = _parsed(
+        tmp_path, '+++\ndate = "2024-01-01"\n[params]\ndate = "2030-01-01"\n+++'
+    )
+    assert values["date"] == "2024-01-01"
+    assert "2030-01-01" in values["params"]
+
+
+def test_toml_indented_assignments(tmp_path: Path):
+    values = _parsed(tmp_path, '+++\n  title = "A"\n\tdraft = true\n+++')
+    assert values == {"title": "A", "draft": "true"}
+
+
+def test_trailing_comments_are_stripped_outside_quotes(tmp_path: Path):
+    values = _parsed(
+        tmp_path,
+        '---\nupdated: "2025-01-05" # c\nname: x # c\ntag: "a # b"\n'
+        "list: [a, 'b'] # c\n---",
+    )
+    assert values == {
+        "updated": "2025-01-05",
+        "name": "x",
+        "tag": "a # b",
+        "list": ["a", "b"],
+    }
+
+
+def test_frontmatter_unclosed_within_head_gives_no_values(tmp_path: Path):
+    padding = "\n".join(f"key{i}: value" for i in range(1500))
+    values = _parsed(tmp_path, f"---\nupdated: 2025-01-05\n{padding}\n---")
+    assert values == {}
