@@ -1048,7 +1048,8 @@ def _whole_record_overlap(
 
     Overlap within one record (split because it exceeds chunk_size) is kept. With
     ``fits`` (token mode), a trimmed start that tokenizes over budget moves on to
-    later record starts, and finally to no overlap.
+    later record starts, then to no overlap; if none fits, the chunker's original
+    span (already within budget) is kept.
     """
     starts = [0] + [match.end() for match in _RECORD_BREAK.finditer(text)]
     result = [spans[0]] if spans else []
@@ -1061,15 +1062,16 @@ def _whole_record_overlap(
         # following - 1 == record: overlap and new content share one oversized record.
         if start < previous_end and starts[record] != start and following - 1 != record:
             candidates = [*starts[record + 1 : following], content]
-            start = candidates[0]
-            if fits is not None:
+            if fits is None:
+                start = candidates[0]
+            else:
                 start = next(
                     (
                         candidate
                         for candidate in candidates
                         if fits(text[candidate:end], text[candidate:previous_end])
                     ),
-                    content,
+                    start,
                 )
         result.append((start, end))
     return result

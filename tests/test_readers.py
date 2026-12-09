@@ -285,3 +285,17 @@ def test_fence_like_field_names_do_not_split_records(tmp_path, suffix, clean):
     assert result.chunks[0].startswith("name: Bob\n\\")
     assert result.chunks[1].startswith("name: Alice")
     assert all(meta.code_language is None for meta in result.chunk_metadata)
+
+
+def test_record_overlap_keeps_original_span_when_no_trim_fits(tmp_path):
+    data = [{"x": "a b"}, {"q": "c"}]
+    (tmp_path / "items.json").write_text(json.dumps(data), encoding="utf-8")
+    tokenizer = _StartSensitiveTokenizer()
+
+    result = Pipeline(chunk_size=7, overlap=2, tokenizer=tokenizer, dedupe=False).run(
+        str(tmp_path)
+    )
+
+    # "q: c" alone costs 9 tokens, so the chunker's own in-budget span stays.
+    assert result.chunks == ["x: a b", "b\n\nq: c"]
+    assert all(len(tokenizer(chunk)) <= 7 for chunk in result.chunks)
