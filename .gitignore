@@ -32,3 +32,7 @@ benchmarks/.corpus/
 .github/research/
 
 benchmarks/.cache/
+
+# MkDocs build output
+site/
+examples/tutorial_chunks.jsonl

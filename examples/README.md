@@ -25,3 +25,7 @@ preembed export examples/sample_corpus -o chunks.jsonl --min-score 0.5
 python examples/quickstart.py                 # bundled corpus
 python examples/quickstart.py path/to/docs    # your own corpus
 ```
+
+## Notebook
+
+`tutorial.ipynb` walks through a full run on `sample_corpus/`: stats, duplicates, scores, word vs semantic chunking, a scoring preset, JSONL export, and a before/after retrieval comparison.

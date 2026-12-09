@@ -22,6 +22,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Pipeline(frontmatter="strip" | "keep")` and `--frontmatter`: leading YAML (`---`) or TOML (`+++`) frontmatter is removed before cleaning by default, so chunks no longer start with metadata. Parsed values are exposed as `DocumentInfo.frontmatter` for `keep` and `group` functions. Chunk offsets still index the cleaned text. Use `"keep"` for the old behavior.
 - `Chunk.code_language` and `ChunkMetadata.code_language` (also in `preembed export` records): the language of the fenced code block a chunk starts inside, so pieces from the middle of a split code block keep it. Chunk text and boundaries are unchanged.
 - `docs/API_STABILITY.md` (stable vs experimental public names, deprecation policy, what counts as breaking) and `docs/MIGRATING.md` (upgrade notes per release).
+- Documentation site at https://adityamunot.github.io/preembed/ (MkDocs Material, API reference from docstrings) and an end-to-end tutorial notebook, `examples/tutorial.ipynb`.
 - `benchmarks/scale.py` measures throughput, peak memory and chunk quality of `run()` and `stream()` on 1 GB+ corpora.
 
 ### Changed

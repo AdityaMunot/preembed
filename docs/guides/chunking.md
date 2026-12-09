@@ -1,0 +1,59 @@
+# Chunking
+
+Chunks are exact slices of the cleaned text, with offsets (`Chunk.start_offset`, `Chunk.end_offset`). The chunker splits on headings, code fences, and paragraphs without exceeding `chunk_size`, and repeats about `overlap` units between neighbors. `overlap` must be smaller than `chunk_size`.
+
+Oversized code blocks split between lines with their fences attached; pieces from inside a block carry its language in `Chunk.code_language`.
+
+There are three ways to measure `chunk_size`:
+
+| Mode | Unit | Python | CLI |
+|---|---|---|---|
+| `word` (default) | whitespace-separated words | `Pipeline(chunk_mode="word")`, `chunk_text(text, mode="word")` | `--chunk-mode word` |
+| `semantic` | words, split at paragraph then sentence boundaries | `Pipeline(chunk_mode="semantic")`, `chunk_text(text, mode="semantic")` | `--chunk-mode semantic` |
+| token | tokens of your tokenizer | `Pipeline(tokenizer=...)`, `chunk_text(text, mode="token", tokenizer=...)` | `--tokenizer tiktoken:cl100k_base` |
+
+## Word mode
+
+Packs words up to `chunk_size`, preferring structural boundaries. A paragraph larger than the budget is cut between words, which can split a sentence.
+
+## Semantic mode
+
+Keeps paragraphs whole when they fit; otherwise splits at sentence ends (not after abbreviations such as "e.g." or "Dr.", nor inside decimals), then at whitespace, and packs the units greedily up to `chunk_size` words. Overlap repeats whole trailing sentences or paragraphs when they fit in `overlap`. A sentence longer than `chunk_size` falls back to word units, so chunks cut from it, and the overlap after them, can hold part of a sentence.
+
+```python
+from preembed import chunk_text
+
+text = (
+    "Tokens expire after one day. Dr. Lee rotates them weekly, e.g. on Mondays. "
+    "Revoked tokens cannot be restored."
+)
+
+chunk_text(text, chunk_size=10, overlap=0)
+# ['Tokens expire after one day. Dr. Lee rotates them weekly,',
+#  'e.g. on Mondays. Revoked tokens cannot be restored.']
+
+chunk_text(text, chunk_size=10, overlap=0, mode="semantic")
+# ['Tokens expire after one day.',
+#  'Dr. Lee rotates them weekly, e.g. on Mondays.',
+#  'Revoked tokens cannot be restored.']
+```
+
+Semantic mode measures in words and cannot be combined with a tokenizer (`ValueError`).
+
+## Token mode
+
+Pass any callable that returns a sequence of tokens. Every chunk is verified to fit the token budget, and `Chunk.tokens` reports real token counts:
+
+```python
+import tiktoken
+from preembed import Pipeline
+
+encoding = tiktoken.get_encoding("cl100k_base")
+result = Pipeline(chunk_size=512, overlap=64, tokenizer=encoding.encode_ordinary).run("docs/")
+```
+
+On the CLI, `--tokenizer tiktoken:cl100k_base` does the same (requires `pip install tiktoken`). A tokenizer that also implements `token_spans(text)` (see `OffsetTokenizer`) lets the chunker tokenize each document once instead of re-tokenizing candidate chunks.
+
+## Offsets without copies
+
+`chunk_spans()` takes the same arguments as `chunk_text()` and returns `(start, end)` offsets instead of strings.

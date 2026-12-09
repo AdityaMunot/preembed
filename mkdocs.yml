@@ -1,0 +1,77 @@
+site_name: preembed
+site_description: Clean, chunk, deduplicate, and score documents before embedding.
+site_url: https://adityamunot.github.io/preembed/
+repo_url: https://github.com/AdityaMunot/preembed
+repo_name: AdityaMunot/preembed
+edit_uri: edit/main/docs/
+exclude_docs: requirements.txt
+
+theme:
+  name: material
+  features:
+    - content.code.copy
+    - navigation.sections
+    - navigation.top
+    - search.suggest
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [python]
+          options:
+            show_root_heading: true
+            show_source: false
+            show_if_no_docstring: true
+            members_order: source
+            separate_signature: true
+            show_signature_annotations: true
+            filters: ["!^_"]
+            heading_level: 3
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.snippets:
+      check_paths: true
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Guides:
+      - Cleaning: guides/cleaning.md
+      - Chunking: guides/chunking.md
+      - Deduplication: guides/dedupe.md
+      - Scoring: guides/scoring.md
+      - File readers and errors: guides/readers.md
+      - Observability: guides/observability.md
+      - Comparing retrieval: guides/compare.md
+      - Large corpora: guides/streaming.md
+      - Parallel and async: guides/parallel.md
+      - Configuration files: guides/configuration.md
+      - LangChain and LlamaIndex: integrations.md
+  - Reference:
+      - Python API: reference/api.md
+      - Command line: reference/cli.md
+      - API stability: API_STABILITY.md
+      - Migrating: MIGRATING.md
+  - Benchmarks: benchmarks.md
+  - Security: security.md

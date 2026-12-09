@@ -24,6 +24,8 @@ pip install preembed
 
 Wheels are published for CPython 3.10-3.14 on Linux, macOS, and Windows. To try it without installing, run `uvx preembed check path/to/docs`.
 
+Documentation: [adityamunot.github.io/preembed](https://adityamunot.github.io/preembed/). Tutorial notebook: [examples/tutorial.ipynb](https://github.com/AdityaMunot/preembed/blob/main/examples/tutorial.ipynb).
+
 ## Command line
 
 ```bash

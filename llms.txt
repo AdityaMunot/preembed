@@ -23,6 +23,7 @@ CLI: `preembed check SOURCE` prints a quality summary and exits 0 (pass), 1 (thr
 
 ## Docs
 
+- [Documentation site](https://adityamunot.github.io/preembed/): guides for every stage, Python API and CLI reference
 - [README](https://github.com/AdityaMunot/preembed/blob/main/README.md): install, CLI, Python API, versioned sources, configuration
 - [Integrations](https://github.com/AdityaMunot/preembed/blob/main/docs/integrations.md): LangChain and LlamaIndex adapters
 - [Benchmarks](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md): speed and quality against common alternatives, synthetic and real corpora
@@ -30,5 +31,5 @@ CLI: `preembed check SOURCE` prints a quality summary and exits 0 (pass), 1 (thr
 
 ## Optional
 
-- [Examples](https://github.com/AdityaMunot/preembed/tree/main/examples): a small messy corpus and a quickstart script
+- [Examples](https://github.com/AdityaMunot/preembed/tree/main/examples): a small messy corpus, a quickstart script, and a tutorial notebook
 - [PyPI](https://pypi.org/project/preembed/)
