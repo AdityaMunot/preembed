@@ -107,6 +107,8 @@ chunks = dedupe_chunks(chunk_text(text, chunk_size=512, overlap=64))
 scored = score_chunks(chunks)
 ```
 
+`Pipeline(max_workers=4)` (`--workers 4`) reads, cleans and chunks documents in parallel threads; output, warnings, errors, logs and progress calls are the same as with one worker, and dedupe and scoring stay sequential. Readers and tokenizers must then be thread-safe. `await pipeline.arun(source)` and `async for result in pipeline.astream(source)` run `run()` and `stream()` in a worker thread so the event loop keeps going.
+
 `result.metrics` reports seconds spent in load, clean, chunk, dedupe and score, the dedupe removal rate, and chunk sizes in characters (min, p50, p95, max); each `stream()` result covers its batch. A `progress` callback that accepts `elapsed` and `remaining` keyword arguments also gets elapsed seconds and an estimate of the seconds left; `preembed.progress.tqdm_progress()` draws a bar (`pip install "preembed[progress]"`). Skipped, superseded and failed documents and removed duplicates are logged to the `preembed` logger with structured `extra` fields (`event`, `document`, `kept_document`, ...); nothing is printed unless you configure logging. On the CLI, `-v` logs to stderr and `-vv` also logs each removed duplicate.
 
 ## Versioned and duplicated sources

@@ -122,6 +122,7 @@ Every recipe chunks at 512 `cl100k_base` tokens with 64 overlap. *Redundant* mea
 python benchmarks/scale.py --size-mb 100 --modes run,stream,stream-nodedupe
 python benchmarks/scale.py --size-mb 1024 --modes stream
 python benchmarks/scale.py --synthetic --size-mb 1024 --duplicate-rate 0.15
+python benchmarks/scale.py --synthetic --size-mb 100 --workers 4
 ```
 
 Measured on an Apple M5 Pro (24 GB), macOS 27.2.1, CPython 3.12.2, default `Pipeline()` (512 words, overlap 64, dedupe and scoring on), `batch_size=50`. `stream-nodedupe` is `stream()` with `dedupe=False`, the floor without the dedupe index. One run each; the Python peak column comes from a separate `--tracemalloc` run.
@@ -142,6 +143,17 @@ Measured on an Apple M5 Pro (24 GB), macOS 27.2.1, CPython 3.12.2, default `Pipe
 | | `stream`, no dedupe | 38.8 | 26.4 | 254 | | 314,551 | 0 |
 
 `run` and `stream` keep identical chunks. Quality barely moves with scale: on 100 MB of WikiText, 54,381 of 54,792 kept chunks score at least 0.8 and 1 scores below 0.5; at 1 GB, 276,107 of 277,736 score at least 0.8 and 3 below 0.5. Without dedupe, 58 chunks of the 1 GB corpus score below 0.5, since dedupe also drops repeated low-quality chunks. All but one synthetic chunk score at least 0.8. Every result file also has the full score histogram and the RSS curve after each batch.
+
+**Parallel documents (`--workers`, `Pipeline(max_workers=N)`).** Threads overlap reading, cleaning and chunking (the native calls release the GIL); dedupe and scoring stay sequential. On the 100 MB synthetic corpus, same machine, one run each:
+
+| workers | `run` seconds | `stream` seconds | read + clean + chunk phase of `run` (seconds) |
+|---:|---:|---:|---:|
+| 1 | 5.1 | 5.6 | 1.59 |
+| 2 | 4.8 | 5.1 | 0.97 |
+| 4 | 4.6 | 4.9 | 0.90 |
+| 8 | 4.9 | 5.2 | 1.01 |
+
+The per-document phase gets about 1.8x faster, but here dedupe and scoring take about two thirds of the run, so end to end gains 10 to 15%. Python-side work per document (file opens, code-block scan, metadata) still holds the GIL, so more than 4 threads do not help. Output is identical for every worker count.
 
 **Where the memory goes.**
 

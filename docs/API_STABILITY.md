@@ -10,7 +10,7 @@ preembed's public API is the names in `preembed.__all__`, the names in the `__al
 
 | Name | Status | Since | Notes |
 |---|---|---|---|
-| `Pipeline` | stable | 0.1.0 | `run()`, `stream()`, and the `clean`, `chunk_size`, `overlap`, `dedupe`, `score`, `tokenizer` fields. The `keep`, `group`, `on_error`, `score_config`, and `frontmatter` fields and the `to_config()`, `from_config()`, and `save_config()` methods are experimental. |
+| `Pipeline` | stable | 0.1.0 | `run()`, `stream()`, and the `clean`, `chunk_size`, `overlap`, `dedupe`, `score`, `tokenizer` fields. The `keep`, `group`, `on_error`, `score_config`, `frontmatter`, and `max_workers` fields and the `to_config()`, `from_config()`, `save_config()`, `arun()`, and `astream()` methods are experimental. |
 | `PipelineResult` | stable | 0.1.0 | `duplicates`, `superseded`, `errors`, and `metrics` are experimental. |
 | `PipelineStats` | stable | 0.1.0 | |
 | `PipelineMetrics` | experimental | Unreleased | Per-stage timings and chunk size distribution. |

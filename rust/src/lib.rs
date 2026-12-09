@@ -11,23 +11,23 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 #[pyfunction]
-fn normalize_whitespace(text: &str) -> String {
-    clean::normalize_whitespace(text)
+fn normalize_whitespace(py: Python<'_>, text: &str) -> String {
+    py.detach(|| clean::normalize_whitespace(text))
 }
 
 #[pyfunction]
-fn clean_text(text: &str) -> String {
-    clean::clean_text(text)
+fn clean_text(py: Python<'_>, text: &str) -> String {
+    py.detach(|| clean::clean_text(text))
 }
 
 #[pyfunction]
-fn normalize_structure(text: &str) -> String {
-    clean::normalize_structure(text)
+fn normalize_structure(py: Python<'_>, text: &str) -> String {
+    py.detach(|| clean::normalize_structure(text))
 }
 
 #[pyfunction]
-fn clean_text_structured(text: &str) -> String {
-    clean::clean_text_structured(text)
+fn clean_text_structured(py: Python<'_>, text: &str) -> String {
+    py.detach(|| clean::clean_text_structured(text))
 }
 
 fn validate_chunk_config(chunk_size: usize, overlap: usize) -> PyResult<()> {
@@ -51,6 +51,7 @@ fn validate_chunk_config(chunk_size: usize, overlap: usize) -> PyResult<()> {
 #[pyfunction]
 #[pyo3(signature = (text, chunk_size, overlap, preserve_headings, semantic=false))]
 fn chunk_text(
+    py: Python<'_>,
     text: &str,
     chunk_size: usize,
     overlap: usize,
@@ -63,13 +64,14 @@ fn chunk_text(
     } else {
         chunk::chunk_text
     };
-    Ok(chunker(text, chunk_size, overlap, preserve_headings))
+    Ok(py.detach(|| chunker(text, chunk_size, overlap, preserve_headings)))
 }
 
 /// Chunk boundaries as Python (code point) offsets into `text`.
 #[pyfunction]
 #[pyo3(signature = (text, chunk_size, overlap, preserve_headings, semantic=false))]
 fn chunk_text_spans(
+    py: Python<'_>,
     text: &str,
     chunk_size: usize,
     overlap: usize,
@@ -82,9 +84,12 @@ fn chunk_text_spans(
     } else {
         chunk::chunk_spans
     };
-    let spans = chunker(text, chunk_size, overlap, preserve_headings);
+    Ok(py.detach(|| code_point_spans(text, chunker(text, chunk_size, overlap, preserve_headings))))
+}
+
+fn code_point_spans(text: &str, spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     if text.is_ascii() {
-        return Ok(spans);
+        return spans;
     }
     // Map byte offsets to code point offsets in one forward pass; span starts and ends
     // are both non-decreasing.
@@ -106,10 +111,10 @@ fn chunk_text_spans(
             next.next();
         }
     }
-    Ok(spans
+    spans
         .into_iter()
         .map(|(start, end)| (code_points[&start], code_points[&end]))
-        .collect())
+        .collect()
 }
 
 #[pyfunction]
@@ -128,15 +133,17 @@ fn dedupe_chunks(
         }
         .into());
     }
-    let result = dedupe::dedupe_chunks_with_config(
-        &chunks,
-        dedupe::DedupeConfig {
-            near_duplicate_threshold,
-            exact,
-            normalized,
-            near_duplicates,
-        },
-    );
+    let result = py.detach(|| {
+        dedupe::dedupe_chunks_with_config(
+            &chunks,
+            dedupe::DedupeConfig {
+                near_duplicate_threshold,
+                exact,
+                normalized,
+                near_duplicates,
+            },
+        )
+    });
     let output = PyDict::new(py);
 
     output.set_item("retained_chunks", result.retained_chunks)?;
@@ -268,7 +275,8 @@ fn score_chunks(
     let output = PyList::empty(py);
     let config = config.map(score::ScoreConfig::from).unwrap_or_default();
 
-    for scored in score::score_chunks_with(&chunks, &config) {
+    let scored_chunks = py.detach(|| score::score_chunks_with(&chunks, &config));
+    for scored in scored_chunks {
         let item = PyDict::new(py);
         item.set_item("text", scored.text)?;
         item.set_item("tokens", scored.tokens)?;
@@ -310,8 +318,8 @@ impl CleanRuleSet {
         Ok(Self { rules })
     }
 
-    fn apply(&self, text: &str) -> String {
-        rules::apply_clean_rules(text, &self.rules)
+    fn apply(&self, py: Python<'_>, text: &str) -> String {
+        py.detach(|| rules::apply_clean_rules(text, &self.rules))
     }
 }
 
@@ -411,7 +419,7 @@ fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_text, normalize_whitespace};
+    use crate::clean::{clean_text, normalize_whitespace};
     use crate::{chunk, dedupe, score};
 
     #[test]

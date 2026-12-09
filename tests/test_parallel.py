@@ -1,0 +1,179 @@
+import asyncio
+import logging
+import threading
+import time
+from dataclasses import replace
+
+import pytest
+from preembed import Pipeline, PipelineResult
+from preembed.cli import main
+
+TEXT = "Vector databases store embeddings for semantic search. " * 30
+BAD = "d3.md"
+
+
+def _corpus(root):
+    root.mkdir(exist_ok=True)
+    for i in range(8):
+        words = " ".join(f"topic{i}word{j}" for j in range(120))
+        (root / f"d{i}.md").write_text(f"Document {i}. {words}")
+    # Exact copies of d1 in later documents, so dedupe crosses documents and batches.
+    (root / "d5.md").write_text((root / "d1.md").read_text())
+    (root / "d7.md").write_text((root / "d1.md").read_text())
+    (root / "notes.bin").write_bytes(b"\x00")
+    return str(root)
+
+
+def _slow_reader(path):
+    # Later documents finish first, so completion order differs from input order.
+    time.sleep(0.002 * (9 - int(path.stem[1:])))
+    if path.name == BAD:
+        raise PermissionError(13, "Permission denied")
+    return path.read_text()
+
+
+def _pipeline(**kwargs):
+    return Pipeline(
+        chunk_size=40,
+        overlap=5,
+        on_error="collect",
+        readers={".md": _slow_reader},
+        **kwargs,
+    )
+
+
+def _comparable(result: PipelineResult) -> PipelineResult:
+    # Timings vary run to run; everything else must match exactly.
+    metrics = replace(
+        result.metrics,
+        load_seconds=0.0,
+        clean_seconds=0.0,
+        chunk_seconds=0.0,
+        dedupe_seconds=0.0,
+        score_seconds=0.0,
+    )
+    return replace(result, metrics=metrics)
+
+
+def _log_lines(caplog):
+    # The summary record reports timings, which vary run to run.
+    return [
+        (r.levelno, r.getMessage())
+        for r in caplog.records
+        if getattr(r, "event", None) != "pipeline_finished"
+    ]
+
+
+def test_parallel_run_matches_sequential(tmp_path, caplog):
+    source = _corpus(tmp_path)
+    caplog.set_level(logging.DEBUG, logger="preembed")
+    expected = _comparable(_pipeline().run(source))
+    sequential_logs = _log_lines(caplog)
+
+    for _ in range(3):
+        caplog.clear()
+        assert _comparable(_pipeline(max_workers=4).run(source)) == expected
+        assert _log_lines(caplog) == sequential_logs
+    assert expected.duplicates and expected.errors
+    assert any(w.startswith("skipped_unsupported_files") for w in expected.warnings)
+    assert any(w.startswith("skipped_failed_documents") for w in expected.warnings)
+
+
+def test_parallel_stream_matches_sequential(tmp_path):
+    source = _corpus(tmp_path)
+    expected = [_comparable(r) for r in _pipeline().stream(source, batch_size=3)]
+
+    for _ in range(3):
+        results = _pipeline(max_workers=3).stream(source, batch_size=3)
+        assert [_comparable(r) for r in results] == expected
+    removed = {d.removed.source_document for r in expected for d in r.duplicates}
+    assert removed == {"d5.md", "d7.md"}
+    assert [e.name for r in expected for e in r.errors] == [BAD]
+
+
+def test_parallel_progress_is_ordered_on_calling_thread(tmp_path):
+    source = _corpus(tmp_path)
+    calls = []
+
+    def progress(stage, current, total):
+        calls.append((threading.current_thread(), stage, current, total))
+
+    _pipeline().run(source, progress=progress)
+    sequential = [call[1:] for call in calls]
+    calls.clear()
+    _pipeline(max_workers=4).run(source, progress=progress)
+
+    assert [call[1:] for call in calls] == sequential
+    assert {call[0] for call in calls} == {threading.current_thread()}
+
+
+def test_parallel_raise_reports_first_failing_document(tmp_path):
+    source = _corpus(tmp_path)
+    with pytest.raises(PermissionError):
+        Pipeline(readers={".md": _slow_reader}, max_workers=4).run(source)
+
+
+def test_workers_process_documents_concurrently(tmp_path):
+    for name in ("a.md", "b.md"):
+        (tmp_path / name).write_text(f"{name} {TEXT}")
+    # Both reads must be in flight at once to pass the barrier.
+    barrier = threading.Barrier(2, timeout=5)
+
+    def read(path):
+        barrier.wait()
+        return path.read_text()
+
+    result = Pipeline(readers={".md": read}, max_workers=2).run(str(tmp_path))
+    assert {m.source_document for m in result.chunk_metadata} == {"a.md", "b.md"}
+
+
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [(0, ValueError), (-2, ValueError), (2.0, TypeError), (True, TypeError)],
+)
+def test_invalid_max_workers_is_rejected(value, error):
+    with pytest.raises(error, match="max_workers"):
+        Pipeline(max_workers=value).run("text")
+
+
+def test_cli_workers_flag(tmp_path):
+    source = _corpus(tmp_path / "docs")
+    outputs = [tmp_path / "one.jsonl", tmp_path / "four.jsonl"]
+    assert main(["export", source, "--output", str(outputs[0])]) == 0
+    assert main(["export", source, "--output", str(outputs[1]), "--workers", "4"]) == 0
+    assert outputs[0].read_text() == outputs[1].read_text()
+    assert main(["export", source, "--workers", "0"]) == 2
+
+
+def test_arun_does_not_block_event_loop(tmp_path):
+    (tmp_path / "a.md").write_text(TEXT)
+    ticked = threading.Event()
+
+    def read(path):
+        # Only an event loop that keeps running while arun works can set this.
+        assert ticked.wait(5)
+        return path.read_text()
+
+    pipeline = Pipeline(readers={".md": read})
+
+    async def tick():
+        await asyncio.sleep(0)
+        ticked.set()
+
+    async def main_coroutine():
+        return await asyncio.gather(pipeline.arun(str(tmp_path)), tick())
+
+    result, _ = asyncio.run(main_coroutine())
+    assert _comparable(result) == _comparable(pipeline.run(str(tmp_path)))
+
+
+def test_astream_matches_stream(tmp_path):
+    source = _corpus(tmp_path)
+    pipeline = _pipeline(max_workers=2)
+
+    async def collect():
+        return [r async for r in pipeline.astream(source, batch_size=3)]
+
+    results = asyncio.run(collect())
+    expected = list(pipeline.stream(source, batch_size=3))
+    assert [_comparable(r) for r in results] == [_comparable(r) for r in expected]

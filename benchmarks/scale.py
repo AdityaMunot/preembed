@@ -10,6 +10,7 @@ and log documents offline with a controlled duplicate rate instead.
     python benchmarks/scale.py --size-mb 100
     python benchmarks/scale.py --size-mb 1024 --modes stream
     python benchmarks/scale.py --synthetic --size-mb 1024 --duplicate-rate 0.15
+    python benchmarks/scale.py --synthetic --size-mb 100 --workers 8
 
 Results print as a markdown table and are written to ``benchmarks/results/``.
 """
@@ -206,7 +207,12 @@ class _Summary:
 
 
 def measure(
-    folder: Path, mode: str, batch_size: int, trace: bool, total_bytes: int
+    folder: Path,
+    mode: str,
+    batch_size: int,
+    trace: bool,
+    total_bytes: int,
+    workers: int = 1,
 ) -> dict[str, Any]:
     from preembed import Pipeline
     from preembed.pipeline import _list_folder
@@ -218,7 +224,7 @@ def measure(
     baseline = peak_rss_bytes()
     if trace:
         tracemalloc.start()
-    pipeline = Pipeline(dedupe=mode != "stream-nodedupe")
+    pipeline = Pipeline(dedupe=mode != "stream-nodedupe", max_workers=workers)
     summary = _Summary()
     # (MB read so far, peak RSS MB) after each stream batch.
     growth: list[tuple[float, float]] = []
@@ -235,7 +241,7 @@ def measure(
     traced_peak = tracemalloc.get_traced_memory()[1] if trace else None
     produced = summary.chunks + summary.duplicates
     return {
-        "mode": mode,
+        "mode": mode if workers == 1 else f"{mode} ({workers} workers)",
         "seconds": round(seconds, 2),
         "mb_per_s": round(total_bytes / MB / seconds, 1),
         "baseline_rss_mb": round(baseline / MB),
@@ -317,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=1337)
     parser.add_argument("--modes", default="run,stream")
     parser.add_argument("--batch-size", type=int, default=50)
+    parser.add_argument("--workers", type=int, default=1, help="Pipeline max_workers")
     parser.add_argument(
         "--tracemalloc",
         action="store_true",
@@ -324,6 +331,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.workers < 1:
+        parser.error("--workers must be at least 1")
     if args.size_mb <= 0:
         parser.error("--size-mb must be positive")
     if not 0 <= args.duplicate_rate < 1:
@@ -335,7 +344,12 @@ def main(argv: list[str] | None = None) -> int:
     folder, corpus = build_corpus(args)
     if args.worker:
         result = measure(
-            folder, args.worker, args.batch_size, args.tracemalloc, corpus["bytes"]
+            folder,
+            args.worker,
+            args.batch_size,
+            args.tracemalloc,
+            corpus["bytes"],
+            args.workers,
         )
         print(json.dumps(result))
         return 0

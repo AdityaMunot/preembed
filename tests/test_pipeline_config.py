@@ -22,6 +22,7 @@ def _custom() -> Pipeline:
         on_error="collect",
         frontmatter="keep",
         chunk_mode="semantic",
+        max_workers=4,
         score_config=ScoreConfig.code().with_extra_boilerplate(["sponsored"]),
     )
 
@@ -129,6 +130,19 @@ def test_cli_config_dump_applies_only_given_flags(tmp_path, capsys):
     assert Pipeline.from_config(out) == Pipeline(chunk_size=80)
 
 
+def test_cli_workers_overrides_config_only_when_given(tmp_path, capsys):
+    base = tmp_path / "base.json"
+    Pipeline(max_workers=2).save_config(base)
+
+    assert main(["config", "dump", "--config", str(base)]) == 0
+    kept = json.loads(capsys.readouterr().out)
+    assert main(["config", "dump", "--config", str(base), "--workers", "3"]) == 0
+    overridden = json.loads(capsys.readouterr().out)
+
+    assert kept["max_workers"] == 2
+    assert overridden["max_workers"] == 3
+
+
 def test_cli_export_uses_config_and_flags_override_it(tmp_path):
     doc = tmp_path / "doc.md"
     doc.write_text(" ".join([PROSE] * 4), encoding="utf-8")
@@ -176,6 +190,7 @@ def test_cli_check_scores_even_when_config_disables_scoring(tmp_path, capsys):
         ({"score": 1}, "score must be a boolean"),
         ({"chunk_size": 100.5}, "chunk_size must be an integer"),
         ({"overlap": True}, "overlap must be an integer"),
+        ({"max_workers": "4"}, "max_workers must be an integer"),
     ],
 )
 def test_from_config_rejects_wrong_primitive_types(config, message):
