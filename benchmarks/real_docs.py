@@ -20,24 +20,22 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import math
 import re
 import shutil
 import sys
 import tempfile
 import time
-from collections import Counter, defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+from preembed.compare import BM25, redundant_flags, shingles
 
 Chunks = list[tuple[str, str]]  # (relative source path, chunk text)
 # A recipe, plus the recipe whose output (and time) it builds on.
 Recipe = tuple[Callable[[], Chunks], str | None]
 
-_WORD = re.compile(r"\w+")
 _DESCRIPTION = re.compile(r"^description:\s*[\"']?(.+?)[\"']?\s*$", re.M)
-_REDUNDANT_JACCARD = 0.8
 
 
 def load_docs(root: Path, lang: str) -> list[tuple[str, str]]:
@@ -62,11 +60,6 @@ def load_docs(root: Path, lang: str) -> list[tuple[str, str]]:
 def page_of(path: str) -> str:
     """Page identity without the version and language folders."""
     return path.split("/", 2)[2]
-
-
-def shingles(text: str, n: int = 5) -> set[str]:
-    words = text.lower().split()
-    return {" ".join(words[i : i + n]) for i in range(max(1, len(words) - n + 1))}
 
 
 def exact_content_dedupe(chunks: Chunks) -> Chunks:
@@ -200,34 +193,10 @@ def build_recipes(
     return recipes
 
 
-class BM25:
-    def __init__(self, chunks: Chunks, k1: float = 1.5, b: float = 0.75) -> None:
-        self.postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
-        lengths = []
-        for i, (_, text) in enumerate(chunks):
-            counts = Counter(_WORD.findall(text.lower()))
-            lengths.append(sum(counts.values()))
-            for term, tf in counts.items():
-                self.postings[term].append((i, tf))
-        self.lengths = lengths
-        self.avg = sum(lengths) / len(lengths) if lengths else 1.0
-        self.n, self.k1, self.b = len(chunks), k1, b
-
-    def top(self, query: str, k: int) -> list[int]:
-        scores: dict[int, float] = defaultdict(float)
-        for term in set(_WORD.findall(query.lower())):
-            postings = self.postings.get(term, [])
-            idf = math.log(1 + (self.n - len(postings) + 0.5) / (len(postings) + 0.5))
-            for i, tf in postings:
-                norm = 1 - self.b + self.b * self.lengths[i] / self.avg
-                scores[i] += idf * tf * (self.k1 + 1) / (tf + self.k1 * norm)
-        return sorted(scores, key=lambda i: (-scores[i], i))[:k]
-
-
 def retrieval_metrics(
     chunks: Chunks, queries: list[tuple[str, str]], k: int
 ) -> dict[str, float]:
-    index = BM25(chunks)
+    index = BM25([text for _, text in chunks])
     hits = redundant = distinct = returned = 0
     for query, gold in queries:
         top = index.top(query, k)
@@ -235,14 +204,7 @@ def retrieval_metrics(
         pages = [page_of(chunks[i][0]) for i in top]
         hits += gold in pages
         distinct += len(set(pages))
-        seen: list[set[str]] = []
-        for i in top:
-            sh = shingles(chunks[i][1])
-            redundant += any(
-                len(sh & other) / len(sh | other) >= _REDUNDANT_JACCARD
-                for other in seen
-            )
-            seen.append(sh)
+        redundant += sum(redundant_flags([chunks[i][1] for i in top]))
     n = max(1, len(queries))
     return {
         "hit_at_k": hits / n,

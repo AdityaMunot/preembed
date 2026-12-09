@@ -15,6 +15,8 @@ from collections.abc import Callable
 from typing import Any
 
 from . import __version__
+from .compare import compare as compare_retrieval
+from .compare import load_queries
 from .pipeline import KEEP_POLICIES, KeepPolicy, Pipeline, _is_supported_text_file
 from .types import Chunk, DuplicateInfo, PipelineResult, ScoreConfig, Tokenizer
 
@@ -224,6 +226,36 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="drop chunks scoring below this (default: keep all)",
     )
+
+    compare = subparsers.add_parser(
+        "compare",
+        help="compare BM25 retrieval on naive chunks vs preembed chunks",
+        description=(
+            "Retrieve the top-k chunks for each query with BM25, once over naive "
+            "fixed-size chunks of the raw files (no cleaning or dedupe) and once "
+            "over the configured pipeline's chunks, and report both side by side."
+        ),
+    )
+    _add_pipeline_args(compare)
+    compare.add_argument(
+        "--queries",
+        metavar="PATH",
+        required=True,
+        help=(
+            'JSONL file, one {"query": "...", "relevant": ["..."]} per line; a '
+            "result is relevant when an entry is its source path (or ends it, e.g. "
+            "agents.md for v2/agents.md) or occurs in its text (case-insensitive). "
+            "Omit relevant for redundancy-only queries"
+        ),
+    )
+    compare.add_argument(
+        "--top-k",
+        type=_positive_int,
+        metavar="K",
+        default=5,
+        help="results retrieved per query (default: 5)",
+    )
+    compare.add_argument("--json", action="store_true", help="print JSON")
     return parser
 
 
@@ -262,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
         chunk_size=args.chunk_size,
         overlap=args.overlap,
         dedupe=not args.no_dedupe,
-        score=True,
+        score=args.command != "compare",
         tokenizer=tokenizer,
         keep=keep,
         group=group,
@@ -281,6 +313,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "check":
             return _run_check(args, pipeline)
+        if args.command == "compare":
+            return _run_compare(args, pipeline)
         return _run_export(args, pipeline)
     except (OSError, ValueError) as exc:
         return _usage_error(str(exc))
@@ -556,6 +590,76 @@ def _print_text_summary(summary: dict[str, Any]) -> None:
     else:
         lines.append("PASS")
     print("\n".join(lines))
+
+
+def _run_compare(args: argparse.Namespace, pipeline: Pipeline) -> int:
+    queries = load_queries(args.queries)
+    result = compare_retrieval(str(args.source), queries, pipeline, args.top_k)
+    labeled = sum(1 for query in queries if query.relevant)
+    errors = [
+        {"side": side, **asdict(error)}
+        for side, side_errors in (
+            ("baseline", result.baseline_errors),
+            ("preembed", result.preembed_errors),
+        )
+        for error in side_errors
+    ]
+    if args.json:
+        summary = {
+            "source": str(args.source),
+            "top_k": args.top_k,
+            "queries": len(queries),
+            "labeled_queries": labeled,
+            "baseline": asdict(result.baseline),
+            "preembed": asdict(result.preembed),
+            "warnings": result.warnings,
+            "errors": errors,
+        }
+        print(json.dumps(summary, indent=2))
+        return EXIT_OK
+
+    for warning in result.warnings:
+        print(f"preembed: warning: {warning}", file=sys.stderr)
+    for error in errors:
+        print(
+            f"preembed: warning: {error['side']} skipped {error['name']}: "
+            f"{error['error_type']}: {error['message']}",
+            file=sys.stderr,
+        )
+    k = args.top_k
+    base, ours = result.baseline, result.preembed
+
+    def ratio(value: float | None) -> str:
+        return "n/a" if value is None else f"{value:.0%}"
+
+    def number(value: float | None) -> str:
+        return "n/a" if value is None else f"{value:.2f}"
+
+    rows = [
+        ("chunks", f"{base.chunks:,}", f"{ours.chunks:,}"),
+        (f"hit@{k}", ratio(base.hit_at_k), ratio(ours.hit_at_k)),
+        (f"MRR@{k}", number(base.mrr), number(ours.mrr)),
+        (
+            f"redundant in top-{k}",
+            number(base.redundant_per_query),
+            number(ours.redundant_per_query),
+        ),
+        (
+            f"unique sources in top-{k}",
+            number(base.unique_sources_per_query),
+            number(ours.unique_sources_per_query),
+        ),
+    ]
+    print(
+        f"{len(queries)} queries ({labeled} labeled), BM25 top-{k}; baseline = "
+        f"fixed --chunk-size windows of raw text, no clean or dedupe\n"
+    )
+    print(f"{'':<26}{'baseline':>10}{'preembed':>10}")
+    for label, before, after in rows:
+        print(f"{label:<26}{before:>10}{after:>10}")
+    if not labeled:
+        print("\nno query lists relevant results: hit@k and MRR are n/a")
+    return EXIT_OK
 
 
 def _run_export(args: argparse.Namespace, pipeline: Pipeline) -> int:
