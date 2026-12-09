@@ -230,3 +230,87 @@ def test_pipeline_reraises_unrelated_path_errors(monkeypatch):
 
     with pytest.raises(PermissionError):
         Pipeline().run("some/protected/path")
+
+
+def _html_report(result, tmp_path: Path) -> str:
+    target = tmp_path / "report.html"
+    result.save_report(str(target))
+    return target.read_text(encoding="utf-8")
+
+
+def test_html_report_dashboard_sections_and_counts(tmp_path: Path):
+    shared = "Shared paragraph about retrieval pipelines and clean text. " * 12
+    (tmp_path / "a.txt").write_text(shared, encoding="utf-8")
+    (tmp_path / "b.txt").write_text(shared, encoding="utf-8")
+    (tmp_path / "c.txt").write_text("Unique words here. " * 40, encoding="utf-8")
+    result = Pipeline().run(str(tmp_path))
+    assert result.duplicates
+
+    text = _html_report(result, tmp_path)
+
+    assert text.count("<svg") == 3
+    assert text.count('role="img"') == 3
+    for heading in (
+        "Score distribution",
+        "Chunk size distribution",
+        "Duplicate removal",
+    ):
+        assert f"<h2>{heading}</h2>" in text
+    assert f"exact: {sum(d.kind == 'exact' for d in result.duplicates)}" in text
+    assert "threshold 0.5" in text
+    assert "<td>a.txt</td>" in text and "<td>c.txt</td>" in text
+    removed = result.duplicates[0].removed.source_document
+    row = text.split(f"<td>{removed}</td>")[1].split("</tr>")[0]
+    assert (
+        f"<td>{sum(d.removed.source_document == removed for d in result.duplicates)}</td>"
+        in row
+    )
+
+
+def test_html_report_without_scores_skips_score_chart(tmp_path: Path):
+    result = Pipeline(score=False).run("hello world " * 50)
+
+    text = _html_report(result, tmp_path)
+
+    assert "No scores" in text
+    assert text.count("<svg") == 1
+    assert "<td>n/a</td>" in text
+
+
+def test_html_report_empty_result(tmp_path: Path):
+    from preembed.types import PipelineResult, PipelineStats
+
+    text = _html_report(PipelineResult([], [], PipelineStats()), tmp_path)
+
+    assert "<svg" not in text
+    assert "No chunks." in text and "No documents." in text
+
+
+def test_html_report_escapes_names_and_has_no_external_references(tmp_path: Path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "<img src=x>&.txt").write_text(
+        "<script>alert(1)</script> http://x.test " * 30, encoding="utf-8"
+    )
+    result = Pipeline().run(str(docs))
+
+    text = _html_report(result, tmp_path)
+
+    assert "&lt;img src=x&gt;&amp;.txt" in text
+    assert "<img" not in text
+    assert "<script" not in text
+    assert "http://www.w3.org" not in text and 'src="http' not in text
+
+
+def test_html_report_caps_document_rows_and_chunk_details(tmp_path: Path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    for i in range(105):
+        (docs / f"doc{i:03}.txt").write_text(f"unique{i} words " * 30, encoding="utf-8")
+    result = Pipeline(chunk_size=500, overlap=0).run(str(docs))
+
+    text = _html_report(result, tmp_path)
+
+    assert "lowest-scoring of 105 documents" in text
+    assert text.count("<h3>Chunk ") == min(200, result.stats.total_chunks)
+    assert text.count("<tr><td>doc") == 100
