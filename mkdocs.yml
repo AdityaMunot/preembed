@@ -65,6 +65,7 @@ nav:
       - Observability: guides/observability.md
       - Comparing retrieval: guides/compare.md
       - Large corpora: guides/streaming.md
+      - Parallel and async: guides/parallel.md
       - Configuration files: guides/configuration.md
       - LangChain and LlamaIndex: integrations.md
   - Reference:

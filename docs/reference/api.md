@@ -19,8 +19,9 @@ Everything below except the progress helpers is importable from the package root
 | `frontmatter` | `"strip"` | `"strip"` or `"keep"` leading YAML/TOML frontmatter |
 | `chunk_mode` | `"word"` | `"word"` or `"semantic"` ([Chunking](../guides/chunking.md)) |
 | `readers` | `None` | `{".ext": Path -> str}` merged over the built-in readers |
+| `max_workers` | `None` | threads that read, clean, and chunk documents in parallel; `None` or `1` is sequential ([Parallel and async](../guides/parallel.md)) |
 
-Invalid values raise `ValueError` (or `TypeError` for wrong types) when `run()`, `stream()`, or `to_config()` is called. `to_config()`, `from_config()`, and `save_config()` save and load these settings; see [Configuration](../guides/configuration.md).
+Invalid values raise `ValueError` (or `TypeError` for wrong types) when `run()`, `stream()`, or `to_config()` is called. `to_config()`, `from_config()`, and `save_config()` save and load these settings; see [Configuration](../guides/configuration.md). `arun()` and `astream()` are async versions of `run()` and `stream()`; see [Parallel and async](../guides/parallel.md).
 
 ::: preembed.Pipeline
 

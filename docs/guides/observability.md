@@ -24,11 +24,11 @@ The HTML report is a standalone dashboard with score and chunk size histograms, 
 | `dedupe_removal_rate` | share of produced chunks that dedupe removed |
 | `chunk_chars_min`, `chunk_chars_p50`, `chunk_chars_p95`, `chunk_chars_max`, `chunk_chars_mean` | kept chunk sizes in characters |
 
-For `Pipeline.stream()`, each result's metrics cover its own batch. `preembed check` prints the timings and size distribution.
+For `Pipeline.stream()`, each result's metrics cover its own batch. With `max_workers` above 1, load, clean, and chunk seconds are summed over documents processed in parallel, so they can exceed the elapsed time. `preembed check` prints the timings and size distribution.
 
 ## Progress
 
-`run()` and `stream()` take a `progress` callback, called as `progress(stage, current, total)` with stages `"clean"`, `"dedupe"`, and `"score"`. If the callback also accepts the keyword arguments `elapsed` and `remaining`, it gets seconds since the start and an estimate of the seconds left (`None` while unknown, `0.0` at the end):
+`run()` and `stream()` take a `progress` callback, called as `progress(stage, current, total)` with stages `"clean"`, `"dedupe"`, and `"score"`. If the callback also accepts the keyword arguments `elapsed` and `remaining`, it gets seconds since the start and an estimate of the seconds left (`None` while unknown, `0.0` at the end). Callbacks are called from the calling thread, even with `max_workers`; with `arun()` and `astream()` they are called from the worker thread:
 
 ```python
 from preembed import Pipeline

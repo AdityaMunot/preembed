@@ -18,6 +18,8 @@ with open("chunks.jsonl", "w", encoding="utf-8") as out:
 - Each result's `stats`, `metrics`, `duplicates`, `superseded`, and `errors` cover its batch. Warnings about the whole run (such as `skipped_unsupported_files`) come with the first batch.
 - Memory is not flat: with dedupe on, the native dedupe index grows with the unique content kept (about 8 bytes per retained word, plus postings), while duplicates add almost nothing. Each file is also read whole. In [the scale benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#scale-and-memory), peak RSS rose about 2.3 to 5.5 MB per MB of unique input: about 2.6 GB for a 1 GB corpus with 511 MB of unique text, against 5.7 to 6.2 GB for `run()`. With `dedupe=False` (`--no-dedupe`), `stream()` stays near flat: 60 MB at 100 MB and 171 MB at 1 GB.
 
+To speed up reading, cleaning, and chunking, combine `stream()` with `max_workers`, or use `astream()` from async code; see [Parallel and async](parallel.md).
+
 `preembed export` streams the same way, so it is the simplest way to process a large corpus from the command line:
 
 ```bash

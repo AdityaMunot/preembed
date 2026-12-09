@@ -31,6 +31,7 @@ Shared by `check`, `export`, `compare`, and `config dump`.
 | `--group FUNCTION` | | `FILE.py:FUNCTION` or `MODULE:FUNCTION` mapping a `DocumentInfo` to a version-group key (this runs that code) |
 | `--score-preset {default,code,legal,medical}` | `default` | [scoring preset](../guides/scoring.md#presets) |
 | `--on-error {raise,skip}` | `raise` | stop on a failing document, or skip it with a warning |
+| `--workers N` | 1 | read, clean, and chunk `N` documents in parallel threads; see [Parallel and async](../guides/parallel.md) |
 | `--verbose`, `-v` | | log to stderr; `-vv` also logs each removed duplicate |
 
 ## `check`

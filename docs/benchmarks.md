@@ -18,6 +18,10 @@ On injected duplicates, `Pipeline.run` removed 100% of exact copies, 100% of ref
 
 The crewAI docs keep a copy of every page for each of 65 releases. Standard LangChain, LlamaIndex, and chonkie splitters produce about 65,000 chunks, and 78% of top-5 BM25 results repeat a higher-ranked result. preembed keeps 2,145 chunks with 5% redundancy, or 1,125 chunks with none when `keep` and `group` select the latest version of each page ([details](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)).
 
+## Parallel documents
+
+With `max_workers=4`, reading, cleaning, and chunking get about 1.8x faster on the 100 MB synthetic corpus, but dedupe and scoring stay sequential, so a whole run is 10 to 15% faster ([details](guides/parallel.md#how-much-faster)).
+
 ## Scale and memory
 
 `benchmarks/scale.py` measures throughput and peak memory on 100 MB and 1 GB folders. On 1 GB corpora, `Pipeline.stream()` keeps the same chunks as `run()` with less than half the peak RSS (about 2.6 GB versus 5.7 to 6.2 GB), at 12 to 18 MB/s. Stream memory comes almost entirely from the dedupe index, which grows with unique retained content; without dedupe it peaks at 171 MB for 1 GB ([details](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#scale-and-memory)).
