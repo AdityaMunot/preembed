@@ -304,13 +304,16 @@ def test_html_report_caps_document_rows_and_chunk_details(tmp_path: Path):
     docs = tmp_path / "docs"
     docs.mkdir()
     for i in range(105):
-        (docs / f"doc{i:03}.txt").write_text(f"unique{i} words " * 30, encoding="utf-8")
-    result = Pipeline(chunk_size=500, overlap=0).run(str(docs))
+        words = " ".join(f"d{i}w{j}" for j in range(30))
+        (docs / f"doc{i:03}.txt").write_text(words, encoding="utf-8")
+    result = Pipeline(chunk_size=10, overlap=0).run(str(docs))
 
     text = _html_report(result, tmp_path)
 
+    assert result.stats.total_chunks == 315
     assert "lowest-scoring of 105 documents" in text
-    assert text.count("<h3>Chunk ") == min(200, result.stats.total_chunks)
+    assert text.count("<h3>Chunk ") == 200
+    assert "Showing the first 200 of 315 chunks" in text
     assert text.count("<tr><td>doc") == 100
 
 
