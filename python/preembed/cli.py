@@ -99,6 +99,12 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
         ),
     )
     parser.add_argument(
+        "--frontmatter",
+        choices=("strip", "keep"),
+        default="strip",
+        help="strip leading YAML/TOML frontmatter before chunking, or keep it (default: strip)",
+    )
+    parser.add_argument(
         "--group",
         metavar="FUNCTION",
         default=None,
@@ -237,6 +243,7 @@ def main(argv: list[str] | None = None) -> int:
         keep=keep,
         group=group,
         on_error="collect" if args.on_error == "skip" else "raise",
+        frontmatter=args.frontmatter,
     )
     try:
         if args.command == "check":

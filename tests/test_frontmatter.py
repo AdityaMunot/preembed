@@ -1,0 +1,201 @@
+"""Tests for Markdown frontmatter handling."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from preembed import DocumentInfo, Pipeline
+
+BODY = " ".join(f"Agents coordinate tools and memory in step {i}." for i in range(40))
+
+
+def _run(text: str, **options):
+    return Pipeline(chunk_size=1000, overlap=0, **options).run(text)
+
+
+def test_yaml_frontmatter_is_stripped_from_raw_text():
+    result = _run(f"---\ntitle: Setup\ntags: [a, b]\n---\n# Heading\n\n{BODY}")
+    assert result.chunks
+    assert "title:" not in result.chunks[0]
+    assert result.chunks[0].startswith("# Heading")
+
+
+def test_keep_mode_leaves_frontmatter_in_text():
+    result = _run(f"---\ntitle: Setup\n---\n{BODY}", frontmatter="keep")
+    assert "title: Setup" in result.chunks[0]
+
+
+def test_toml_bom_and_dots_closer_are_recognised():
+    toml = _run(f'+++\ntitle = "Setup"\n+++\n{BODY}')
+    bom = _run(f"\ufeff\n---\ntitle: Setup\n...\n{BODY}")
+    for result in (toml, bom):
+        assert "title" not in result.chunks[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"---\ntitle: Setup\n{BODY}",  # never closed
+        f"Intro\n---\ntitle: Setup\n---\n{BODY}",  # not at the start
+        f"---\njust prose here\n---\n{BODY}",  # a rule around prose
+    ],
+)
+def test_malformed_frontmatter_stays_text(text):
+    assert "---" in _run(text).chunks[0]
+
+
+def test_invalid_frontmatter_option():
+    with pytest.raises(ValueError, match="frontmatter"):
+        Pipeline(frontmatter="drop").run("text")
+
+
+def test_parsed_values_reach_keep_function(tmp_path: Path):
+    (tmp_path / "a.md").write_text(
+        "---\ntitle: 'Quoted'\ntags:\n  - x\n  - y\nnested:\n  k: v\n---\n" + BODY
+    )
+    (tmp_path / "b.md").write_text(BODY)
+    seen: list[DocumentInfo] = []
+
+    def keep(info: DocumentInfo) -> int:
+        seen.append(info)
+        return 0
+
+    def group(info: DocumentInfo) -> None:
+        seen.append(info)
+
+    Pipeline(keep=keep).run(str(tmp_path))
+    Pipeline(group=group).run(f"---\ntitle: Raw\n---\n{BODY}")
+    assert seen[0].frontmatter == {
+        "title": "Quoted",
+        "tags": ["x", "y"],
+        "nested": "k: v",
+    }
+    assert seen[-1].frontmatter == {"title": "Raw"}
+
+
+def _versions(root: Path, dates: dict[str, str]) -> Path:
+    for name, date in dates.items():
+        page = root / name / "page.md"
+        page.parent.mkdir(parents=True)
+        page.write_text(f"---\nupdated: {date}\n---\n{BODY} Version {name}.")
+        os.utime(page, (1_700_000_000, 1_700_000_000))
+    return root
+
+
+def test_keep_newest_uses_frontmatter_dates_when_mtimes_match(tmp_path: Path):
+    docs = _versions(tmp_path, {"a": "2024-01-05", "b": "2025-03-01T10:00:00Z"})
+    for keep, winner in (("newest", "b"), ("oldest", "a")):
+        result = Pipeline(chunk_size=1000, overlap=0, keep=keep).run(str(docs))
+        assert [m.source_document for m in result.chunk_metadata] == [
+            f"{winner}/page.md"
+        ]
+        assert not result.warnings
+
+
+def test_keep_warns_when_frontmatter_dates_do_not_help(tmp_path: Path):
+    docs = _versions(tmp_path, {"a": "2024-01-05", "b": "2024-01-05"})
+    result = Pipeline(keep="newest").run(str(docs))
+    assert any(w.startswith("keep_policy_unreliable") for w in result.warnings)
+
+
+def test_group_superseded_files_are_not_stripped_into_results(tmp_path: Path):
+    docs = _versions(tmp_path, {"a": "2024-01-05", "b": "2025-01-05"})
+    result = Pipeline(keep="newest", group=lambda info: "page").run(str(docs))
+    assert result.superseded == {"a/page.md": "b/page.md"}
+    assert all("updated" not in chunk for chunk in result.chunks)
+
+
+def test_stream_strips_frontmatter_and_ranks_by_it(tmp_path: Path):
+    docs = _versions(tmp_path, {"a": "2024-01-05", "b": "2025-01-05"})
+    batches = list(
+        Pipeline(chunk_size=1000, overlap=0, keep="newest").stream(str(docs))
+    )
+    chunks = [c for batch in batches for c in batch.chunks]
+    assert len(chunks) == 1 and "updated" not in chunks[0] and "Version b" in chunks[0]
+
+
+def _parsed(tmp_path: Path, block: str) -> dict:
+    (tmp_path / "a.md").write_text(f"{block}\n{BODY}")
+    (tmp_path / "b.md").write_text(BODY)
+    seen: list[DocumentInfo] = []
+
+    def keep(info: DocumentInfo) -> int:
+        seen.append(info)
+        return 0
+
+    Pipeline(keep=keep).run(str(tmp_path))
+    return next(info.frontmatter for info in seen if info.name == "a.md")
+
+
+def test_url_in_block_is_not_a_key(tmp_path: Path):
+    values = _parsed(tmp_path, "---\ntitle: Setup\nhttps://example.com\n---")
+    assert values == {"title": "Setup"}
+    assert "https" not in _parsed(tmp_path, "---\nlink: https://example.com\n---")
+
+
+def test_toml_tables_do_not_leak_into_root(tmp_path: Path):
+    values = _parsed(
+        tmp_path, '+++\ndate = "2024-01-01"\n[params]\ndate = "2030-01-01"\n+++'
+    )
+    assert values["date"] == "2024-01-01"
+    assert "2030-01-01" in values["params"]
+
+
+def test_toml_indented_assignments(tmp_path: Path):
+    values = _parsed(tmp_path, '+++\n  title = "A"\n\tdraft = true\n+++')
+    assert values == {"title": "A", "draft": "true"}
+
+
+def test_trailing_comments_are_stripped_outside_quotes(tmp_path: Path):
+    values = _parsed(
+        tmp_path,
+        '---\nupdated: "2025-01-05" # c\nname: x # c\ntag: "a # b"\n'
+        "list: [a, 'b'] # c\n---",
+    )
+    assert values == {
+        "updated": "2025-01-05",
+        "name": "x",
+        "tag": "a # b",
+        "list": ["a", "b"],
+    }
+
+
+def test_frontmatter_unclosed_within_head_gives_no_values(tmp_path: Path):
+    padding = "\n".join(f"key{i}: value" for i in range(1500))
+    values = _parsed(tmp_path, f"---\nupdated: 2025-01-05\n{padding}\n---")
+    assert values == {}
+
+
+def test_toml_table_header_with_comment(tmp_path: Path):
+    values = _parsed(
+        tmp_path,
+        '+++\ndate = "2024-01-01"\n[params] # metadata\ndate = "2030-01-01"\n'
+        '[[authors.list]] # more\nname = "x"\n+++',
+    )
+    assert values["date"] == "2024-01-01"
+    assert set(values) == {"date", "params", "authors.list"}
+
+
+def test_toml_multiline_strings_are_values(tmp_path: Path):
+    values = _parsed(
+        tmp_path,
+        '+++\ntitle = "T"\nsummary = """\nupdated = "2030-01-01"\nmore\n"""\n'
+        'note = \'\'\'\ndate = 1\n\'\'\'\none = """inline"""\nafter = "x"\n+++',
+    )
+    assert values == {
+        "title": "T",
+        "summary": 'updated = "2030-01-01"\nmore\n',
+        "note": "date = 1\n",
+        "one": "inline",
+        "after": "x",
+    }
+
+
+def test_hash_inside_quoted_array_elements_is_kept(tmp_path: Path):
+    yaml = _parsed(tmp_path, "---\ntags: [\"a # b\", 'c # d', e] # note\n---")
+    assert yaml == {"tags": ["a # b", "c # d", "e"]}
+    toml = _parsed(tmp_path, '+++\ntags = ["a \\" # b", "c"] # note\n+++')
+    assert toml == {"tags": ['a \\" # b', "c"]}

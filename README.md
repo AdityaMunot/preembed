@@ -100,7 +100,7 @@ result.superseded   # skipped versions -> version kept
 result.duplicates   # removed chunks: kind (exact, normalized, near_duplicate) and the copy kept
 ```
 
-On the CLI: `--keep newest` or `--keep policy.py:release`, and `--group policy.py:page`. Files from a fresh git clone share nearly the same modification time, so `newest` and `oldest` fall back to input order there and add a warning; use a function instead.
+On the CLI: `--keep newest` or `--keep policy.py:release`, and `--group policy.py:page`. `newest` and `oldest` prefer a frontmatter date (`updated`, `lastmod`, `last_modified`, or `date`) over the modification time. Files from a fresh git clone share nearly the same modification time, so without frontmatter dates they fall back to input order and add a warning; use a function instead. Functions can read parsed frontmatter from `DocumentInfo.frontmatter`.
 
 One unreadable file aborts a run by default. `Pipeline(on_error="skip")` (`--on-error skip` on the CLI) skips failing documents and adds a `skipped_failed_documents` warning; `on_error="collect"` also lists them in `result.errors` as `DocumentError(name, error_type, message)`. `stats.total_documents` counts only documents that were processed.
 
@@ -121,7 +121,7 @@ Without a tokenizer, sizes are whitespace-separated words. With one, every chunk
 
 | Stage | What it does |
 |---|---|
-| Clean | Strips HTML tags; `script`, `style`, `nav`, `footer`, `noscript`, `template`, and `svg` blocks; and elements whose class, id, or role mark them as cookie banners, newsletters, share or related links, or sidebars (`<aside>` unless it is a note or warning). Text that only looks like a tag (`a<b`, `List<T>`) and markdown code are kept. Normalizes whitespace and Unicode, keeping code indentation and paragraph boundaries. |
+| Clean | Removes leading YAML or TOML frontmatter (`frontmatter="keep"` leaves it). Strips HTML tags; `script`, `style`, `nav`, `footer`, `noscript`, `template`, and `svg` blocks; and elements whose class, id, or role mark them as cookie banners, newsletters, share or related links, or sidebars (`<aside>` unless it is a note or warning). Text that only looks like a tag (`a<b`, `List<T>`) and markdown code are kept. Normalizes whitespace and Unicode, keeping code indentation and paragraph boundaries. |
 | Chunk | Splits on headings, code fences, and paragraphs without exceeding `chunk_size`; oversized code blocks split between lines with their fences attached, and pieces from inside a block carry its language in `code_language`. Each chunk is an exact slice of the cleaned text, with offsets. |
 | Dedupe | Removes exact, formatting-only, and near-duplicate chunks (shingle Jaccard similarity, default 0.9, computed exactly). |
 | Score | Rates each chunk from 0 to 1 on length, information density, and structure, with warning labels. |

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from . import preembed_core as _core
+from .frontmatter import HEAD_BYTES, frontmatter_time, split_frontmatter
 from .text import (
     PreembedError,
     _closes_fence,
@@ -41,6 +42,7 @@ ON_ERROR_MODES = ("raise", "skip", "collect")
 # Failures confined to one document: reading it, or cleaning and chunking it.
 _DOCUMENT_ERRORS = (OSError, PreembedError, ValueError)
 _FAILED_NAME_EXAMPLES = 3
+FRONTMATTER_MODES = ("strip", "keep")
 # DocumentInfo -> key; documents sharing a non-None key are versions of one document.
 GroupFunction = Callable[[DocumentInfo], Hashable | None]
 
@@ -100,6 +102,10 @@ class Pipeline:
     on_error: str = "raise"
     # Tunes the built-in chunk scorer; None keeps the default scores.
     score_config: ScoreConfig | None = None
+    # "strip" removes a leading YAML (---) or TOML (+++) frontmatter block before
+    # cleaning; "keep" leaves it in the text. Parsed values reach keep/group
+    # functions as DocumentInfo.frontmatter either way.
+    frontmatter: str = "strip"
 
     def run(
         self,
@@ -114,8 +120,9 @@ class Pipeline:
 
         documents, skipped = _load_documents(source)
         warnings: list[str] = _skipped_warnings(skipped)
+        with_meta = self._needs_frontmatter()
         ranks, superseded, selected = self._apply_keep(
-            [document.info() for document in documents], warnings
+            [document.info(with_meta) for document in documents], warnings
         )
         documents = [documents[i] for i in selected]
         if ranks is not None:
@@ -244,7 +251,8 @@ class Pipeline:
         pending_warnings = _skipped_warnings(skipped)
         pending_failures: list[DocumentError] = []
         ranks, pending_superseded, selected = self._apply_keep(
-            [_file_info(doc_name(f), f) for f in file_list], pending_warnings
+            [_file_info(doc_name(f), f, self._needs_frontmatter()) for f in file_list],
+            pending_warnings,
         )
         if ranks is not None:
             # Batches are deduped against earlier batches, so process preferred
@@ -385,7 +393,13 @@ class Pipeline:
             raise
         failures.append(DocumentError(name, type(exc).__name__, str(exc)))
 
+    def _needs_frontmatter(self) -> bool:
+        # Only ranking and grouping read frontmatter before a document is processed.
+        return self.group is not None or self.keep != "first"
+
     def _prepare(self, text: str) -> str:
+        if self.frontmatter == "strip":
+            text = split_frontmatter(text)[1]
         # Keep line structure so chunk_text can split on headings, paragraphs, and code fences.
         return clean_text(text, preserve_structure=True) if self.clean else text
 
@@ -424,6 +438,11 @@ class Pipeline:
             raise ValueError("overlap must be greater than or equal to 0")
         if self.overlap >= self.chunk_size:
             raise ValueError("overlap must be smaller than chunk_size")
+        if self.frontmatter not in FRONTMATTER_MODES:
+            raise ValueError(
+                f"frontmatter must be one of {', '.join(FRONTMATTER_MODES)}, "
+                f"got {self.frontmatter!r}"
+            )
         if isinstance(self.keep, str):
             if self.keep not in KEEP_POLICIES:
                 raise ValueError(
@@ -491,12 +510,14 @@ class Pipeline:
             return None, []
         warnings: list[str] = []
         if isinstance(self.keep, str):
-            times = [info.modified for info in infos]
+            # A date in the frontmatter beats the file time, which git clones flatten.
+            times = [_effective_time(info.frontmatter, info.modified) for info in infos]
             known = [t for t in times if t is not None]
             if not known or max(known) - min(known) < _MEANINGFUL_MTIME_SPAN:
                 warnings.append(
-                    f"keep_policy_unreliable: modification times of all {len(infos)} "
-                    "files fall within a minute (typical of a git clone or copy), "
+                    f"keep_policy_unreliable: dates and modification times of all "
+                    f"{len(infos)} files fall within a minute (typical of a git "
+                    "clone or copy), "
                     f"so keep={self.keep!r} falls back to input order; use a "
                     "custom keep function instead"
                 )
@@ -539,18 +560,41 @@ class _Document:
         assert self.path is not None
         return _read_text_file(self.path)
 
-    def info(self) -> DocumentInfo:
+    def info(self, with_frontmatter: bool = True) -> DocumentInfo:
         if self.path is None:
-            return DocumentInfo(name=self.name)
-        return _file_info(self.name, self.path)
+            values = split_frontmatter(self.read())[0] if with_frontmatter else {}
+            return DocumentInfo(name=self.name, frontmatter=values)
+        return _file_info(self.name, self.path, with_frontmatter)
 
 
-def _file_info(name: str, path: Path) -> DocumentInfo:
+def _file_info(name: str, path: Path, with_frontmatter: bool = True) -> DocumentInfo:
     try:
         modified: float | None = path.stat().st_mtime
     except OSError:
         modified = None
-    return DocumentInfo(name=name, path=str(path), modified=modified)
+    values = _read_frontmatter(path) if with_frontmatter else {}
+    return DocumentInfo(
+        name=name, path=str(path), modified=modified, frontmatter=values
+    )
+
+
+def _read_frontmatter(path: Path) -> dict[str, Any]:
+    # Reads only the file head so superseded versions are never loaded in full.
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(HEAD_BYTES)
+    except OSError:
+        return {}
+    text = head.decode("utf-8", errors="replace")
+    # A block that does not close within the head yields no values, like the full parser.
+    return split_frontmatter(text)[0]
+
+
+def _effective_time(
+    frontmatter: dict[str, Any], modified: float | None
+) -> float | None:
+    dated = frontmatter_time(frontmatter)
+    return dated if dated is not None else modified
 
 
 def _load_documents(source: str) -> tuple[list[_Document], Counter[str]]:

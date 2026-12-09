@@ -8,10 +8,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Pipeline(on_error="skip" | "collect")` and `--on-error skip` keep going when a document cannot be read or processed (OSError, `PreembedError`, `ValueError` for that document) instead of aborting. Skipped documents are summarized in a `skipped_failed_documents` warning; `"collect"` also lists them in `PipelineResult.errors` as `DocumentError`. `stats.total_documents` counts documents actually processed. The default `"raise"` is unchanged.
 - HTML reports (`save_report("report.html")`, `preembed check --report report.html`) are now a standalone dashboard: inline-SVG score and chunk size histograms, a duplicate-removal breakdown, and a per-document table. No JavaScript or external assets. The per-chunk details list is capped at 200 chunks (JSON and Markdown are unchanged).
 - `ScoreConfig`: tune the built-in scorer's component weights, length and density thresholds, warning penalties, and boilerplate terms via `score_chunks(config=...)` and `Pipeline(score_config=...)`. The default reproduces the existing scores exactly.
+- `Pipeline(frontmatter="strip" | "keep")` and `--frontmatter`: leading YAML (`---`) or TOML (`+++`) frontmatter is removed before cleaning by default, so chunks no longer start with metadata. Parsed values are exposed as `DocumentInfo.frontmatter` for `keep` and `group` functions. Chunk offsets still index the cleaned text. Use `"keep"` for the old behavior.
 - `Chunk.code_language` and `ChunkMetadata.code_language` (also in `preembed export` records): the language of the fenced code block a chunk starts inside, so pieces from the middle of a split code block keep it. Chunk text and boundaries are unchanged.
 
 ### Changed
 - `Pipeline.stream` and `preembed export` now remove near duplicates across batches, not only within one, and keep exactly the chunks `run()` keeps. They hold a native dedupe index of the retained chunks (about 8 bytes per word) instead of per-chunk hashes.
+- `keep="newest"` and `"oldest"` rank a document by its frontmatter date (`updated`, `lastmod`, `last_modified`, or `date`) in preference to file modification time, so they work on git clones. The `keep_policy_unreliable` warning now appears only when all of these dates and times fall within a minute.
 
 ### Fixed
 - `Pipeline.run` raised `OSError: File name too long` for raw text longer than the operating system's path limit.

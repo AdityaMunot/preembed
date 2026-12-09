@@ -201,6 +201,9 @@ class DocumentInfo:
     path: str | None = None
     # File modification time (POSIX seconds); None for raw-text input.
     modified: float | None = None
+    # Leading YAML/TOML frontmatter: scalars as strings, lists as lists of strings,
+    # anything more complex as its raw text. Empty if there is none.
+    frontmatter: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
