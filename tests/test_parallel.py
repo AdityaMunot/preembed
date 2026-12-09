@@ -5,7 +5,7 @@ import time
 from dataclasses import replace
 
 import pytest
-from preembed import Pipeline, PipelineResult
+from preembed import Pipeline, PipelineResult, clear_score_rules, register_score_rule
 from preembed.cli import main
 
 TEXT = "Vector databases store embeddings for semantic search. " * 30
@@ -177,3 +177,30 @@ def test_astream_matches_stream(tmp_path):
     results = asyncio.run(collect())
     expected = list(pipeline.stream(source, batch_size=3))
     assert [_comparable(r) for r in results] == [_comparable(r) for r in expected]
+
+
+def test_arun_keeps_event_loop_responsive_during_score_rules():
+    # Unicode classes across many patterns make the native RegexSet scan slow.
+    for letter in "abcdefghijklmnopqrstuvwxyz":
+        register_score_rule(rf"\b\w*{letter}\w*\d{{3}}\b", -0.01)
+    words = " ".join(f"w{i % 5000}" for i in range(40_000))
+    pipeline = Pipeline(clean=False, dedupe=False, chunk_size=500, overlap=0)
+
+    async def measure():
+        gaps: list[float] = []
+        task = asyncio.create_task(pipeline.arun(words))
+        last = time.perf_counter()
+        while not task.done():
+            await asyncio.sleep(0.001)
+            now = time.perf_counter()
+            gaps.append(now - last)
+            last = now
+        return await task, max(gaps)
+
+    try:
+        result, longest_gap = asyncio.run(measure())
+    finally:
+        clear_score_rules()
+    # Holding the GIL for the scan would stall the loop for about the whole scoring.
+    assert result.metrics.score_seconds > 0.05
+    assert longest_gap < result.metrics.score_seconds / 2

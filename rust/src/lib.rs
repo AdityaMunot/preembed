@@ -305,16 +305,20 @@ struct CleanRuleSet {
 #[pymethods]
 impl CleanRuleSet {
     #[new]
-    fn new(patterns: Vec<(String, String)>) -> PyResult<Self> {
-        let rules = patterns
-            .into_iter()
-            .map(|(pattern, replacement)| {
-                Ok(rules::CleanRule {
-                    pattern: rules::compile_pattern(&pattern).map_err(invalid_pattern)?,
-                    replacement,
-                })
+    fn new(py: Python<'_>, patterns: Vec<(String, String)>) -> PyResult<Self> {
+        let rules = py
+            .detach(|| {
+                patterns
+                    .into_iter()
+                    .map(|(pattern, replacement)| {
+                        Ok(rules::CleanRule {
+                            pattern: rules::compile_pattern(&pattern)?,
+                            replacement,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()
             })
-            .collect::<PyResult<Vec<_>>>()?;
+            .map_err(invalid_pattern)?;
         Ok(Self { rules })
     }
 
@@ -332,16 +336,20 @@ struct PatternSet {
 #[pymethods]
 impl PatternSet {
     #[new]
-    fn new(patterns: Vec<String>) -> PyResult<Self> {
-        let set = rules::compile_pattern_set(&patterns).map_err(invalid_pattern)?;
+    fn new(py: Python<'_>, patterns: Vec<String>) -> PyResult<Self> {
+        let set = py
+            .detach(|| rules::compile_pattern_set(&patterns))
+            .map_err(invalid_pattern)?;
         Ok(Self { set })
     }
 
-    fn matches(&self, texts: Vec<String>) -> Vec<Vec<usize>> {
-        texts
-            .iter()
-            .map(|text| rules::matching_rules(text, &self.set))
-            .collect()
+    fn matches(&self, py: Python<'_>, texts: Vec<String>) -> Vec<Vec<usize>> {
+        py.detach(|| {
+            texts
+                .iter()
+                .map(|text| rules::matching_rules(text, &self.set))
+                .collect()
+        })
     }
 }
 
