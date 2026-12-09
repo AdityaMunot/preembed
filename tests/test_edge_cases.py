@@ -258,3 +258,26 @@ def test_nested_fence_example_never_yields_delimiter_only_chunks(mode):
                 size,
                 chunk,
             )
+
+
+def test_pieces_of_a_split_code_block_carry_its_language():
+    code = "\n".join(f"x{i} = compute({i}, retries=3)" for i in range(30))
+    source = f"Intro paragraph.\n\n```python\n{code}\n```\n\nClosing words here.\n\n```\nplain\n```"
+
+    result = Pipeline(chunk_size=16, overlap=0).run(source)
+
+    by_language = {
+        (c.text.splitlines()[0], c.code_language) for c in result.scored_chunks
+    }
+    middle = [
+        c
+        for c in result.scored_chunks
+        if c.text.startswith("x") and "```" not in c.text
+    ]
+    assert middle and all(c.code_language == "python" for c in middle)
+    assert ("Intro paragraph.", None) in by_language
+    assert all(
+        c.code_language is None
+        for c in result.scored_chunks
+        if c.text.startswith(("Intro", "Closing", "```"))
+    )

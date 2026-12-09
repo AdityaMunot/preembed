@@ -119,7 +119,7 @@ Without a tokenizer, sizes are whitespace-separated words. With one, every chunk
 | Stage | What it does |
 |---|---|
 | Clean | Strips HTML tags; `script`, `style`, `nav`, `footer`, `noscript`, `template`, and `svg` blocks; and elements whose class, id, or role mark them as cookie banners, newsletters, share or related links, or sidebars (`<aside>` unless it is a note or warning). Text that only looks like a tag (`a<b`, `List<T>`) and markdown code are kept. Normalizes whitespace and Unicode, keeping code indentation and paragraph boundaries. |
-| Chunk | Splits on headings, code fences, and paragraphs without exceeding `chunk_size`; oversized code blocks split between lines with their fences attached. Each chunk is an exact slice of the cleaned text, with offsets. |
+| Chunk | Splits on headings, code fences, and paragraphs without exceeding `chunk_size`; oversized code blocks split between lines with their fences attached, and pieces from inside a block carry its language in `code_language`. Each chunk is an exact slice of the cleaned text, with offsets. |
 | Dedupe | Removes exact, formatting-only, and near-duplicate chunks (shingle Jaccard similarity, default 0.9, computed exactly). |
 | Score | Rates each chunk from 0 to 1 on length, information density, and structure, with warning labels. |
 | Report | Writes JSON, Markdown, or HTML diagnostics. |
