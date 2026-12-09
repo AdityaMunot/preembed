@@ -1,12 +1,12 @@
 # API stability
 
-preembed's public API is exactly the names in `preembed.__all__`, plus the `preembed` CLI (`check`, `export`, their flags and exit codes) and the `preembed.integrations` classes. Anything starting with `_`, and every module other than the package root and `preembed.integrations`, is internal and can change in any release.
+preembed's public API is the names in `preembed.__all__`, the names in the `__all__` of the adapter modules `preembed.integrations.langchain` and `preembed.integrations.llamaindex` (listed below), and the `preembed` CLI (`check`, `export`, their flags and exit codes). Anything starting with `_`, and every other module (including `preembed.pipeline`, `preembed.text`, `preembed.types`, and `preembed.integrations._common`), is internal and can change in any release; import public names from the package root or the adapter modules.
 
 ## Public names
 
 **Stable** names keep their signatures and meaning across minor releases; changes follow the deprecation policy below. **Experimental** names are new and may still change in a minor release without a deprecation period; the change is listed in the changelog.
 
-`tests/test_api_stability.py` checks that this table matches `preembed.__all__`, so a new public name must be added here.
+`tests/test_api_stability.py` checks that these tables match `preembed.__all__` and the adapter modules' `__all__`, so a new public name must be added here.
 
 | Name | Status | Since | Notes |
 |---|---|---|---|
@@ -35,6 +35,17 @@ preembed's public API is exactly the names in `preembed.__all__`, plus the `pree
 | `DuplicateInfo` | experimental | 0.4.0 | |
 | `DocumentError` | experimental | Unreleased | |
 | `ScoreConfig` | experimental | Unreleased | Field names and defaults may change. |
+
+### Framework adapters
+
+Import these from their module; the framework is only imported when you do. See [integrations.md](integrations.md).
+
+| Name | Module | Status | Since |
+|---|---|---|---|
+| `PreembedTextSplitter` | `preembed.integrations.langchain` | stable | 0.2.0 |
+| `PreembedDocumentTransformer` | `preembed.integrations.langchain` | stable | 0.2.0 |
+| `PreembedNodeParser` | `preembed.integrations.llamaindex` | stable | 0.2.0 |
+| `PreembedFilter` | `preembed.integrations.llamaindex` | stable | 0.2.0 |
 
 ## Versioning and deprecation
 

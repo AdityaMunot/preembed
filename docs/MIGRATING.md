@@ -31,9 +31,10 @@ If you relied on single-line chunks, normalize whitespace yourself: `" ".join(ch
 
 ## 0.2 to 0.3
 
-**Re-index only if you chunk by tokens with tiktoken.** Word-mode output is unchanged.
+**Re-index if you chunk by tokens** (`mode="token"` or `Pipeline(tokenizer=...)`), with any tokenizer. Word-mode output is unchanged.
 
-- Token-mode chunking with a tiktoken `encode_ordinary` / `encode` uses token offsets. Budgets and exact-slice guarantees are unchanged, but boundaries can differ slightly. Token overlap no longer exceeds the configured limit.
+- Token overlap no longer exceeds the configured limit: shortened overlap tails are re-checked exactly. This applies to every tokenizer, so overlaps and chunk boundaries can change with custom tokenizers too.
+- Token-mode chunking with a tiktoken `encode_ordinary` / `encode` also uses token offsets. Budgets and exact-slice guarantees are unchanged, but boundaries can differ slightly.
 - New: `OffsetTokenizer` protocol for tokenizers that provide `token_spans(text)`.
 - Removed: `Pipeline(report=...)`, which never had an effect. Passing it now raises `TypeError`:
 
