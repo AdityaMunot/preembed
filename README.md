@@ -57,6 +57,25 @@ preembed export docs/ -o chunks.jsonl --min-score 0.5
 
 Run `preembed check --help` for all options. The [`examples/`](https://github.com/AdityaMunot/preembed/tree/main/examples) folder has a small messy corpus to try.
 
+### Compare retrieval before and after
+
+`compare` shows what preembed changes for a retriever on your own corpus. It indexes two chunk sets with a built-in BM25 (lexical, no embedder) and retrieves the top `k` per query: a baseline of fixed-size windows over the raw files with no cleaning or dedupe, and the chunks your configured pipeline keeps.
+
+```bash
+preembed compare docs/ --queries queries.jsonl --top-k 5 [--json]
+```
+
+```text
+                            baseline  preembed
+chunks                            16         3
+hit@5                           100%      100%
+MRR@5                           1.00      1.00
+redundant in top-5              3.33      0.00
+unique sources in top-5         1.67      1.00
+```
+
+`queries.jsonl` has one `{"query": "...", "relevant": ["..."]}` per line. A result is relevant when an entry is its source path (or ends it, such as `agents.md` for `v2/agents.md`) or appears in its text, ignoring case and whitespace. Without `relevant`, a query only counts redundancy: results whose 5-word shingle overlap with an earlier result is 80% or more. All pipeline options (`--chunk-size`, `--keep`, `--group`, ...) apply to the preembed side.
+
 ### Docker
 
 ```bash

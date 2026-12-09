@@ -19,7 +19,7 @@ for chunk in result.scored_chunks:
 print(result.stats.duplicate_ratio)
 ```
 
-CLI: `preembed check SOURCE` prints a quality summary and exits 0 (pass), 1 (threshold failed) or 2 (bad input); `preembed export SOURCE -o chunks.jsonl` writes chunks as JSONL.
+CLI: `preembed check SOURCE` prints a quality summary and exits 0 (pass), 1 (threshold failed) or 2 (bad input); `preembed export SOURCE -o chunks.jsonl` writes chunks as JSONL. `preembed compare SOURCE --queries queries.jsonl` compares BM25 retrieval (hit@k, MRR, redundant results) on naive chunks versus preembed's.
 
 ## Docs
 
