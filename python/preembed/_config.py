@@ -55,7 +55,11 @@ def read_config(path: Path) -> dict[str, Any]:
     if suffix in _JSON_SUFFIXES:
         data = json.loads(path.read_text(encoding="utf-8"))
     elif suffix in _YAML_SUFFIXES:
-        data = _yaml().safe_load(path.read_text(encoding="utf-8"))
+        yaml = _yaml()
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            raise ValueError(f"invalid YAML in {path}: {exc}") from exc
     elif suffix in _TOML_SUFFIXES:
         try:
             import tomllib

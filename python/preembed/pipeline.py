@@ -671,6 +671,13 @@ class Pipeline:
     def _validate_config(self) -> None:
         if self.tokenizer is not None and not callable(self.tokenizer):
             raise TypeError("tokenizer must be callable")
+        for name in ("clean", "dedupe", "score"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean")
+        for name in ("chunk_size", "overlap"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
         if self.chunk_size <= 0:
             raise ValueError("chunk_size must be greater than 0")
         if self.overlap < 0:

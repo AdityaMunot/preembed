@@ -167,3 +167,28 @@ def test_cli_check_scores_even_when_config_disables_scoring(tmp_path, capsys):
     summary = json.loads(capsys.readouterr().out)
     assert code == 0
     assert summary["worst_chunks"][0]["score"] is not None
+
+
+@pytest.mark.parametrize(
+    "config, message",
+    [
+        ({"clean": "false"}, "clean must be a boolean"),
+        ({"score": 1}, "score must be a boolean"),
+        ({"chunk_size": 100.5}, "chunk_size must be an integer"),
+        ({"overlap": True}, "overlap must be an integer"),
+    ],
+)
+def test_from_config_rejects_wrong_primitive_types(config, message):
+    with pytest.raises(TypeError, match=message):
+        Pipeline.from_config(config)
+
+
+def test_cli_reports_malformed_yaml_config(tmp_path, capsys):
+    pytest.importorskip("yaml")
+    config = tmp_path / "pipeline.yaml"
+    config.write_text("chunk_size: [1, 2\n")
+
+    code = main(["check", str(tmp_path), "--config", str(config)])
+
+    assert code == 2
+    assert "invalid YAML" in capsys.readouterr().err
