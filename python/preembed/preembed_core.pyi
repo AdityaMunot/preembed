@@ -5,10 +5,18 @@ def clean_text(text: str) -> str: ...
 def clean_text_structured(text: str) -> str: ...
 def normalize_structure(text: str) -> str: ...
 def chunk_text(
-    text: str, chunk_size: int, overlap: int, preserve_headings: bool
+    text: str,
+    chunk_size: int,
+    overlap: int,
+    preserve_headings: bool,
+    semantic: bool = False,
 ) -> list[str]: ...
 def chunk_text_spans(
-    text: str, chunk_size: int, overlap: int, preserve_headings: bool
+    text: str,
+    chunk_size: int,
+    overlap: int,
+    preserve_headings: bool,
+    semantic: bool = False,
 ) -> list[tuple[int, int]]: ...
 def dedupe_chunks(
     chunks: list[str],

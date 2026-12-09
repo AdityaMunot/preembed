@@ -279,3 +279,19 @@ def test_score_preset_changes_scores(tmp_path, capsys):
         scores[preset] = json.loads(output.read_text().splitlines()[0])["score"]
     capsys.readouterr()
     assert scores["medical"] < scores["default"]
+
+
+def test_export_semantic_chunk_mode_splits_at_sentences(tmp_path):
+    source = tmp_path / "doc.md"
+    source.write_text(PROSE, encoding="utf-8")
+    output = tmp_path / "chunks.jsonl"
+
+    code = main(
+        ["export", str(source), "-o", str(output), "--chunk-size", "30"]
+        + ["--overlap", "0", "--chunk-mode", "semantic"]
+    )
+
+    records = [json.loads(line) for line in output.read_text().splitlines()]
+    assert code == 0
+    assert len(records) > 1
+    assert all(record["text"].endswith(".") for record in records)

@@ -84,6 +84,15 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
         default=64,
         help="words of overlap between chunks; must be < chunk size (default: 64)",
     )
+    parser.add_argument(
+        "--chunk-mode",
+        choices=("word", "semantic"),
+        default="word",
+        help=(
+            "word packs words up to the chunk size; semantic splits paragraphs, then "
+            "sentences, then words only as needed (default: word)"
+        ),
+    )
     parser.add_argument("--no-clean", action="store_true", help="skip text cleaning")
     parser.add_argument(
         "--no-dedupe", action="store_true", help="skip duplicate removal"
@@ -301,6 +310,7 @@ def main(argv: list[str] | None = None) -> int:
         on_error="collect" if args.on_error == "skip" else "raise",
         frontmatter=args.frontmatter,
         score_config=_SCORE_PRESETS[args.score_preset](),
+        chunk_mode=args.chunk_mode,
     )
     logger = logging.getLogger("preembed")
     handler: logging.Handler | None = None

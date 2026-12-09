@@ -139,6 +139,7 @@ One unreadable file aborts a run by default. `Pipeline(on_error="skip")` (`--on-
 | Need | Use |
 |---|---|
 | Chunk sizes in model tokens | `Pipeline(tokenizer=tiktoken.get_encoding("cl100k_base").encode_ordinary)`, or `--tokenizer tiktoken:cl100k_base` |
+| Chunks that end on sentence boundaries | `Pipeline(chunk_mode="semantic")`, `chunk_text(text, mode="semantic")`, or `--chunk-mode semantic`: paragraphs first, then sentences (skipping abbreviations like "e.g." and "Dr."), then words, packed up to `chunk_size` words; overlap repeats whole trailing sentences or paragraphs. Not combinable with a tokenizer. |
 | Remove site-specific boilerplate | `register_cleaner(r"Page \d+ of \d+")` (Rust regex, compiled once) |
 | Penalize or label content | `register_score_rule(r"(?i)cookie policy", -0.3, warning="boilerplate")` |
 | Add your own quality signal | `@register_scorer("relevance", weight=0.15)` on a `str -> float` function |
