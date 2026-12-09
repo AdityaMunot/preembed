@@ -96,7 +96,8 @@ pub struct ScoredChunk {
 /// batches); chunks of earlier calls are not revisited.
 #[derive(Debug, Default)]
 pub struct DuplicateCounts {
-    counts: HashMap<u128, u32, FnvBuildHasher>,
+    /// Saturating: only whether a text occurs more than once matters.
+    counts: HashMap<u128, u8, FnvBuildHasher>,
     only_empty: bool,
 }
 
@@ -148,7 +149,8 @@ pub fn score_chunks_counted(
 ) -> Vec<ScoredChunk> {
     let keys: Vec<Option<u128>> = chunks.iter().map(|chunk| duplicates.key(chunk)).collect();
     for key in keys.iter().flatten() {
-        *duplicates.counts.entry(*key).or_insert(0) += 1;
+        let count = duplicates.counts.entry(*key).or_insert(0);
+        *count = count.saturating_add(1);
     }
     let boilerplate = Boilerplate::new(config);
     let mut unique = HashSet::default();
@@ -676,5 +678,17 @@ mod tests {
         let empty = score_chunks_counted(&chunks, &config, &mut DuplicateCounts::only_empty());
         assert_eq!(flagged(all), [true, true, true, true, false]);
         assert_eq!(flagged(empty), [true, true, false, false, false]);
+    }
+
+    #[test]
+    fn duplicate_counts_saturate_across_many_calls() {
+        let config = ScoreConfig::default();
+        let mut counts = DuplicateCounts::new();
+        let chunk = [words(30)];
+        for _ in 0..300 {
+            score_chunks_counted(&chunk, &config, &mut counts);
+        }
+        let last = score_chunks_counted(&chunk, &config, &mut counts);
+        assert_eq!(last[0].warnings, ["duplicate_likelihood"]);
     }
 }
