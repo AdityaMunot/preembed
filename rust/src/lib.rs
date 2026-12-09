@@ -67,6 +67,12 @@ fn chunk_text(
     Ok(py.detach(|| chunker(text, chunk_size, overlap, preserve_headings)))
 }
 
+/// `(content start, content end, language)` of each fenced code block, in code points.
+#[pyfunction]
+fn code_blocks(py: Python<'_>, text: &str) -> Vec<(usize, usize, String)> {
+    py.detach(|| clean::code_blocks(text))
+}
+
 /// Chunk boundaries as Python (code point) offsets into `text`.
 #[pyfunction]
 #[pyo3(signature = (text, chunk_size, overlap, preserve_headings, semantic=false))]
@@ -79,12 +85,14 @@ fn chunk_text_spans(
     semantic: bool,
 ) -> PyResult<Vec<(usize, usize)>> {
     validate_chunk_config(chunk_size, overlap)?;
-    let chunker = if semantic {
-        chunk::semantic_chunk_spans
-    } else {
-        chunk::chunk_spans
-    };
-    Ok(py.detach(|| code_point_spans(text, chunker(text, chunk_size, overlap, preserve_headings))))
+    Ok(py.detach(|| {
+        let spans = if semantic {
+            chunk::semantic_chunk_spans(text, chunk_size, overlap, preserve_headings)
+        } else {
+            chunk::chunk_spans(text, chunk_size, overlap, preserve_headings)
+        };
+        code_point_spans(text, spans)
+    }))
 }
 
 fn code_point_spans(text: &str, spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
@@ -417,6 +425,7 @@ fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(normalize_structure, module)?)?;
     module.add_function(wrap_pyfunction!(chunk_text, module)?)?;
     module.add_function(wrap_pyfunction!(chunk_text_spans, module)?)?;
+    module.add_function(wrap_pyfunction!(code_blocks, module)?)?;
     module.add_function(wrap_pyfunction!(dedupe_chunks, module)?)?;
     module.add_function(wrap_pyfunction!(score_chunks, module)?)?;
     module.add_class::<CleanRuleSet>()?;

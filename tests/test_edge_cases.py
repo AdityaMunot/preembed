@@ -478,3 +478,15 @@ def test_unclosed_code_fence_still_labels_split_code_chunks():
     languages = [chunk.code_language for chunk in result.scored_chunks]
     assert languages[0] is None
     assert languages[1:] == ["python"] * 5
+
+
+def test_code_blocks_use_python_whitespace_and_code_point_offsets():
+    from preembed.pipeline import _code_blocks
+
+    # U+001C counts as whitespace for str.strip() but not for Rust's char::is_whitespace.
+    text = "é日本\n\x1c```rust\x1c\nfn main() {}\n\u3000```\u3000\ntail"
+    start = text.index("fn")
+    end = text.index("\u3000```")
+    assert _code_blocks(text) == [(start, end, "rust")]
+    unclosed = "```\nunclosed é"
+    assert _code_blocks(unclosed) == [(4, len(unclosed), "")]

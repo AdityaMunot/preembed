@@ -40,10 +40,9 @@ from .readers import (
 )
 from .text import (
     PreembedError,
-    _closes_fence,
     _native_call,
+    _native_text_call,
     _token_count,
-    _fence_open,
     chunk_spans,
     clean_text,
     score_chunks,
@@ -1318,26 +1317,7 @@ def _is_supported_text_file(path: Path) -> bool:
 
 def _code_blocks(text: str) -> list[tuple[int, int, str]]:
     """``(content start, content end, language)`` of each fenced code block."""
-    blocks: list[tuple[int, int, str]] = []
-    fence: tuple[str, int] | None = None
-    content_start, language = 0, ""
-    position = 0
-    for line in text.split("\n"):
-        stripped = line.strip()
-        line_end = position + len(line) + 1
-        if fence is None:
-            opened = _fence_open(stripped)
-            if opened is not None:
-                fence, content_start = opened, line_end
-                info = stripped[opened[1] :].split()
-                language = info[0] if info else ""
-        elif _closes_fence(stripped, *fence):
-            blocks.append((content_start, position, language))
-            fence = None
-        position = line_end
-    if fence is not None:
-        blocks.append((content_start, len(text), language))
-    return blocks
+    return _native_text_call(_core.code_blocks, text, context="code_blocks")
 
 
 def _attach_metadata(

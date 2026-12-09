@@ -80,6 +80,66 @@ pub(crate) fn is_fence_close(line: &str, marker: char, length: usize) -> bool {
     line.chars().count() >= length && line.chars().all(|c| c == marker)
 }
 
+/// Python's `str.isspace`: Unicode White_Space plus the ASCII separators U+001C..U+001F.
+fn is_py_space(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+/// `(content start, content end, language)` of each fenced code block, in code points.
+///
+/// Lines are split on `\n` and trimmed like Python's `str.strip()`; an unclosed block
+/// runs to the end of the text.
+pub fn code_blocks(text: &str) -> Vec<(usize, usize, String)> {
+    let ascii = text.is_ascii();
+    let mut blocks = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
+    let (mut content_start, mut language) = (0, String::new());
+    let mut position = 0;
+    for line in text.split('\n') {
+        let line_end = position
+            + if ascii {
+                line.len()
+            } else {
+                line.chars().count()
+            }
+            + 1;
+        let stripped = line.trim_matches(is_py_space);
+        // Only lines starting with a fence character can open or close a block.
+        if stripped.starts_with(['`', '~']) {
+            match fence {
+                None => {
+                    if let Some(opened) = fence_open(stripped) {
+                        fence = Some(opened);
+                        content_start = line_end;
+                        // The marker is ASCII, so its length in chars is also in bytes.
+                        language = stripped[opened.1..]
+                            .split(is_py_space)
+                            .find(|word| !word.is_empty())
+                            .unwrap_or("")
+                            .to_string();
+                    }
+                }
+                Some((marker, length)) => {
+                    if is_fence_close(stripped, marker, length) {
+                        blocks.push((content_start, position, std::mem::take(&mut language)));
+                        fence = None;
+                    }
+                }
+            }
+        }
+        position = line_end;
+    }
+    if fence.is_some() {
+        let end = if ascii {
+            text.len()
+        } else {
+            text.chars().count()
+        };
+        blocks.push((content_start, end, language));
+    }
+    blocks
+}
+
 fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
     let mut lookups = Lookups::new(text);
     let mut output = String::with_capacity(text.len());
@@ -1190,7 +1250,16 @@ fn find_ascii_case_insensitive(haystack: &str, start: usize, needle: &str) -> Op
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_text, clean_text_structured};
+    use super::{clean_text, clean_text_structured, code_blocks};
+
+    #[test]
+    fn code_blocks_report_code_point_offsets_and_language() {
+        let text = "é\n```py x\nprint()\n```\n~~~\nopen";
+        assert_eq!(
+            code_blocks(text),
+            vec![(10, 18, "py".to_string()), (26, 30, String::new())]
+        );
+    }
 
     #[test]
     fn structured_clean_keeps_paragraph_breaks_for_markdown() {

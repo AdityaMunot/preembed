@@ -44,6 +44,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `chunk_text`/`chunk_spans` raise `TypeError` for a non-integer `chunk_size`/`overlap` or non-boolean `preserve_headings` instead of `PreembedError`, matching `Pipeline`.
 - `preembed.compare.evaluate`/`compare` reject `k <= 0`; a negative `k` silently retrieved all but the last results.
 
+### Performance
+- Code-block language detection (`code_language`) runs in Rust and frontmatter detection exits early for documents without it; release builds use fat LTO. `Pipeline.run` without dedupe or scoring is back to 0.4.0 speed on the synthetic benchmark.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added
