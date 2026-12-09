@@ -10,7 +10,7 @@ import json
 import math
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +21,7 @@ from .pipeline import (
     _load_documents,
     _logger,
 )
+from .readers import DEFAULT_READERS, Reader
 from .text import _token_count
 from .types import DocumentError, Tokenizer
 
@@ -205,40 +206,58 @@ def baseline_chunks(
     overlap: int,
     tokenizer: Tokenizer | None = None,
     errors: list[DocumentError] | None = None,
+    readers: Mapping[str, Reader] | None = None,
 ) -> list[SourcedChunk]:
     """Naive fixed-size windows over each raw document: no cleaning or dedupe.
 
     Windows hold ``chunk_size`` whitespace words with ``overlap`` words shared
     between neighbors. With a tokenizer, each window is the most words whose
     joined text fits in ``chunk_size`` tokens; a word longer than that is split.
-    A document that fails raises, or is skipped and appended to ``errors``.
+    Files are read with ``readers`` (default: the built-in readers), as the
+    pipeline reads them. A document that fails raises, or is skipped and
+    appended to ``errors``.
     """
-    documents, _ = _load_documents(source)
+    readers = DEFAULT_READERS if readers is None else readers
+    documents, _ = _load_documents(source, readers)
     chunks: list[SourcedChunk] = []
     for document in documents:
         try:
-            windows = _windows(document.read(), chunk_size, overlap, tokenizer)
+            text = document.read(readers)[0]
+        except Exception as exc:
+            # Readers may be user code, so any failure is confined to its document.
+            if errors is None:
+                raise
+            _skip_baseline_document(document.name, exc, errors)
+            continue
+        try:
+            windows = _windows(text, chunk_size, overlap, tokenizer)
         except _DOCUMENT_ERRORS as exc:
             if errors is None:
                 raise
-            errors.append(DocumentError(document.name, type(exc).__name__, str(exc)))
-            # Same event as Pipeline's skipped documents, tagged with the side.
-            _logger.info(
-                "baseline skipped document %s: %s: %s",
-                document.name,
-                type(exc).__name__,
-                exc,
-                extra={
-                    "event": "document_error",
-                    "side": "baseline",
-                    "document": document.name,
-                    "error_type": type(exc).__name__,
-                    "error": str(exc),
-                },
-            )
+            _skip_baseline_document(document.name, exc, errors)
             continue
         chunks.extend((document.name, window) for window in windows)
     return chunks
+
+
+def _skip_baseline_document(
+    name: str, exc: Exception, errors: list[DocumentError]
+) -> None:
+    errors.append(DocumentError(name, type(exc).__name__, str(exc)))
+    # Same event as Pipeline's skipped documents, tagged with the side.
+    _logger.info(
+        "baseline skipped document %s: %s: %s",
+        name,
+        type(exc).__name__,
+        exc,
+        extra={
+            "event": "document_error",
+            "side": "baseline",
+            "document": name,
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+        },
+    )
 
 
 def _windows(
@@ -320,6 +339,7 @@ def compare(
     With ``pipeline.on_error`` other than ``"raise"``, unreadable documents are
     skipped on both sides and reported instead of aborting.
     """
+    pipeline._validate_config()
     baseline_errors: list[DocumentError] = []
     base = baseline_chunks(
         source,
@@ -327,6 +347,7 @@ def compare(
         pipeline.overlap,
         pipeline.tokenizer,
         errors=None if pipeline.on_error == "raise" else baseline_errors,
+        readers=pipeline._readers(),
     )
     result = pipeline.run(source)
     ours = [

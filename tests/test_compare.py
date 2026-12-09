@@ -2,9 +2,9 @@ import json
 
 import pytest
 from preembed import Pipeline
-from preembed import pipeline as pipeline_module
 from preembed.cli import main
 from preembed.compare import Query, baseline_chunks, compare, evaluate
+from preembed.readers import DEFAULT_READERS
 
 AGENTS = "# Agents\n\n" + "Agents plan tasks and call tools to finish work. " * 40
 MEMORY = "# Memory\n\n" + "Memory stores past conversations for later recall. " * 40
@@ -168,14 +168,14 @@ def test_cli_compare_on_error_skip_reports_unreadable_files(
 ):
     corpus = _versioned_corpus(tmp_path)
     queries = _queries(tmp_path, [{"query": "agents call tools"}])
-    real = pipeline_module._read_text_file
+    real = DEFAULT_READERS[".md"]
 
     def read(path):
         if path.name == "memory.md":
             raise PermissionError(13, "Permission denied")
         return real(path)
 
-    monkeypatch.setattr(pipeline_module, "_read_text_file", read)
+    monkeypatch.setitem(DEFAULT_READERS, ".md", read)
     args = ["compare", str(corpus), "--queries", str(queries)]
 
     assert main(args) == 2
@@ -207,3 +207,24 @@ def test_cli_compare_shows_pipeline_warnings(tmp_path, capsys):
     assert main([*args, "--json"]) == 0
     summary = json.loads(capsys.readouterr().out)
     assert any(w.startswith("keep_policy_unreliable") for w in summary["warnings"])
+
+
+def test_compare_baseline_uses_pipeline_readers(tmp_path):
+    def read(path):
+        if path.stem == "bad":
+            raise RuntimeError("cannot parse")
+        return "Agents plan tasks and call tools."
+
+    (tmp_path / "good.xyz").write_text("x", encoding="utf-8")
+    (tmp_path / "bad.xyz").write_text("x", encoding="utf-8")
+    (tmp_path / "rows.csv").write_text("name,role\nBob,agent\n", encoding="utf-8")
+    pipeline = Pipeline(readers={".xyz": read}, on_error="collect")
+
+    result = compare(str(tmp_path), [Query("agents", ["good.xyz"])], pipeline)
+    base = baseline_chunks(str(tmp_path), 64, 8, readers=pipeline._readers(), errors=[])
+
+    assert result.baseline.hit_at_k == 1.0
+    assert [(e.name, e.error_type) for e in result.baseline_errors] == [
+        ("bad.xyz", "RuntimeError")
+    ]
+    assert ("rows.csv", "name: Bob role: agent") in base

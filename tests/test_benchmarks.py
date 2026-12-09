@@ -154,10 +154,10 @@ def test_token_benchmark_accepts_special_token_text(bench):
 
 
 def test_benchmark_loader_matches_pipeline_suffixes(bench):
-    from preembed.pipeline import _SUPPORTED_SUFFIXES
+    from preembed.readers import DEFAULT_READERS
 
     corpus, _ = bench
-    assert corpus.SUPPORTED_SUFFIXES == _SUPPORTED_SUFFIXES
+    assert corpus.SUPPORTED_SUFFIXES == frozenset(DEFAULT_READERS)
 
 
 def test_real_docs_benchmark_dedupes_versioned_folder(
@@ -239,3 +239,17 @@ def test_scale_wikitext_parser_converts_padded_headings(
     assert articles[0][1] == (
         "# Valkyria Chronicles\nIntro text .\n\n## Gameplay\nBody .\n\n### Combat\n"
     )
+
+
+def test_real_docs_loader_lists_folder_with_default_readers(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+):
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    real_docs = importlib.import_module("real_docs")
+    page = tmp_path / "v1" / "en" / "agents.mdx"
+    page.parent.mkdir(parents=True)
+    page.write_text("Agents call tools.", encoding="utf-8")
+
+    assert real_docs.load_docs(tmp_path, "en") == [
+        ("v1/en/agents.mdx", "Agents call tools.")
+    ]

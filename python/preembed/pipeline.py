@@ -6,10 +6,11 @@ import errno
 import inspect
 import logging
 import math
+import re
 import time
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Hashable, Iterator
+from collections.abc import Callable, Hashable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
@@ -17,10 +18,12 @@ from typing import Any, Protocol
 
 from . import preembed_core as _core
 from .frontmatter import HEAD_BYTES, frontmatter_time, split_frontmatter
+from .readers import DEFAULT_READERS, RECORD_READERS, Reader, read_text
 from .text import (
     PreembedError,
     _closes_fence,
     _native_call,
+    _token_count,
     _fence_open,
     chunk_spans,
     clean_text,
@@ -72,28 +75,6 @@ CHUNK_MODES = ("word", "semantic")
 GroupFunction = Callable[[DocumentInfo], Hashable | None]
 
 _MAX_FOLDER_DEPTH = 8
-_SUPPORTED_SUFFIXES = frozenset(
-    {
-        "",
-        ".txt",
-        ".text",
-        ".md",
-        ".markdown",
-        ".mdx",
-        ".rst",
-        ".adoc",
-        ".asciidoc",
-        ".org",
-        ".tex",
-        ".html",
-        ".htm",
-        ".xhtml",
-        ".log",
-        ".json",
-        ".csv",
-        ".tsv",
-    }
-)
 _SKIPPED_SUFFIX_EXAMPLES = 5
 # Files written within this many seconds of each other were likely checked out or
 # copied together, so their modification times say nothing about real edits.
@@ -138,6 +119,9 @@ class Pipeline:
     # "word" packs words (or tokens, with a tokenizer) up to chunk_size; "semantic"
     # splits paragraphs, then sentences, then words only as needed (word budget only).
     chunk_mode: str = "word"
+    # Extra or replacement file readers by suffix (".ext" -> function Path -> str),
+    # merged over the defaults. Folder runs skip files whose suffix has no reader.
+    readers: Mapping[str, Reader] | None = None
 
     def run(
         self,
@@ -149,15 +133,16 @@ class Pipeline:
         if not isinstance(source, str):
             raise TypeError("Pipeline.run() expects raw text or a path string.")
         self._validate_config()
+        readers = self._readers()
 
         report = _Progress(progress)
         metrics = PipelineMetrics()
         started = time.perf_counter()
-        documents, skipped = _load_documents(source)
+        documents, skipped = _load_documents(source, readers)
         warnings: list[str] = _skipped_warnings(skipped)
         with_meta = self._needs_frontmatter()
         ranks, superseded, selected = self._apply_keep(
-            [document.info(with_meta) for document in documents], warnings
+            [document.info(readers, with_meta) for document in documents], warnings
         )
         metrics.input_documents = len(documents)
         documents = [documents[i] for i in selected]
@@ -171,11 +156,9 @@ class Pipeline:
         failures: list[DocumentError] = []
 
         for doc_index, document in enumerate(documents):
-            try:
-                chunks, metadata = self._process(document.name, document.read, metrics)
-            except _DOCUMENT_ERRORS as exc:
-                self._handle_failure(document.name, exc, failures)
-                chunks, metadata = [], []
+            chunks, metadata = self._process(
+                document.name, partial(document.read, readers), metrics, failures
+            )
             report("clean", doc_index + 1, len(documents), doc_index + 1)
             all_chunks.extend(chunks)
             all_metadata.extend(metadata)
@@ -285,6 +268,7 @@ class Pipeline:
         if batch_size <= 0:
             raise ValueError("batch_size must be greater than 0")
         self._validate_config()
+        readers = self._readers()
 
         report = _Progress(progress)
         # Carried to the next yielded result, like pending warnings.
@@ -299,7 +283,7 @@ class Pipeline:
         if path.is_file():
             file_list = [path]
         elif path.is_dir():
-            file_list, skipped = _list_folder(path)
+            file_list, skipped = _list_folder(path, readers)
         else:
             raise ValueError("Pipeline.stream() requires a file or directory path")
 
@@ -314,7 +298,10 @@ class Pipeline:
         pending_warnings = _skipped_warnings(skipped)
         pending_failures: list[DocumentError] = []
         ranks, pending_superseded, selected = self._apply_keep(
-            [_file_info(doc_name(f), f, self._needs_frontmatter()) for f in file_list],
+            [
+                _file_info(doc_name(f), f, self._needs_frontmatter(), readers)
+                for f in file_list
+            ],
             pending_warnings,
         )
         if ranks is not None:
@@ -343,15 +330,12 @@ class Pipeline:
 
             metrics.input_documents += len(batch_files)
             for i, file_path in enumerate(batch_files):
-                try:
-                    chunks, metadata = self._process(
-                        doc_name(file_path),
-                        partial(_read_text_file, file_path),
-                        metrics,
-                    )
-                except _DOCUMENT_ERRORS as exc:
-                    self._handle_failure(doc_name(file_path), exc, batch_failures)
-                    chunks, metadata = [], []
+                chunks, metadata = self._process(
+                    doc_name(file_path),
+                    partial(_read_file, file_path, readers),
+                    metrics,
+                    batch_failures,
+                )
                 done = batch_start + i + 1
                 report("clean", done, total_files, done)
                 batch_chunks.extend(chunks)
@@ -494,49 +478,79 @@ class Pipeline:
         )
 
     def _process(
-        self, name: str, read: Callable[[], str], metrics: PipelineMetrics
+        self,
+        name: str,
+        read: Callable[[], tuple[str, bool]],
+        metrics: PipelineMetrics,
+        failures: list[DocumentError],
     ) -> tuple[list[str], list[ChunkMetadata]]:
-        """Read, clean, and chunk one document, adding stage times to metrics."""
+        """Read, clean, and chunk one document, adding stage times to metrics.
+
+        A failing document is handled per ``on_error`` and yields no chunks.
+        """
         # try/finally so time spent on a document that fails still counts.
         started = time.perf_counter()
         try:
-            text = read()
+            text, records = read()
+        except Exception as exc:
+            # Readers may be user code, so any failure is confined to its document.
+            self._handle_failure(name, exc, failures)
+            return [], []
         finally:
             now = time.perf_counter()
             metrics.load_seconds += now - started
             started = now
         try:
-            text = self._prepare(text)
-        finally:
-            now = time.perf_counter()
-            metrics.clean_seconds += now - started
-            started = now
-        try:
-            return self._chunk(name, text)
-        finally:
-            metrics.chunk_seconds += time.perf_counter() - started
+            try:
+                text = self._prepare(text, records)
+            finally:
+                now = time.perf_counter()
+                metrics.clean_seconds += now - started
+                started = now
+            try:
+                return self._chunk(name, text, records)
+            finally:
+                metrics.chunk_seconds += time.perf_counter() - started
+        except _DOCUMENT_ERRORS as exc:
+            self._handle_failure(name, exc, failures)
+            return [], []
+
+    def _readers(self) -> dict[str, Reader]:
+        readers = dict(DEFAULT_READERS)
+        for suffix, reader in (self.readers or {}).items():
+            readers[suffix.lower()] = reader
+        return readers
 
     def _needs_frontmatter(self) -> bool:
         # Only ranking and grouping read frontmatter before a document is processed.
         return self.group is not None or self.keep != "first"
 
-    def _prepare(self, text: str) -> str:
-        if self.frontmatter == "strip":
+    def _prepare(self, text: str, records: bool = False) -> str:
+        # Record readers emit data; a leading "---" record is not frontmatter.
+        if self.frontmatter == "strip" and not records:
             text = split_frontmatter(text)[1]
+        if not self.clean:
+            return text
+        if records:
+            return _clean_records(text)
         # Keep line structure so chunk_text can split on headings, paragraphs, and code fences.
-        return clean_text(text, preserve_structure=True) if self.clean else text
+        return clean_text(text, preserve_structure=True)
 
     def _chunk(
-        self, source_document: str, text: str
+        self, source_document: str, text: str, records: bool = False
     ) -> tuple[list[str], list[ChunkMetadata]]:
         # Offsets come straight from the chunker, so they are exact by construction.
         spans = chunk_spans(
             text,
             chunk_size=self.chunk_size,
             overlap=self.overlap,
+            # A "#" at the start of a record line is data, not a Markdown heading.
+            preserve_headings=not records,
             mode=self.chunk_mode if self.tokenizer is None else "token",
             tokenizer=self.tokenizer,
         )
+        if records and self.overlap:
+            spans = _whole_record_overlap(text, spans, self._token_limits())
         chunks = [text[start:end] for start, end in spans]
         blocks = _code_blocks(text)
         block_starts = [content_start for content_start, _, _ in blocks]
@@ -548,6 +562,20 @@ class Pipeline:
                 language = blocks[position][2]
             metadata.append(ChunkMetadata(source_document, index, start, end, language))
         return chunks, metadata
+
+    def _token_limits(self) -> Callable[[str, str], bool] | None:
+        """In token mode, whether a chunk and its overlap fit their token budgets."""
+        tokenizer = self.tokenizer
+        if tokenizer is None:
+            return None
+
+        def fits(chunk: str, overlap: str) -> bool:
+            return (
+                _token_count(chunk, tokenizer) <= self.chunk_size
+                and _token_count(overlap, tokenizer) <= self.overlap
+            )
+
+        return fits
 
     def _score(self, chunks: list[str]) -> list[Chunk]:
         return score_chunks(chunks, tokenizer=self.tokenizer, config=self.score_config)
@@ -592,6 +620,23 @@ class Pipeline:
             self.score_config, ScoreConfig
         ):
             raise TypeError("score_config must be a ScoreConfig or None")
+        if self.readers is not None:
+            if not isinstance(self.readers, Mapping):
+                raise TypeError("readers must be a mapping of suffix to reader")
+            for suffix, reader in self.readers.items():
+                if not isinstance(suffix, str):
+                    raise TypeError("reader suffixes must be strings")
+                if (
+                    len(suffix) < 2
+                    or suffix[0] != "."
+                    or any(c in suffix[1:] for c in "./\\")
+                    or suffix != suffix.strip()
+                ):
+                    raise ValueError(
+                        f"reader suffix must look like '.ext', got {suffix!r}"
+                    )
+                if not callable(reader):
+                    raise TypeError(f"reader for {suffix!r} must be callable")
 
     def _apply_keep(
         self, infos: list[DocumentInfo], warnings: list[str]
@@ -694,24 +739,34 @@ class _Document:
     text: str | None = None
     path: Path | None = None
 
-    def read(self) -> str:
+    def read(self, readers: Mapping[str, Reader]) -> tuple[str, bool]:
         if self.text is not None:
-            return self.text
+            return self.text, False
         assert self.path is not None
-        return _read_text_file(self.path)
+        return _read_file(self.path, readers)
 
-    def info(self, with_frontmatter: bool = True) -> DocumentInfo:
+    def info(
+        self, readers: Mapping[str, Reader], with_frontmatter: bool = True
+    ) -> DocumentInfo:
         if self.path is None:
-            values = split_frontmatter(self.read())[0] if with_frontmatter else {}
+            values = split_frontmatter(self.text or "")[0] if with_frontmatter else {}
             return DocumentInfo(name=self.name, frontmatter=values)
-        return _file_info(self.name, self.path, with_frontmatter)
+        return _file_info(self.name, self.path, with_frontmatter, readers)
 
 
-def _file_info(name: str, path: Path, with_frontmatter: bool = True) -> DocumentInfo:
+def _file_info(
+    name: str,
+    path: Path,
+    with_frontmatter: bool = True,
+    readers: Mapping[str, Reader] = DEFAULT_READERS,
+) -> DocumentInfo:
     try:
         modified: float | None = path.stat().st_mtime
     except OSError:
         modified = None
+    with_frontmatter = with_frontmatter and not _is_record_reader(
+        _reader_for(path, readers)
+    )
     values = _read_frontmatter(path) if with_frontmatter else {}
     return DocumentInfo(
         name=name, path=str(path), modified=modified, frontmatter=values
@@ -737,7 +792,9 @@ def _effective_time(
     return dated if dated is not None else modified
 
 
-def _load_documents(source: str) -> tuple[list[_Document], Counter[str]]:
+def _load_documents(
+    source: str, readers: Mapping[str, Reader]
+) -> tuple[list[_Document], Counter[str]]:
     path = Path(source)
     try:
         exists = path.exists()
@@ -751,7 +808,7 @@ def _load_documents(source: str) -> tuple[list[_Document], Counter[str]]:
         return [_Document(name=path.name, path=path)], Counter()
 
     if exists and path.is_dir():
-        files, skipped = _list_folder(path)
+        files, skipped = _list_folder(path, readers)
         documents = [
             _Document(name=file.relative_to(path).as_posix(), path=file)
             for file in files
@@ -761,12 +818,16 @@ def _load_documents(source: str) -> tuple[list[_Document], Counter[str]]:
     return [_Document(name="<text>", text=source)], Counter()
 
 
-def _list_folder(root: Path) -> tuple[list[Path], Counter[str]]:
+def _list_folder(
+    root: Path, readers: Mapping[str, Reader] | None = None
+) -> tuple[list[Path], Counter[str]]:
     """Supported files under root, plus a count of skipped files by suffix."""
+    if readers is None:
+        readers = DEFAULT_READERS
     files: list[Path] = []
     skipped: Counter[str] = Counter()
     for file in _iter_files(root, max_depth=_MAX_FOLDER_DEPTH):
-        if _is_supported_text_file(file):
+        if file.suffix.lower() in readers:
             files.append(file)
         else:
             skipped[file.suffix.lower()] += 1
@@ -934,16 +995,80 @@ def _iter_files(root: Path, *, max_depth: int):
                 yield entry
 
 
-def _read_text_file(path: Path) -> str:
-    # Fall back to lossy UTF-8 decoding so a single non-UTF-8 file does not fail a folder run.
-    try:
-        return path.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
-        return path.read_text(encoding="utf-8", errors="replace")
+def _read_file(path: Path, readers: Mapping[str, Reader]) -> tuple[str, bool]:
+    """The file's text, and whether it holds one record per paragraph."""
+    reader = _reader_for(path, readers)
+    text = reader(path)
+    if not isinstance(text, str):
+        raise TypeError(
+            f"reader for {path.suffix!r} returned {type(text).__name__}, expected str"
+        )
+    return text, _is_record_reader(reader)
+
+
+def _reader_for(path: Path, readers: Mapping[str, Reader]) -> Reader:
+    # A single file is read even without a registered reader, as plain text.
+    return readers.get(path.suffix.lower(), read_text)
+
+
+def _is_record_reader(reader: Reader) -> bool:
+    # Identity, not hashing: custom readers may be unhashable callables.
+    return any(reader is record_reader for record_reader in RECORD_READERS)
+
+
+_RECORD_BREAK = re.compile(r"\n[^\S\n]*\n\s*")
+_NON_SPACE = re.compile(r"\S")
+
+
+def _clean_records(text: str) -> str:
+    """Clean each ``key: value`` line on its own so markup in a value (e.g. ``<p>``)
+    cannot turn into a paragraph break that splits its record."""
+    records = []
+    for record in _RECORD_BREAK.split(text):
+        lines = [line for line in map(clean_text, record.split("\n")) if line]
+        if lines:
+            records.append("\n".join(lines))
+    return "\n\n".join(records)
+
+
+def _whole_record_overlap(
+    text: str,
+    spans: list[tuple[int, int]],
+    fits: Callable[[str, str], bool] | None = None,
+) -> list[tuple[int, int]]:
+    """Trim overlap that starts inside an earlier record forward to a record start.
+
+    Overlap within one record (split because it exceeds chunk_size) is kept. With
+    ``fits`` (token mode), a trimmed start that tokenizes over budget moves on to
+    later record starts, and finally to no overlap.
+    """
+    starts = [0] + [match.end() for match in _RECORD_BREAK.finditer(text)]
+    result = [spans[0]] if spans else []
+    for (_, previous_end), (start, end) in zip(spans, spans[1:]):
+        record = bisect_right(starts, start) - 1
+        # New content begins at the first word after the previous chunk.
+        word = _NON_SPACE.search(text, previous_end)
+        content = word.start() if word else len(text)
+        following = bisect_right(starts, content)
+        # following - 1 == record: overlap and new content share one oversized record.
+        if start < previous_end and starts[record] != start and following - 1 != record:
+            candidates = [*starts[record + 1 : following], content]
+            start = candidates[0]
+            if fits is not None:
+                start = next(
+                    (
+                        candidate
+                        for candidate in candidates
+                        if fits(text[candidate:end], text[candidate:previous_end])
+                    ),
+                    content,
+                )
+        result.append((start, end))
+    return result
 
 
 def _is_supported_text_file(path: Path) -> bool:
-    return path.suffix.lower() in _SUPPORTED_SUFFIXES
+    return path.suffix.lower() in DEFAULT_READERS
 
 
 def _code_blocks(text: str) -> list[tuple[int, int, str]]:
