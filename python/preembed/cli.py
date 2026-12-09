@@ -161,6 +161,13 @@ def _add_pipeline_args(parser: argparse.ArgumentParser, source: bool = True) -> 
         ),
     )
     parser.add_argument(
+        "--workers",
+        type=_positive_int,
+        metavar="N",
+        default=None,
+        help="read, clean, and chunk N documents in parallel threads (default: 1)",
+    )
+    parser.add_argument(
         "--verbose",
         "-v",
         action="count",
@@ -385,6 +392,8 @@ def _apply_flags(base: Pipeline, args: argparse.Namespace) -> Pipeline:
         overrides["frontmatter"] = args.frontmatter
     if args.score_preset is not None:
         overrides["score_config"] = _SCORE_PRESETS[args.score_preset]()
+    if args.workers is not None:
+        overrides["max_workers"] = args.workers
     if args.on_error is not None:
         overrides["on_error"] = "collect" if args.on_error == "skip" else "raise"
     # check and export report scores; compare ranks unscored chunks.

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import errno
 import inspect
 import logging
@@ -10,12 +12,21 @@ import re
 import time
 import warnings
 from bisect import bisect_right
-from collections import Counter
-from collections.abc import Callable, Hashable, Iterator, Mapping
-from dataclasses import asdict, dataclass, fields
+from collections import Counter, deque
+from collections.abc import (
+    AsyncIterator,
+    Callable,
+    Generator,
+    Hashable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import asdict, dataclass, field, fields
 from functools import partial
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from . import preembed_core as _core
 from ._config import VERSION_KEY, load_function, read_config, write_config
@@ -130,6 +141,13 @@ class Pipeline:
     # Extra or replacement file readers by suffix (".ext" -> function Path -> str),
     # merged over the defaults. Folder runs skip files whose suffix has no reader.
     readers: Mapping[str, Reader] | None = None
+    # Threads that read, clean, and chunk documents concurrently; None or 1 processes
+    # them one at a time. Output, warnings, errors, logs, and progress calls (made from
+    # the calling thread, in document order) are the same either way. With more than
+    # one, readers and the tokenizer must be thread-safe, and the per-document stage
+    # times in metrics (load, clean, chunk) are summed across threads, so they can
+    # exceed the wall-clock time.
+    max_workers: int | None = None
 
     def to_config(self, *, strict: bool = True) -> dict[str, Any]:
         """Return the settings as a plain dict that from_config() accepts.
@@ -144,8 +162,8 @@ class Pipeline:
         self._validate_config()
         config: dict[str, Any] = {VERSION_KEY: __version__}
         omitted: list[str] = []
-        for field in fields(self):
-            value = getattr(self, field.name)
+        for setting in fields(self):
+            value = getattr(self, setting.name)
             if isinstance(value, ScoreConfig):
                 value = {
                     key: list(item) if isinstance(item, tuple) else item
@@ -154,12 +172,12 @@ class Pipeline:
             elif value is not None and not isinstance(value, (bool, int, float, str)):
                 if strict:
                     raise ValueError(
-                        f"Pipeline.{field.name} ({type(value).__name__}) cannot be "
+                        f"Pipeline.{setting.name} ({type(value).__name__}) cannot be "
                         "saved in a config; pass strict=False to leave it out"
                     )
-                omitted.append(field.name)
+                omitted.append(setting.name)
                 continue
-            config[field.name] = value
+            config[setting.name] = value
         if omitted:
             warnings.warn(
                 "pipeline config leaves out fields that cannot be saved: "
@@ -243,14 +261,14 @@ class Pipeline:
         chunk_document: list[int] = []
         failures: list[DocumentError] = []
 
-        for doc_index, document in enumerate(documents):
-            chunks, metadata = self._process(
-                document.name, partial(document.read, readers), metrics, failures
-            )
-            report("clean", doc_index + 1, len(documents), doc_index + 1)
-            all_chunks.extend(chunks)
-            all_metadata.extend(metadata)
-            chunk_document.extend([doc_index] * len(chunks))
+        jobs = [(doc.name, partial(doc.read, readers)) for doc in documents]
+        with contextlib.closing(self._process_all(jobs)) as outcomes:
+            for doc_index, (name, outcome) in enumerate(outcomes):
+                chunks, metadata = self._record(name, outcome, metrics, failures)
+                report("clean", doc_index + 1, len(documents), doc_index + 1)
+                all_chunks.extend(chunks)
+                all_metadata.extend(metadata)
+                chunk_document.extend([doc_index] * len(chunks))
 
         produced_count = len(all_chunks)
         duplicate_ratio = 0.0
@@ -420,17 +438,19 @@ class Pipeline:
             batch_failures: list[DocumentError] = []
 
             metrics.input_documents += len(batch_files)
-            for i, file_path in enumerate(batch_files):
-                chunks, metadata = self._process(
-                    doc_name(file_path),
-                    partial(_read_file, file_path, readers),
-                    metrics,
-                    batch_failures,
-                )
-                done = batch_start + i + 1
-                report("clean", done, total_files, done)
-                batch_chunks.extend(chunks)
-                batch_metadata.extend(metadata)
+            jobs = [
+                (doc_name(file), partial(_read_file, file, readers))
+                for file in batch_files
+            ]
+            with contextlib.closing(self._process_all(jobs)) as outcomes:
+                for i, (name, outcome) in enumerate(outcomes):
+                    chunks, metadata = self._record(
+                        name, outcome, metrics, batch_failures
+                    )
+                    done = batch_start + i + 1
+                    report("clean", done, total_files, done)
+                    batch_chunks.extend(chunks)
+                    batch_metadata.extend(metadata)
 
             produced_count = len(batch_chunks)
             total_produced += produced_count
@@ -549,11 +569,94 @@ class Pipeline:
                 metrics=metrics,
             )
 
+    async def arun(
+        self,
+        source: str,
+        *,
+        progress: ProgressCallback | None = None,
+    ) -> PipelineResult:
+        """Like ``run()``, in a worker thread so the event loop keeps running.
+
+        ``progress`` is called from that worker thread.
+        """
+        return await asyncio.to_thread(self.run, source, progress=progress)
+
+    async def astream(
+        self,
+        source: str,
+        *,
+        batch_size: int = 50,
+        progress: ProgressCallback | None = None,
+    ) -> AsyncIterator[PipelineResult]:
+        """Like ``stream()``, computing each batch in a worker thread.
+
+        ``progress`` is called from that worker thread.
+        """
+        results = cast(
+            Generator[PipelineResult, None, None],
+            self.stream(source, batch_size=batch_size, progress=progress),
+        )
+        try:
+            while True:
+                # A default instead of StopIteration, which cannot cross a Future.
+                result = await asyncio.to_thread(next, results, None)
+                if result is None:
+                    return
+                yield result
+        finally:
+            # Still running in its thread if the consumer was cancelled mid-batch;
+            # it is then closed when garbage collected.
+            with contextlib.suppress(ValueError):
+                results.close()
+
+    def _process_all(
+        self, jobs: Sequence[tuple[str, Callable[[], tuple[str, bool]]]]
+    ) -> Generator[tuple[str, _Outcome], None, None]:
+        """Process documents, concurrently with ``max_workers``, yielding in order."""
+        workers = self.max_workers or 1
+        if workers == 1 or len(jobs) < 2:
+            for name, read in jobs:
+                yield name, self._process(name, read)
+            return
+        executor = ThreadPoolExecutor(
+            max_workers=min(workers, len(jobs)), thread_name_prefix="preembed"
+        )
+        # Bounded read-ahead keeps at most this many processed documents in memory.
+        window = 2 * workers
+        pending: deque[tuple[str, Future[_Outcome]]] = deque()
+        try:
+            for name, read in jobs:
+                pending.append((name, executor.submit(self._process, name, read)))
+                if len(pending) >= window:
+                    done_name, future = pending.popleft()
+                    yield done_name, future.result()
+            while pending:
+                done_name, future = pending.popleft()
+                yield done_name, future.result()
+        finally:
+            # On an early exit (on_error="raise"), drop documents not yet started.
+            executor.shutdown(wait=True, cancel_futures=True)
+
+    def _record(
+        self,
+        name: str,
+        outcome: _Outcome,
+        metrics: PipelineMetrics,
+        failures: list[DocumentError],
+    ) -> tuple[list[str], list[ChunkMetadata]]:
+        """Add a document's stage times to metrics and handle its failure, if any."""
+        metrics.load_seconds += outcome.load_seconds
+        metrics.clean_seconds += outcome.clean_seconds
+        metrics.chunk_seconds += outcome.chunk_seconds
+        if outcome.error is not None:
+            self._handle_failure(name, outcome.error, failures)
+        return outcome.chunks, outcome.metadata
+
     def _handle_failure(
         self, name: str, exc: Exception, failures: list[DocumentError]
     ) -> None:
         if self.on_error == "raise":
-            raise
+            raise exc
         failures.append(DocumentError(name, type(exc).__name__, str(exc)))
         _logger.info(
             "skipped document %s: %s: %s",
@@ -568,43 +671,39 @@ class Pipeline:
             },
         )
 
-    def _process(
-        self,
-        name: str,
-        read: Callable[[], tuple[str, bool]],
-        metrics: PipelineMetrics,
-        failures: list[DocumentError],
-    ) -> tuple[list[str], list[ChunkMetadata]]:
-        """Read, clean, and chunk one document, adding stage times to metrics.
+    def _process(self, name: str, read: Callable[[], tuple[str, bool]]) -> _Outcome:
+        """Read, clean, and chunk one document, timing each stage.
 
-        A failing document is handled per ``on_error`` and yields no chunks.
+        A document error is returned in the outcome, with no chunks, so the caller
+        can handle it per ``on_error`` in document order. Safe to run in a thread.
         """
+        outcome = _Outcome()
         # try/finally so time spent on a document that fails still counts.
         started = time.perf_counter()
         try:
             text, records = read()
         except Exception as exc:
             # Readers may be user code, so any failure is confined to its document.
-            self._handle_failure(name, exc, failures)
-            return [], []
+            outcome.error = exc
+            return outcome
         finally:
             now = time.perf_counter()
-            metrics.load_seconds += now - started
+            outcome.load_seconds = now - started
             started = now
         try:
             try:
                 text = self._prepare(text, records)
             finally:
                 now = time.perf_counter()
-                metrics.clean_seconds += now - started
+                outcome.clean_seconds = now - started
                 started = now
             try:
-                return self._chunk(name, text, records)
+                outcome.chunks, outcome.metadata = self._chunk(name, text, records)
             finally:
-                metrics.chunk_seconds += time.perf_counter() - started
+                outcome.chunk_seconds = time.perf_counter() - started
         except _DOCUMENT_ERRORS as exc:
-            self._handle_failure(name, exc, failures)
-            return [], []
+            outcome.error = exc
+        return outcome
 
     def _readers(self) -> dict[str, Reader]:
         readers = dict(DEFAULT_READERS)
@@ -709,6 +808,13 @@ class Pipeline:
             raise TypeError("keep must be a policy name or a callable")
         if self.group is not None and not callable(self.group):
             raise TypeError("group must be a callable or None")
+        if self.max_workers is not None:
+            if isinstance(self.max_workers, bool) or not isinstance(
+                self.max_workers, int
+            ):
+                raise TypeError("max_workers must be an integer or None")
+            if self.max_workers < 1:
+                raise ValueError("max_workers must be at least 1")
         if self.on_error not in ON_ERROR_MODES:
             raise ValueError(
                 f"on_error must be one of {', '.join(ON_ERROR_MODES)}, "
@@ -828,6 +934,18 @@ class Pipeline:
         for position, index in enumerate(order):
             ranks[index] = position
         return ranks, warnings
+
+
+@dataclass(slots=True)
+class _Outcome:
+    """One document's chunks, stage times, and the error that stopped it, if any."""
+
+    chunks: list[str] = field(default_factory=list)
+    metadata: list[ChunkMetadata] = field(default_factory=list)
+    load_seconds: float = 0.0
+    clean_seconds: float = 0.0
+    chunk_seconds: float = 0.0
+    error: Exception | None = None
 
 
 @dataclass(slots=True)

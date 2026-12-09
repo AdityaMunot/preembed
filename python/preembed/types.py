@@ -333,7 +333,8 @@ class PipelineMetrics:
     """Where a run spent its time, and the shape of its output.
 
     Stage times are wall-clock seconds. For ``Pipeline.stream`` each result covers its
-    own batch only.
+    own batch only. With ``Pipeline(max_workers=N)``, load, clean, and chunk times are
+    summed over the documents processed in parallel, so they can exceed elapsed time.
     """
 
     # Reading files (and frontmatter for keep/group), cleaning (including frontmatter
