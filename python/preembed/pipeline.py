@@ -1366,20 +1366,40 @@ def _iter_files(root: Path, *, max_depth: int) -> Iterator[tuple[Path, str]]:
         for entry in entries:
             if entry.name.startswith("."):
                 continue
-            if entry.is_symlink():
-                link = Path(entry.path)
-                if entry.is_dir() or not _inside(link, real_root):
-                    _logger.debug(
-                        "skipped symlink %s",
-                        link,
-                        extra={"event": "document_symlink", "document": str(link)},
-                    )
-                    continue
-            if entry.is_dir():
+            try:
+                is_link = entry.is_symlink()
+                # Follows links; a link loop raises OSError (ELOOP) here.
+                is_dir = entry.is_dir()
+                is_file = not is_dir and entry.is_file()
+            except OSError:
+                # A looping or otherwise unreadable link is skipped like any rejected
+                # link; any other entry whose type cannot be read is skipped.
+                if _is_link(entry):
+                    _log_skipped_symlink(Path(entry.path))
+                continue
+            if is_link and (is_dir or not _inside(Path(entry.path), real_root)):
+                _log_skipped_symlink(Path(entry.path))
+                continue
+            if is_dir:
                 if depth < max_depth:
                     stack.append((entry.path, f"{prefix}{entry.name}/", depth + 1))
-            elif entry.is_file():
+            elif is_file:
                 yield Path(entry.path), prefix + entry.name
+
+
+def _log_skipped_symlink(link: Path) -> None:
+    _logger.debug(
+        "skipped symlink %s",
+        link,
+        extra={"event": "document_symlink", "document": str(link)},
+    )
+
+
+def _is_link(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_symlink()
+    except OSError:
+        return False
 
 
 def _inside(path: Path, real_root: Path) -> bool:

@@ -605,3 +605,24 @@ def test_keep_first_without_group_skips_document_info(tmp_path: Path, monkeypatc
 
     assert result.stats.total_documents == 2
     assert sum(b.stats.total_documents for b in batches) == 2
+
+
+def test_looping_symlinks_are_skipped_and_logged(tmp_path: Path, caplog):
+    caplog.set_level(logging.DEBUG, logger="preembed")
+    (tmp_path / "real.txt").write_text("real content " * 30, encoding="utf-8")
+    try:
+        (tmp_path / "loop.txt").symlink_to("loop.txt")
+        (tmp_path / "ping.md").symlink_to("pong.md")
+        (tmp_path / "pong.md").symlink_to("ping.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not supported here")
+
+    pipeline = Pipeline(dedupe=False)
+    for result in (pipeline.run(str(tmp_path)), *pipeline.stream(str(tmp_path))):
+        assert {m.source_document for m in result.chunk_metadata} == {"real.txt"}
+    skipped = [
+        Path(r.document).name
+        for r in caplog.records
+        if getattr(r, "event", "") == "document_symlink"
+    ]
+    assert sorted(skipped) == ["loop.txt"] * 2 + ["ping.md"] * 2 + ["pong.md"] * 2
