@@ -83,9 +83,11 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
     let last_gt = text.rfind('>');
     let mut output = String::with_capacity(text.len());
     let mut index = 0;
-    // Fence opened for each enclosing <pre>, longer than any backtick run inside it.
-    let mut pre_fences: Vec<String> = Vec::new();
-    let mut pre_scan = PreScan::default();
+    // Fence length opened for each enclosing <pre>, longer than any backtick run inside
+    // it. Only the outermost <pre> in structured mode gets a fence (0 otherwise): nested
+    // fences add nothing inside a code block, and scanning and emitting one per nested
+    // <pre> made time and output quadratic.
+    let mut pre_fences: Vec<usize> = Vec::new();
     let mut block_budget = BLOCK_SCAN_BUDGET_FACTOR * text.len() + BLOCK_SCAN_BUDGET_MIN;
 
     while index < text.len() {
@@ -130,12 +132,14 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                 Some(Markup::Close { name, end }) => {
                     if name == "pre" && !pre_fences.is_empty() {
                         let fence = pre_fences.pop().unwrap_or_default();
-                        if keep_blocks {
-                            output.push('\n');
-                            output.push_str(&fence);
-                            output.push_str("\n\n");
-                        } else {
+                        if !keep_blocks {
                             output.push(' ');
+                        } else if fence == 0 {
+                            output.push('\n');
+                        } else {
+                            output.push('\n');
+                            push_fence(&mut output, fence);
+                            output.push_str("\n\n");
                         }
                     } else {
                         push_separator(&mut output, &name, keep_blocks, !pre_fences.is_empty());
@@ -167,14 +171,19 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                     }
                     if self_closing || is_structural(&name) || closed.contains(&name) {
                         if name == "pre" && !self_closing {
-                            let fence = pre_scan.fence(text, end);
-                            if keep_blocks {
-                                output.push_str("\n\n");
-                                output.push_str(&fence);
-                                output.push('\n');
-                            } else {
+                            let fence = if !keep_blocks {
                                 output.push(' ');
-                            }
+                                0
+                            } else if !pre_fences.is_empty() {
+                                output.push('\n');
+                                0
+                            } else {
+                                let fence = pre_fence_len(text, end);
+                                output.push_str("\n\n");
+                                push_fence(&mut output, fence);
+                                output.push('\n');
+                                fence
+                            };
                             pre_fences.push(fence);
                         } else {
                             push_separator(&mut output, &name, keep_blocks, !pre_fences.is_empty());
@@ -197,6 +206,10 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
     }
 
     output
+}
+
+fn push_fence(output: &mut String, length: usize) {
+    output.extend(std::iter::repeat_n('`', length));
 }
 
 fn push_separator(output: &mut String, name: &str, keep_blocks: bool, in_pre: bool) {
@@ -296,63 +309,34 @@ fn tag_end(text: &str, from: usize) -> Option<usize> {
     None
 }
 
-/// Backtick runs of the `<pre>` content region ending at the next `</pre`, shared by
-/// every `<pre>` that opens inside it, so nested or unclosed `<pre>` tags do not rescan
-/// the rest of the text.
-#[derive(Default)]
-struct PreScan {
-    /// `[start, close)` of the scanned region.
-    start: usize,
-    close: usize,
-    /// Byte start of each backtick run, and the longest run from it to `close`.
-    runs: Vec<(usize, usize)>,
-}
-
-impl PreScan {
-    /// A code fence for a `<pre>` whose content starts at `start`: three backticks, or one
-    /// more than the longest backtick run inside the block.
-    fn fence(&mut self, text: &str, start: usize) -> String {
-        // Every start inside the region shares its first `</pre`.
-        if start < self.start || start > self.close {
-            self.scan(text, start);
+/// Length of the code fence for a `<pre>` whose content starts at `start`: three
+/// backticks, or one more than the longest backtick run before the next `</pre`.
+fn pre_fence_len(text: &str, start: usize) -> usize {
+    let close = find_ascii_case_insensitive(text, start, "</pre").unwrap_or(text.len());
+    // Entities are decoded after cleaning, so encoded backticks count too.
+    const ENTITIES: [&str; 5] = ["&#96;", "&#096;", "&#x60;", "&#X60;", "&grave;"];
+    let content = &text[start..close];
+    let (mut longest, mut run, mut position) = (0, 0, 0);
+    while position < content.len() {
+        let rest = &content[position..];
+        let width = if rest.starts_with('`') {
+            1
+        } else {
+            ENTITIES
+                .iter()
+                .find(|entity| rest.starts_with(*entity))
+                .map_or(0, |entity| entity.len())
+        };
+        if width == 0 {
+            run = 0;
+            position += rest.chars().next().map_or(1, char::len_utf8);
+            continue;
         }
-        let first = self.runs.partition_point(|(position, _)| *position < start);
-        let longest = self.runs.get(first).map_or(0, |(_, longest)| *longest);
-        "`".repeat(longest.max(2) + 1)
+        run += 1;
+        longest = longest.max(run);
+        position += width;
     }
-
-    fn scan(&mut self, text: &str, start: usize) {
-        let close = find_ascii_case_insensitive(text, start, "</pre").unwrap_or(text.len());
-        // Entities are decoded after cleaning, so encoded backticks count too.
-        const ENTITIES: [&str; 5] = ["&#96;", "&#096;", "&#x60;", "&#X60;", "&grave;"];
-        let content = &text[start..close];
-        let mut runs: Vec<(usize, usize)> = Vec::new();
-        let mut run: Option<(usize, usize)> = None;
-        let mut position = 0;
-        while position < content.len() {
-            let rest = &content[position..];
-            let width = if rest.starts_with('`') {
-                1
-            } else {
-                ENTITIES
-                    .iter()
-                    .find(|entity| rest.starts_with(*entity))
-                    .map_or(0, |entity| entity.len())
-            };
-            if width == 0 {
-                runs.extend(run.take());
-                position += rest.chars().next().map_or(1, char::len_utf8);
-                continue;
-            }
-            run.get_or_insert((start + position, 0)).1 += 1;
-            position += width;
-        }
-        runs.extend(run);
-        for i in (0..runs.len().saturating_sub(1)).rev() {
-            runs[i].1 = runs[i].1.max(runs[i + 1].1);
-        }
-        *self = Self { start, close, runs };
-    }
+    longest.max(2) + 1
 }
 
 /// Length of a tag name at the start of `text`: an ASCII letter, then letters, digits,
@@ -700,11 +684,13 @@ fn find_block_end(text: &str, start: usize, tag: &str, budget: &mut usize) -> Op
 
     let mut depth = 1usize;
     let mut position = start;
-    let result = loop {
+    loop {
         if *budget == 0 {
             return None;
         }
         let Some(open_offset) = text[position..].find('<') else {
+            // The failed search scanned the rest of the text.
+            *budget = budget.saturating_sub(text.len() - position);
             break None;
         };
         let tag_start = position + open_offset;
@@ -734,9 +720,7 @@ fn find_block_end(text: &str, start: usize, tag: &str, budget: &mut usize) -> Op
             depth += 1;
         }
         position = tag_end + 1;
-    };
-    *budget = budget.saturating_sub(text.len() - position);
-    result
+    }
 }
 
 fn is_closing_tag(tag: &str, expected: &str) -> bool {
@@ -1017,5 +1001,28 @@ mod tests {
     fn nested_pre_tags_are_not_rescanned() {
         assert_linear("<pre>", clean_text_structured);
         assert_linear("<pre>`` &#96;", clean_text_structured);
+    }
+
+    #[test]
+    fn nested_pre_fences_stay_linear_in_size() {
+        // One fence per nested <pre>, each as long as the backtick run, was ~10 GB here.
+        let text = "<pre>".repeat(100_000) + &"`".repeat(100_000);
+        assert!(clean_text(&text).len() <= text.len());
+        assert!(clean_text_structured(&text).len() <= text.len());
+    }
+
+    #[test]
+    fn nested_pre_gets_one_fence_around_all_its_code() {
+        assert_eq!(
+            clean_text_structured("<pre>a<pre>b</pre>c</pre>d"),
+            "```\na\nb\nc\n```\n\nd"
+        );
+    }
+
+    #[test]
+    fn many_closed_noise_blocks_are_all_removed() {
+        // Found blocks must not be charged the rest of the text against the scan budget.
+        let text = "<nav>menu</nav><p>keep</p>".repeat(5_000);
+        assert_eq!(clean_text(&text), vec!["keep"; 5_000].join(" "));
     }
 }

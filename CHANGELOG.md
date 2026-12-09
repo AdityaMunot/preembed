@@ -30,7 +30,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Security
 - Folder loading no longer follows symlinked directories, and reads a symlinked file only if it resolves inside the folder, so a corpus cannot pull in files such as `~/.ssh` keys.
-- Fixed quadratic-or-worse time on hostile input: unclosed `<nav>`/`<aside>`-style blocks, nested `<pre>` tags, and `<!`/`<?` without `>` in HTML cleaning; long TOML table headers and long quoted lines in frontmatter.
+- Fixed quadratic-or-worse time on hostile input: unclosed `<nav>`/`<aside>`-style blocks, nested `<pre>` tags, and `<!`/`<?` without `>` in HTML cleaning; long TOML table headers and long quoted lines in frontmatter. Nested `<pre>` tags now produce one code fence around the outermost block instead of one per tag.
 - `clean_text` and `chunk_text` accept strings with lone surrogates (e.g. from `surrogateescape`) instead of raising `PreembedError`; `clean_text` replaces them with U+FFFD and chunks stay slices of the input.
 - Markdown reports fence chunk text with a fence longer than any backtick run in it, so chunks cannot break out of their code block.
 - Added `SECURITY.md` (reporting, threat model, audit notes), cargo-fuzz targets in `rust/fuzz/`, and a weekly fuzz workflow.

@@ -202,6 +202,9 @@ def test_token_budget_holds_even_with_wrong_token_spans(
 # guards against took seconds to hours.
 _TIME_BOUND = 2.0
 
+# Caps one repeated fragment (an anchor can be 20,000 chars) so inputs stay small.
+_MAX_REPEATED_CHARS = 200_000
+
 _TAGS = st.sampled_from(
     ["div", "nav", "aside", "footer", "pre", "code", "script", "style", "p", "b", "a"]
 )
@@ -222,7 +225,9 @@ _ADVERSARIAL_HTML = st.one_of(
     st.tuples(_TAGS, st.integers(1, 5000)).map(
         lambda pair: f"<{pair[0]}>" * pair[1] + "x" + f"</{pair[0]}>" * pair[1]
     ),
-    st.tuples(_FRAGMENTS, st.integers(1, 20000)).map(lambda pair: pair[0] * pair[1]),
+    st.tuples(_FRAGMENTS, st.integers(1, 20000)).map(
+        lambda pair: pair[0] * min(pair[1], _MAX_REPEATED_CHARS // max(len(pair[0]), 1))
+    ),
 )
 
 
