@@ -174,12 +174,24 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
             }
         }
 
+        // Plain text: copy through to the next byte that can start markup or code, or to
+        // a line start (where a Markdown fence can open).
         let character = remaining
             .chars()
             .next()
             .expect("remaining text is not empty");
-        output.push(character);
-        index += character.len_utf8();
+        let mut end = index + character.len_utf8();
+        if character != '\n' {
+            end = text.as_bytes()[end..]
+                .iter()
+                .position(|byte| matches!(byte, b'<' | b'`' | b'\n'))
+                .map_or(text.len(), |offset| end + offset);
+            if text.as_bytes().get(end) == Some(&b'\n') {
+                end += 1;
+            }
+        }
+        output.push_str(&text[index..end]);
+        index = end;
     }
 
     if let Some(open) = pre_open {
@@ -253,11 +265,15 @@ fn parse_markup<'a>(lookups: &mut Lookups<'a>, index: usize) -> Option<Markup<'a
         return Some(Markup::Comment { end });
     }
     if rest.starts_with('!') || rest.starts_with('?') {
-        // Checked first so a declaration with no `>` after it does not rescan the rest.
-        if lookups.last_gt.is_none_or(|position| position < index) {
+        // Once a search finds no `>`, none follows any later `<` either: skip the rescan.
+        if lookups.no_gt_from.is_some_and(|position| position <= index) {
             return None;
         }
-        let end = index + text[index..].find('>')? + 1;
+        let Some(offset) = text[index..].find('>') else {
+            lookups.no_gt_from = Some(index);
+            return None;
+        };
+        let end = index + offset + 1;
         return Some(Markup::Comment { end });
     }
 
@@ -292,16 +308,43 @@ struct Lookups<'a> {
     text: &'a str,
     /// Lowercase names of every closing tag in the text.
     closed: HashSet<String>,
-    last_gt: Option<usize>,
-    /// Where an attribute scan outside quotes stops (`<`, `>`) or opens a quote (`"` or
-    /// `'` after `=`, ignoring whitespace).
-    tag_events: Vec<usize>,
-    double_quotes: Vec<usize>,
-    single_quotes: Vec<usize>,
+    /// A position with no `>` after it, once a declaration search has found one.
+    no_gt_from: Option<usize>,
+    /// Bytes scanned by direct searches so far. Normal documents finish with direct
+    /// searches; once they pass `direct_limit` (hostile input that rescans), the indexes
+    /// below are built and every later search is an O(log n) lookup.
+    direct_scanned: usize,
+    direct_limit: usize,
+    tag_index: Option<TagIndex>,
     /// `tag_end` result for each scan start and each position after a closing quote.
     tag_ends: HashMap<usize, Option<usize>>,
+    /// Opening and closing tags tokenized so far, in order, and where tokenizing resumes.
+    tags: Vec<Tag>,
+    tags_scanned: usize,
     blocks: Option<HashMap<String, NameTokens>>,
     code_runs: Option<CodeRuns>,
+}
+
+struct Tag {
+    start: usize,
+    end: usize,
+    /// Byte range of the tag name.
+    name: (usize, usize),
+    /// +1 for an opening tag, -1 for a closing tag.
+    delta: i8,
+}
+
+/// Bytes of direct searching allowed per byte of text (plus a floor) before switching to
+/// indexes. Only speed depends on it: both ways give the same results.
+const DIRECT_SCAN_FACTOR: usize = 4;
+const DIRECT_SCAN_FLOOR: usize = 1 << 16;
+
+struct TagIndex {
+    /// Where an attribute scan outside quotes stops (`<`, `>`) or opens a quote (`"` or
+    /// `'` after `=`, ignoring whitespace).
+    events: Vec<usize>,
+    double_quotes: Vec<usize>,
+    single_quotes: Vec<usize>,
 }
 
 /// Opening (+1) and closing (-1) tags of one name, in document order.
@@ -322,24 +365,66 @@ struct CodeRuns {
     paragraph_breaks: Vec<usize>,
 }
 
+/// `tag_end` by scanning forward, and the number of bytes scanned.
+fn tag_end_direct(text: &str, from: usize) -> (Option<usize>, usize) {
+    let mut quote: Option<u8> = None;
+    let mut after_equals = false;
+    let bytes = &text.as_bytes()[from..];
+    for (offset, byte) in bytes.iter().copied().enumerate() {
+        match quote {
+            Some(open) if byte == open => quote = None,
+            Some(_) => {}
+            None => match byte {
+                b'>' => return (Some(from + offset), offset + 1),
+                b'<' => return (None, offset + 1),
+                b'"' | b'\'' if after_equals => quote = Some(byte),
+                _ => {}
+            },
+        }
+        if quote.is_none() && !byte.is_ascii_whitespace() {
+            after_equals = byte == b'=';
+        }
+    }
+    (None, bytes.len())
+}
+
+/// `code_span_end` by scanning forward, and the number of bytes scanned.
+fn code_span_end_direct(text: &str, index: usize, run: usize) -> (Option<usize>, usize) {
+    let mut position = index + run;
+    loop {
+        let Some(offset) = text[position..].find('`') else {
+            return (None, text.len() - index);
+        };
+        let start = position + offset;
+        if text[position..start].contains("\n\n") {
+            return (None, start - index);
+        }
+        let length = text[start..].len() - text[start..].trim_start_matches('`').len();
+        if length == run {
+            return (Some(start + run), start + run - index);
+        }
+        position = start + length;
+    }
+}
+
 fn first_at_or_after(sorted: &[usize], position: usize) -> Option<usize> {
     sorted
         .get(sorted.partition_point(|&value| value < position))
         .copied()
 }
 
-impl<'a> Lookups<'a> {
-    fn new(text: &'a str) -> Self {
-        let mut tag_events = Vec::new();
+impl TagIndex {
+    fn new(text: &str) -> Self {
+        let mut events = Vec::new();
         let mut double_quotes = Vec::new();
         let mut single_quotes = Vec::new();
         let mut after_equals = false;
         for (position, byte) in text.bytes().enumerate() {
             match byte {
-                b'<' | b'>' => tag_events.push(position),
+                b'<' | b'>' => events.push(position),
                 b'"' | b'\'' => {
                     if after_equals {
-                        tag_events.push(position);
+                        events.push(position);
                     }
                     if byte == b'"' {
                         double_quotes.push(position);
@@ -354,16 +439,34 @@ impl<'a> Lookups<'a> {
             }
         }
         Self {
-            text,
-            closed: closing_tag_names(text),
-            last_gt: text.rfind('>'),
-            tag_events,
+            events,
             double_quotes,
             single_quotes,
+        }
+    }
+}
+
+impl<'a> Lookups<'a> {
+    fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            closed: closing_tag_names(text),
+            no_gt_from: None,
+            direct_scanned: 0,
+            direct_limit: DIRECT_SCAN_FACTOR * text.len() + DIRECT_SCAN_FLOOR,
+            tag_index: None,
             tag_ends: HashMap::new(),
+            tags: Vec::new(),
+            tags_scanned: 0,
             blocks: None,
             code_runs: None,
         }
+    }
+
+    /// Counts a direct search of `bytes` bytes; true once indexes should take over.
+    fn charge(&mut self, bytes: usize) -> bool {
+        self.direct_scanned += bytes;
+        self.direct_scanned > self.direct_limit
     }
 
     /// Index of the `>` ending a tag whose attributes start at `from`. Quoted attribute
@@ -372,9 +475,17 @@ impl<'a> Lookups<'a> {
     /// `text[from - 1]` must not be whitespace or `=` (it is a tag name byte or `<`), so
     /// whether a quote opens depends only on its position, and the result only on `from`.
     fn tag_end(&mut self, from: usize) -> Option<usize> {
+        if self.tag_index.is_none() {
+            let (result, scanned) = tag_end_direct(self.text, from);
+            if self.charge(scanned) {
+                self.tag_index = Some(TagIndex::new(self.text));
+            }
+            return result;
+        }
         let bytes = self.text.as_bytes();
+        let index = self.tag_index.as_ref()?;
         // Fast path for tags without quoted attributes: nothing worth remembering.
-        let first = first_at_or_after(&self.tag_events, from)?;
+        let first = first_at_or_after(&index.events, from)?;
         match bytes[first] {
             b'>' => return Some(first),
             b'<' => return None,
@@ -387,14 +498,14 @@ impl<'a> Lookups<'a> {
                 break known;
             }
             visited.push(position);
-            let Some(event) = first_at_or_after(&self.tag_events, position) else {
+            let Some(event) = first_at_or_after(&index.events, position) else {
                 break None;
             };
             let quotes = match bytes[event] {
                 b'>' => break Some(event),
                 b'<' => break None,
-                b'"' => &self.double_quotes,
-                _ => &self.single_quotes,
+                b'"' => &index.double_quotes,
+                _ => &index.single_quotes,
             };
             let Some(close) = first_at_or_after(quotes, event + 1) else {
                 break None;
@@ -420,7 +531,13 @@ impl<'a> Lookups<'a> {
             return Some(close_start + close_end_offset + 1);
         }
         if self.blocks.is_none() {
-            self.blocks = Some(self.tokenize_tags());
+            // Direct search over the tag stream; nested or unclosed blocks that would make
+            // repeated searches expensive switch to the per-name index.
+            let found = self.block_end_direct(start, tag);
+            if !self.charge(found.1) {
+                return found.0;
+            }
+            self.blocks = Some(self.group_tags());
         }
         let tokens = self.blocks.as_mut()?.get_mut(tag)?;
         if tokens.next_lower.is_empty() {
@@ -431,52 +548,90 @@ impl<'a> Lookups<'a> {
         (past_close != usize::MAX).then(|| tokens.ends[past_close - 1])
     }
 
-    /// Every opening and closing tag in the text, skipping comments, grouped by
-    /// lowercase name. Self-closing tags are left out: they never change nesting depth.
-    fn tokenize_tags(&mut self) -> HashMap<String, NameTokens> {
+    /// `block_end` by walking the tag stream from `start`, and the bytes walked.
+    fn block_end_direct(&mut self, start: usize, tag: &str) -> (Option<usize>, usize) {
+        while self.tags.last().is_none_or(|last| last.start < start) && self.next_tag() {}
+        let mut next = self.tags.partition_point(|token| token.start < start);
+        let mut depth = 1isize;
+        loop {
+            if next == self.tags.len() && !self.next_tag() {
+                return (None, self.text.len() - start);
+            }
+            let token = &self.tags[next];
+            if self.text[token.name.0..token.name.1].eq_ignore_ascii_case(tag) {
+                depth += isize::from(token.delta);
+                if depth == 0 {
+                    return (Some(token.end), token.end - start);
+                }
+            }
+            next += 1;
+        }
+    }
+
+    /// Tokenize the next opening or closing tag into `tags`, skipping comments, bare
+    /// `<`, declarations, and self-closing tags (which never change nesting depth).
+    /// Returns false at the end of the text.
+    fn next_tag(&mut self) -> bool {
         let text = self.text;
-        let mut names: HashMap<String, NameTokens> = HashMap::new();
-        let mut position = 0;
-        while let Some(offset) = text[position..].find('<') {
-            let tag_start = position + offset;
+        while let Some(offset) = text[self.tags_scanned..].find('<') {
+            let tag_start = self.tags_scanned + offset;
             if text[tag_start..].starts_with("<!--") {
-                position = text[tag_start..]
+                self.tags_scanned = text[tag_start..]
                     .find("-->")
                     .map_or(text.len(), |offset| tag_start + offset + 3);
                 continue;
             }
             // Quoted attribute values may contain `<` and `>`; a bare `<` is not a tag.
             let Some(tag_end) = self.tag_end(tag_start + 1) else {
-                position = tag_start + 1;
+                self.tags_scanned = tag_start + 1;
                 continue;
             };
-            position = tag_end + 1;
-            let inner = text[tag_start + 1..tag_end].trim_start();
-            let (name, delta) = if let Some(rest) = inner.strip_prefix('/') {
+            self.tags_scanned = tag_end + 1;
+            let inner_start = tag_start + 1;
+            let inner = &text[inner_start..tag_end];
+            let trimmed = inner.trim_start();
+            let offset = inner_start + inner.len() - trimmed.len();
+            let (name, delta) = if let Some(rest) = trimmed.strip_prefix('/') {
                 let name = rest.split(|c: char| c.is_whitespace() || c == '>').next();
-                (name.unwrap_or(""), -1)
-            } else if inner.starts_with(['!', '?']) || inner.trim_end().ends_with('/') {
+                ((offset + 1, name.unwrap_or("").len()), -1)
+            } else if trimmed.starts_with(['!', '?']) || trimmed.trim_end().ends_with('/') {
                 continue;
             } else {
-                let name = inner
+                let name = trimmed
                     .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
                     .next();
-                (name.unwrap_or(""), 1)
+                ((offset, name.unwrap_or("").len()), 1)
             };
-            if name.is_empty() {
+            if name.1 == 0 {
                 continue;
             }
-            let tokens = names
-                .entry(name.to_ascii_lowercase())
-                .or_insert_with(|| NameTokens {
-                    starts: Vec::new(),
-                    ends: Vec::new(),
-                    deltas: Vec::new(),
-                    next_lower: Vec::new(),
-                });
-            tokens.starts.push(tag_start);
-            tokens.ends.push(tag_end + 1);
-            tokens.deltas.push(delta);
+            self.tags.push(Tag {
+                start: tag_start,
+                end: tag_end + 1,
+                name: (name.0, name.0 + name.1),
+                delta,
+            });
+            return true;
+        }
+        self.tags_scanned = text.len();
+        false
+    }
+
+    /// Every opening and closing tag in the text, grouped by lowercase name.
+    fn group_tags(&mut self) -> HashMap<String, NameTokens> {
+        while self.next_tag() {}
+        let mut names: HashMap<String, NameTokens> = HashMap::new();
+        for token in &self.tags {
+            let name = self.text[token.name.0..token.name.1].to_ascii_lowercase();
+            let tokens = names.entry(name).or_insert_with(|| NameTokens {
+                starts: Vec::new(),
+                ends: Vec::new(),
+                deltas: Vec::new(),
+                next_lower: Vec::new(),
+            });
+            tokens.starts.push(token.start);
+            tokens.ends.push(token.end);
+            tokens.deltas.push(token.delta);
         }
         names
     }
@@ -512,6 +667,13 @@ impl<'a> Lookups<'a> {
     /// closes with a run of the same length before the paragraph ends.
     fn code_span_end(&mut self, index: usize, run: usize) -> Option<usize> {
         let text = self.text;
+        if self.code_runs.is_none() {
+            let (result, scanned) = code_span_end_direct(text, index, run);
+            if self.charge(scanned) {
+                self.code_runs = Some(CodeRuns::new(text));
+            }
+            return result;
+        }
         let runs = self.code_runs.get_or_insert_with(|| CodeRuns::new(text));
         let from = index + run;
         let close = first_at_or_after(runs.by_length.get(&run)?, from)?;
