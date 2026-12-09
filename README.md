@@ -57,6 +57,15 @@ preembed export docs/ -o chunks.jsonl --min-score 0.5
 
 Run `preembed check --help` for all options. The [`examples/`](https://github.com/AdityaMunot/preembed/tree/main/examples) folder has a small messy corpus to try.
 
+### Docker
+
+```bash
+docker run --rm -v "$PWD:/data" ghcr.io/adityamunot/preembed check /data
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/adityamunot/preembed export /data -o /data/chunks.jsonl
+```
+
+The image runs `preembed` as its entrypoint in `/data`. Tags follow releases (`0.4.0`, `latest`) for `linux/amd64` and `linux/arm64`. Pass `-u` when writing output so files are owned by you. Build locally with `docker build -t preembed .`.
+
 ## Python
 
 ```python
