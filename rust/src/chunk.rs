@@ -348,7 +348,7 @@ pub fn semantic_chunk_spans(
             continue;
         }
         if words > chunk_size && level != Level::Word {
-            pending.extend(split_unit(text, unit, level).into_iter().rev());
+            pending.extend(split_unit(text, unit, level, chunk_size).into_iter().rev());
             continue;
         }
 
@@ -378,7 +378,7 @@ pub fn semantic_chunk_spans(
 }
 
 /// Pieces of an oversized unit, one level finer than `level`.
-fn split_unit(text: &str, unit: Span, level: Level) -> Vec<(Span, Level)> {
+fn split_unit(text: &str, unit: Span, level: Level, chunk_size: usize) -> Vec<(Span, Level)> {
     if level == Level::Paragraph {
         if let Some(lines) = code_lines(text, unit) {
             return lines
@@ -394,10 +394,26 @@ fn split_unit(text: &str, unit: Span, level: Level) -> Vec<(Span, Level)> {
                 .collect();
         }
     }
-    word_spans(text, unit)
-        .into_iter()
-        .map(|word| (word, Level::Word))
-        .collect()
+    let mut words = word_spans(text, unit);
+    // Like word mode, never leave a code fence on its own: leading fences join the first
+    // code word and trailing fences the last one (only when two words fit a chunk).
+    if chunk_size >= 2 {
+        let is_fence = |&(a, b): &Span| fence_open(&text[a..b]).is_some();
+        let lead = words.iter().take_while(|w| is_fence(w)).count();
+        if lead > 0 && lead < words.len() {
+            let start = words[0].0;
+            words.drain(..lead);
+            words[0].0 = start;
+        }
+        let trail = words.iter().rev().take_while(|w| is_fence(w)).count();
+        if trail > 0 && trail < words.len() {
+            let end = words[words.len() - 1].1;
+            words.truncate(words.len() - trail);
+            let last = words.len() - 1;
+            words[last].1 = end;
+        }
+    }
+    words.into_iter().map(|word| (word, Level::Word)).collect()
 }
 
 /// `span` without leading and trailing whitespace; `None` if nothing is left.
@@ -413,7 +429,7 @@ fn trim_span(text: &str, (start, end): Span) -> Option<Span> {
 
 /// Sentences of a unit: a sentence ends after `.`, `!` or `?` (plus any closing quotes or
 /// brackets) followed by whitespace, unless the period ends a known abbreviation, an
-/// initial, or a dotted form like "e.g.".
+/// initial, or a dotted form like "e.g." or "U.S.".
 fn sentence_spans(text: &str, (start, end): Span) -> Vec<Span> {
     let slice = &text[start..end];
     let mut sentences = Vec::new();
@@ -429,20 +445,21 @@ fn sentence_spans(text: &str, (start, end): Span) -> Vec<Span> {
             continue;
         }
         let mut punct_end = offset + character.len_utf8();
+        let mut repeated_terminal = false;
         while let Some(&(next_offset, next)) = chars.peek() {
-            if !matches!(
-                next,
-                '.' | '!' | '?' | '"' | '\'' | ')' | ']' | '”' | '’' | '»'
-            ) {
-                break;
+            match next {
+                '.' | '!' | '?' => repeated_terminal = true,
+                '"' | '\'' | ')' | ']' | '”' | '’' | '»' => {}
+                _ => break,
             }
             punct_end = next_offset + next.len_utf8();
             chars.next();
         }
         let at_whitespace = chars.peek().is_some_and(|&(_, next)| next.is_whitespace());
-        let is_abbreviation =
-            character == '.' && punct_end == offset + 1 && is_abbreviation(&slice[begin..offset]);
-        if at_whitespace && !is_abbreviation {
+        // Only checked at a candidate boundary, so each word is scanned at most once.
+        if at_whitespace
+            && !(character == '.' && !repeated_terminal && is_abbreviation(&slice[begin..offset]))
+        {
             sentences.push((start + begin, start + punct_end));
             sentence_start = None;
         }
@@ -466,7 +483,10 @@ fn is_abbreviation(before: &str) -> bool {
         (Some(first), None) if first.is_uppercase()
     );
     single_initial
-        || (word.contains('.') && word.chars().any(char::is_alphabetic))
+        || (word.contains('.')
+            && word
+                .split('.')
+                .all(|part| part.chars().count() == 1 && part.chars().all(char::is_alphabetic)))
         || ABBREVIATIONS
             .iter()
             .any(|abbreviation| word.eq_ignore_ascii_case(abbreviation))
@@ -695,6 +715,38 @@ mod tests {
             chunks.contains(&"    return x\n```".to_string()),
             "{chunks:?}"
         );
+    }
+
+    #[test]
+    fn semantic_word_fallback_keeps_fences_with_code() {
+        let chunks = semantic_chunk_text("```\nx = a b c\n```", 3, 0, true);
+
+        assert_eq!(chunks, vec!["```\nx =", "a b", "c\n```"]);
+    }
+
+    #[test]
+    fn semantic_abbreviation_inside_brackets_does_not_end_sentence() {
+        let chunks = semantic_chunk_text("First. Costs (approx.) five dollars.", 4, 0, true);
+
+        assert_eq!(chunks, vec!["First.", "Costs (approx.) five dollars."]);
+    }
+
+    #[test]
+    fn semantic_domain_names_are_not_abbreviations() {
+        let chunks = semantic_chunk_text("Visit example.com. Read this guide.", 3, 0, true);
+
+        assert_eq!(chunks, vec!["Visit example.com.", "Read this guide."]);
+    }
+
+    #[test]
+    fn semantic_long_dotted_token_is_linear() {
+        let text = format!("{} end. Next one.", "a.".repeat(200_000));
+        let start = std::time::Instant::now();
+
+        let chunks = semantic_chunk_text(&text, 2, 0, true);
+
+        assert_eq!(chunks.len(), 2);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]
