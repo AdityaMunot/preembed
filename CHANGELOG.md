@@ -18,10 +18,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Pipeline(frontmatter="strip" | "keep")` and `--frontmatter`: leading YAML (`---`) or TOML (`+++`) frontmatter is removed before cleaning by default, so chunks no longer start with metadata. Parsed values are exposed as `DocumentInfo.frontmatter` for `keep` and `group` functions. Chunk offsets still index the cleaned text. Use `"keep"` for the old behavior.
 - `Chunk.code_language` and `ChunkMetadata.code_language` (also in `preembed export` records): the language of the fenced code block a chunk starts inside, so pieces from the middle of a split code block keep it. Chunk text and boundaries are unchanged.
 - `docs/API_STABILITY.md` (stable vs experimental public names, deprecation policy, what counts as breaking) and `docs/MIGRATING.md` (upgrade notes per release).
+- `benchmarks/scale.py` measures throughput, peak memory and chunk quality of `run()` and `stream()` on 1 GB+ corpora.
 
 ### Changed
 - `Pipeline.stream` and `preembed export` now remove near duplicates across batches, not only within one, and keep exactly the chunks `run()` keeps. They hold a native dedupe index of the retained chunks (about 8 bytes per word) instead of per-chunk hashes.
 - `keep="newest"` and `"oldest"` rank a document by its frontmatter date (`updated`, `lastmod`, `last_modified`, or `date`) in preference to file modification time, so they work on git clones. The `keep_policy_unreliable` warning now appears only when all of these dates and times fall within a minute.
+- `Pipeline.run` dedupes with the native index `stream()` uses instead of `dedupe_chunks`, so chunk text is no longer copied back to Python. Output is unchanged; peak memory on 100 MB of Wikipedia text fell by a third.
 
 ### Fixed
 - `Pipeline.run` raised `OSError: File name too long` for raw text longer than the operating system's path limit.

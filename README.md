@@ -97,7 +97,7 @@ for chunk in result.scored_chunks:
 print(result.stats.duplicate_ratio)
 ```
 
-`Pipeline.stream(source, batch_size=50)` yields results batch by batch for large corpora. It removes exact, formatting-only and near duplicates across batches, as does `preembed export`, and keeps the same chunks as `run()`. Memory grows with the unique content kept, roughly 8 bytes per word plus a small index. The stages are also available separately:
+`Pipeline.stream(source, batch_size=50)` yields results batch by batch for large corpora. It removes exact, formatting-only and near duplicates across batches, as does `preembed export`, and keeps the same chunks as `run()`. Memory grows with the unique content kept: peak RSS rose about 3 to 6 MB per MB of unique input in [our scale benchmark](benchmarks/README.md#scale-and-memory), while `run()` needed 6 to 12 times the corpus size. The stages are also available separately:
 
 ```python
 from preembed import chunk_text, clean_text, dedupe_chunks, score_chunks

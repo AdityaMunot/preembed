@@ -31,3 +31,4 @@ benchmarks/.corpus/
 !.env.example
 .github/research/
 
+benchmarks/.cache/

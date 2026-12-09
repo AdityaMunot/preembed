@@ -24,7 +24,6 @@ from .text import (
     _fence_open,
     chunk_spans,
     clean_text,
-    dedupe_chunks,
     score_chunks,
 )
 from .types import (
@@ -193,22 +192,34 @@ class Pipeline:
             order = list(range(len(all_chunks)))
             if ranks is not None:
                 order.sort(key=lambda i: ranks[chunk_document[i]])
-            dedupe_result = dedupe_chunks(
-                [all_chunks[i] for i in order], return_stats=True
+            # The index returns only ids, unlike dedupe_chunks, which also copies every
+            # chunk's text back to Python (several times the corpus at peak).
+            dedupe_index = _core.DedupeIndex(0.9, True, True, True)
+            matches = _native_call(
+                dedupe_index.add,
+                [all_chunks[i] for i in order],
+                context="dedupe_chunks",
             )
-            duplicates = [
-                DuplicateInfo(
-                    kind=entry["kind"],
-                    similarity=entry["similarity"],
-                    removed=all_metadata[order[entry["index"]]],
-                    kept=all_metadata[order[entry["retained_index"]]],
+            # Input position of each retained chunk, indexed by its retained id.
+            retained: list[int] = []
+            for position, match in zip(order, matches):
+                if match is None:
+                    retained.append(position)
+                    continue
+                kept_id, kind, similarity = match
+                duplicates.append(
+                    DuplicateInfo(
+                        kind=kind,
+                        similarity=similarity,
+                        removed=all_metadata[position],
+                        kept=all_metadata[retained[kept_id]],
+                    )
                 )
-                for entry in dedupe_result.duplicate_metadata
-            ]
-            kept = sorted(order[i] for i in dedupe_result.retained_indices)
+            if all_chunks:
+                duplicate_ratio = len(duplicates) / len(all_chunks)
+            kept = sorted(retained)
             all_metadata = [all_metadata[i] for i in kept]
             all_chunks = [all_chunks[i] for i in kept]
-            duplicate_ratio = dedupe_result.duplicate_ratio
             metrics.dedupe_seconds = time.perf_counter() - started
             _log_duplicates(duplicates)
 
