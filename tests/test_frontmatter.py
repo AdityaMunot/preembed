@@ -18,11 +18,21 @@ def _run(text: str, **options):
     return Pipeline(chunk_size=1000, overlap=0, **options).run(text)
 
 
-def test_yaml_frontmatter_is_stripped_from_raw_text():
-    result = _run(f"---\ntitle: Setup\ntags: [a, b]\n---\n# Heading\n\n{BODY}")
-    assert result.chunks
-    assert "title:" not in result.chunks[0]
+def test_default_keeps_descriptive_frontmatter_values_as_text():
+    block = "---\ntitle: Setup\ndescription: Install the CLI.\ntags: [a, b]\n---\n"
+    result = _run(f"{block}# Heading\n\n{BODY}")
+    assert result.chunks[0].startswith("Setup\n\nInstall the CLI.\n\n# Heading")
+    assert "title:" not in result.chunks[0] and "tags" not in result.chunks[0]
+
+
+def test_strip_mode_removes_frontmatter_entirely():
+    result = _run(f"---\ntitle: Setup\n---\n# Heading\n\n{BODY}", frontmatter="strip")
     assert result.chunks[0].startswith("# Heading")
+
+
+def test_frontmatter_without_descriptive_values_leaves_only_the_body():
+    result = _run(f"---\nslug: setup\nweight: 3\n---\n{BODY}")
+    assert result.chunks[0].startswith("Agents coordinate")
 
 
 def test_keep_mode_leaves_frontmatter_in_text():

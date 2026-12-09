@@ -16,7 +16,7 @@ Everything below except the progress helpers is importable from the package root
 | `group` | `None` | `DocumentInfo -> key`; documents sharing a non-`None` key are versions, only the preferred one is processed |
 | `on_error` | `"raise"` | `"raise"`, `"skip"`, or `"collect"` for failing documents ([File readers and errors](../guides/readers.md)) |
 | `score_config` | `None` | a `ScoreConfig`; `None` keeps the default scores |
-| `frontmatter` | `"strip"` | `"strip"` or `"keep"` leading YAML/TOML frontmatter |
+| `frontmatter` | `"text"` | leading YAML/TOML frontmatter: `"text"` keeps title, description, and summary as text; `"strip"` removes it; `"keep"` leaves it |
 | `chunk_mode` | `"word"` | `"word"` or `"semantic"` ([Chunking](../guides/chunking.md)) |
 | `readers` | `None` | `{".ext": Path -> str}` merged over the built-in readers |
 | `max_workers` | `None` | threads that read, clean, and chunk documents in parallel; `None` or `1` is sequential ([Parallel and async](../guides/parallel.md)) |

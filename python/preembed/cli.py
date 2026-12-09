@@ -130,9 +130,12 @@ def _add_pipeline_args(parser: argparse.ArgumentParser, source: bool = True) -> 
     )
     parser.add_argument(
         "--frontmatter",
-        choices=("strip", "keep"),
+        choices=("text", "strip", "keep"),
         default=None,
-        help="strip leading YAML/TOML frontmatter before chunking, or keep it (default: strip)",
+        help=(
+            "leading YAML/TOML frontmatter: keep only its title, description, and "
+            "summary as text, strip it, or keep it as is (default: text)"
+        ),
     )
     parser.add_argument(
         "--group",

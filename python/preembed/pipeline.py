@@ -87,7 +87,9 @@ ON_ERROR_MODES = ("raise", "skip", "collect")
 # Failures confined to one document: reading it, or cleaning and chunking it.
 _DOCUMENT_ERRORS = (OSError, PreembedError, ValueError)
 _FAILED_NAME_EXAMPLES = 3
-FRONTMATTER_MODES = ("strip", "keep")
+FRONTMATTER_MODES = ("text", "strip", "keep")
+# Frontmatter values kept as text by frontmatter="text": they describe the page.
+_FRONTMATTER_TEXT_KEYS = ("title", "description", "summary")
 CHUNK_MODES = ("word", "semantic")
 # DocumentInfo -> key; documents sharing a non-None key are versions of one document.
 GroupFunction = Callable[[DocumentInfo], Hashable | None]
@@ -130,10 +132,11 @@ class Pipeline:
     on_error: str = "raise"
     # Tunes the built-in chunk scorer; None keeps the default scores.
     score_config: ScoreConfig | None = None
-    # "strip" removes a leading YAML (---) or TOML (+++) frontmatter block before
-    # cleaning; "keep" leaves it in the text. Parsed values reach keep/group
-    # functions as DocumentInfo.frontmatter either way.
-    frontmatter: str = "strip"
+    # A leading YAML (---) or TOML (+++) frontmatter block: "text" replaces it with its
+    # title, description, and summary as plain paragraphs (they help retrieval);
+    # "strip" removes it; "keep" leaves it as is. Parsed values reach keep/group
+    # functions as DocumentInfo.frontmatter in every mode.
+    frontmatter: str = "text"
     # "word" packs words (or tokens, with a tokenizer) up to chunk_size; "semantic"
     # splits paragraphs, then sentences, then words only as needed (word budget only).
     chunk_mode: str = "word"
@@ -716,8 +719,10 @@ class Pipeline:
 
     def _prepare(self, text: str, records: bool = False) -> str:
         # Record readers emit data; a leading "---" record is not frontmatter.
-        if self.frontmatter == "strip" and not records:
-            text = split_frontmatter(text)[1]
+        if self.frontmatter != "keep" and not records:
+            values, body = split_frontmatter(text)
+            head = _frontmatter_text(values) if self.frontmatter == "text" else ""
+            text = f"{head}\n\n{body}" if head and body.strip() else head or body
         if not self.clean:
             return text
         if records:
@@ -1313,6 +1318,15 @@ def _whole_record_overlap(
 
 def _is_supported_text_file(path: Path) -> bool:
     return path.suffix.lower() in DEFAULT_READERS
+
+
+def _frontmatter_text(values: dict[str, Any]) -> str:
+    parts = []
+    for key in _FRONTMATTER_TEXT_KEYS:
+        value = values.get(key)
+        if isinstance(value, str) and value.strip():
+            parts.append(value.strip())
+    return "\n\n".join(parts)
 
 
 def _code_blocks(text: str) -> list[tuple[int, int, str]]:

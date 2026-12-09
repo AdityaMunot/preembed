@@ -27,7 +27,7 @@ Shared by `check`, `export`, `compare`, and `config dump`.
 | `--no-dedupe` | | skip duplicate removal |
 | `--tokenizer SPEC` | words | measure sizes with a real tokenizer, e.g. `tiktoken:cl100k_base` (requires `pip install tiktoken`) |
 | `--keep POLICY` | `first` | `first`, `newest`, `oldest`, or `FILE.py:FUNCTION` / `MODULE:FUNCTION` (this runs that code); see [Deduplication](../guides/dedupe.md#which-copy-to-keep) |
-| `--frontmatter {strip,keep}` | `strip` | strip leading YAML/TOML frontmatter or keep it |
+| `--frontmatter {text,strip,keep}` | `text` | leading YAML/TOML frontmatter: keep title, description, and summary as text, strip it, or keep it |
 | `--group FUNCTION` | | `FILE.py:FUNCTION` or `MODULE:FUNCTION` mapping a `DocumentInfo` to a version-group key (this runs that code) |
 | `--score-preset {default,code,legal,medical}` | `default` | [scoring preset](../guides/scoring.md#presets) |
 | `--on-error {raise,skip}` | `raise` | stop on a failing document, or skip it with a warning |
