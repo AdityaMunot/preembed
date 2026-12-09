@@ -134,7 +134,12 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                     end,
                     self_closing,
                 }) => {
-                    if let Some(kind) = noise_kind(inner, &name, self_closing) {
+                    // Attributes are only classified for tags that could be removed: an
+                    // unclosable tag falls back to text, and reparsing the attributes of
+                    // every such candidate nested in quotes would be quadratic.
+                    let removable = NOISE_TAGS.contains(&name.as_str()) || lookups.closable(&name);
+                    let kind = removable.then(|| noise_kind(inner, &name, self_closing));
+                    if let Some(kind) = kind.flatten() {
                         let close = lookups.block_end(end, &name);
                         // Unclosed script/style hides everything after it; other unclosed
                         // blocks hide nothing.
@@ -308,6 +313,8 @@ struct Lookups<'a> {
     text: &'a str,
     /// Lowercase names of every closing tag in the text.
     closed: HashSet<String>,
+    /// Names of closing tags with whitespace after the `<`; computed on first use.
+    spaced_closes: Option<HashSet<String>>,
     /// A position with no `>` after it, once a declaration search has found one.
     no_gt_from: Option<usize>,
     /// Bytes scanned by direct searches so far. Normal documents finish with direct
@@ -321,6 +328,11 @@ struct Lookups<'a> {
     /// Opening and closing tags tokenized so far, in order, and where tokenizing resumes.
     tags: Vec<Tag>,
     tags_scanned: usize,
+    /// End of the Markdown code and of the script/style text the tag stream is in, and
+    /// its `<pre>` depth (Markdown is not code inside `<pre>`).
+    code_until: usize,
+    raw_text_until: usize,
+    tag_pre_depth: usize,
     blocks: Option<HashMap<String, NameTokens>>,
     code_runs: Option<CodeRuns>,
 }
@@ -451,6 +463,7 @@ impl<'a> Lookups<'a> {
         Self {
             text,
             closed: closing_tag_names(text),
+            spaced_closes: None,
             no_gt_from: None,
             direct_scanned: 0,
             direct_limit: DIRECT_SCAN_FACTOR * text.len() + DIRECT_SCAN_FLOOR,
@@ -458,9 +471,41 @@ impl<'a> Lookups<'a> {
             tag_ends: HashMap::new(),
             tags: Vec::new(),
             tags_scanned: 0,
+            code_until: 0,
+            raw_text_until: 0,
+            tag_pre_depth: 0,
             blocks: None,
             code_runs: None,
         }
+    }
+
+    /// Whether a closing tag named `name` can exist, i.e. `block_end` can find one: `<`,
+    /// optional whitespace, `/`, then the name.
+    fn closable(&mut self, name: &str) -> bool {
+        if self.closed.contains(name) {
+            return true;
+        }
+        let text = self.text;
+        // Names closed only with whitespace after the `<`, collected on first use.
+        self.spaced_closes
+            .get_or_insert_with(|| {
+                let mut names = HashSet::new();
+                let mut position = 0;
+                while let Some(offset) = text[position..].find('<') {
+                    position += offset + 1;
+                    if !text[position..].starts_with(char::is_whitespace) {
+                        continue;
+                    }
+                    if let Some(rest) = text[position..].trim_start().strip_prefix('/') {
+                        let len = tag_name_len(rest);
+                        if len > 0 {
+                            names.insert(rest[..len].to_ascii_lowercase());
+                        }
+                    }
+                }
+                names
+            })
+            .contains(name)
     }
 
     /// Counts a direct search of `bytes` bytes; true once indexes should take over.
@@ -571,11 +616,38 @@ impl<'a> Lookups<'a> {
     /// Tokenize the next opening or closing tag into `tags`, skipping comments, bare
     /// `<`, declarations, and self-closing tags (which never change nesting depth).
     /// Returns false at the end of the text.
+    ///
+    /// Tags inside Markdown code and script/style text are still tokenized, but `<!--`
+    /// there is text, as it is for the cleaning loop, so it cannot hide later tags.
     fn next_tag(&mut self) -> bool {
         let text = self.text;
-        while let Some(offset) = text[self.tags_scanned..].find('<') {
-            let tag_start = self.tags_scanned + offset;
-            if text[tag_start..].starts_with("<!--") {
+        let bytes = text.as_bytes();
+        while self.tags_scanned < text.len() {
+            let position = self.tags_scanned;
+            let in_code = position < self.code_until || position < self.raw_text_until;
+            if !in_code && self.tag_pre_depth == 0 {
+                if let Some(end) = self.markdown_code_end(position) {
+                    self.code_until = end;
+                }
+            }
+            if bytes[position] != b'<' {
+                // Skip to the next `<` or backtick, or to the next line start.
+                self.tags_scanned = if bytes[position] == b'\n' {
+                    position + 1
+                } else {
+                    bytes[position + 1..]
+                        .iter()
+                        .position(|byte| matches!(byte, b'<' | b'`' | b'\n'))
+                        .map_or(text.len(), |offset| {
+                            let next = position + 1 + offset;
+                            next + usize::from(bytes[next] == b'\n')
+                        })
+                };
+                continue;
+            }
+            let tag_start = position;
+            let in_code = tag_start < self.code_until || tag_start < self.raw_text_until;
+            if !in_code && text[tag_start..].starts_with("<!--") {
                 self.tags_scanned = text[tag_start..]
                     .find("-->")
                     .map_or(text.len(), |offset| tag_start + offset + 3);
@@ -604,6 +676,24 @@ impl<'a> Lookups<'a> {
             };
             if name.1 == 0 {
                 continue;
+            }
+            let name_text = &text[name.0..name.0 + name.1];
+            if name_text.eq_ignore_ascii_case("pre") {
+                self.tag_pre_depth = if delta > 0 {
+                    self.tag_pre_depth + 1
+                } else {
+                    self.tag_pre_depth.saturating_sub(1)
+                };
+            }
+            let raw_text = SCRIPT_TAGS
+                .iter()
+                .find(|tag| name_text.eq_ignore_ascii_case(tag));
+            if let (Some(tag), true) = (raw_text, delta > 0 && tag_end >= self.raw_text_until) {
+                // Script/style text runs to the first closing tag, as the cleaning loop
+                // removes it.
+                self.raw_text_until =
+                    find_ascii_case_insensitive(text, tag_end + 1, &format!("</{tag}"))
+                        .unwrap_or(text.len());
             }
             self.tags.push(Tag {
                 start: tag_start,
@@ -640,7 +730,15 @@ impl<'a> Lookups<'a> {
     /// code span) starting at `index`, copied verbatim by the cleaning loop.
     fn markdown_code_end(&mut self, index: usize) -> Option<usize> {
         let text = self.text;
-        if index == 0 || text.as_bytes()[index - 1] == b'\n' {
+        let at_line_start = index == 0 || text.as_bytes()[index - 1] == b'\n';
+        // A fence line starts with a backtick or tilde after any indentation; checking
+        // that first avoids scanning every line to its end.
+        if at_line_start
+            && text[index..]
+                .chars()
+                .find(|c| !c.is_whitespace() || *c == '\n')
+                .is_some_and(|c| c == '`' || c == '~')
+        {
             if let Some(end) = markdown_fence_end(text, index) {
                 return Some(end);
             }
@@ -1376,5 +1474,24 @@ mod tests {
     fn many_closed_noise_blocks_are_all_removed() {
         let text = "<nav>menu</nav><p>keep</p>".repeat(5_000);
         assert_eq!(clean_text(&text), vec!["keep"; 5_000].join(" "));
+    }
+
+    #[test]
+    fn unconsumed_tags_in_quoted_attributes_are_not_reclassified() {
+        // Every `<a` closes at the final `">` and falls back to text; classifying each
+        // one's attributes reparsed the rest of the text.
+        assert_fast(&("<a x=\"' y='".repeat(90_000) + "'\">"), clean_text);
+    }
+
+    #[test]
+    fn comment_openers_in_code_or_scripts_do_not_hide_later_tags() {
+        // The prefix of unclosed <nav> tags forces the indexed lookup path.
+        for prefix in [String::new(), "<nav>".repeat(20_000)] {
+            let script =
+                format!("{prefix}<script>let s = \"<!--\";</script><nav>menu</nav><p>body</p>");
+            assert_eq!(clean_text(&script), "body");
+            let code = format!("{prefix}Use `<!--` here.<nav>menu</nav><p>body</p>");
+            assert_eq!(clean_text(&code), "Use `<!--` here. body");
+        }
     }
 }
