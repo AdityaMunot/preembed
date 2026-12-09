@@ -1,9 +1,12 @@
 import csv
 import json
+import tracemalloc
 from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
 from preembed import Pipeline
+from preembed.readers import DEFAULT_READERS
 
 TEXT = "Vector databases store embeddings for semantic search. " * 5
 
@@ -310,3 +313,45 @@ def test_record_overlap_keeps_original_span_when_no_trim_fits(tmp_path):
     # "q: c" alone costs 9 tokens, so the chunker's own in-budget span stays.
     assert result.chunks == ["x: a b", "b\n\nq: c"]
     assert all(len(tokenizer(chunk)) <= 7 for chunk in result.chunks)
+
+
+READER_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "readers"
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["quoted.csv", "latin1.csv", "data.tsv", "array.json", "object.json"],
+)
+def test_record_readers_match_golden_output(name):
+    # BOMs, quotes, multiline cells, CRLF and lone CR, ragged rows, fence-like values,
+    # and invalid UTF-8; the .expected files hold the pre-streaming readers' output.
+    path = READER_FIXTURES / name
+    expected = (READER_FIXTURES / f"{name}.expected").read_bytes().decode("utf-8")
+
+    assert DEFAULT_READERS[path.suffix](path) == expected
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".json"])
+def test_record_readers_do_not_hold_the_file_several_times(tmp_path, suffix):
+    path = tmp_path / f"rows{suffix}"
+    if suffix == ".csv":
+        path.write_text(
+            "id,name,body\n"
+            + "\n".join(f'{i},"value {i}",{"w" * 20}' for i in range(20000)),
+            encoding="utf-8",
+        )
+    else:
+        records = [
+            {"id": i, "name": f"value {i}", "body": "w" * 20} for i in range(20000)
+        ]
+        path.write_text(json.dumps(records), encoding="utf-8")
+
+    tracemalloc.start()
+    try:
+        text = DEFAULT_READERS[suffix](path)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    # Parsing everything up front (rows, or the whole JSON document) peaked at 9-13x.
+    assert peak < 6 * len(text)

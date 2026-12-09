@@ -8,6 +8,7 @@ import errno
 import inspect
 import logging
 import math
+import os
 import re
 import time
 import warnings
@@ -22,7 +23,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, fields
 from functools import partial
 from pathlib import Path
@@ -96,6 +97,10 @@ CHUNK_MODES = ("word", "semantic")
 GroupFunction = Callable[[DocumentInfo], Hashable | None]
 
 _MAX_FOLDER_DEPTH = 8
+# With max_workers, consecutive documents are processed as one job up to this many
+# bytes or documents.
+_GROUP_BYTES = 64 * 1024
+_GROUP_DOCUMENTS = 8
 _SKIPPED_SUFFIX_EXAMPLES = 5
 # Files written within this many seconds of each other were likely checked out or
 # copied together, so their modification times say nothing about real edits.
@@ -262,7 +267,9 @@ class Pipeline:
         warnings: list[str] = _skipped_warnings(skipped)
         with_meta = self._needs_frontmatter()
         ranks, superseded, selected = self._apply_keep(
-            [document.info(readers, with_meta) for document in documents], warnings
+            len(documents),
+            lambda: [document.info(readers, with_meta) for document in documents],
+            warnings,
         )
         metrics.input_documents = len(documents)
         documents = [documents[i] for i in selected]
@@ -275,7 +282,11 @@ class Pipeline:
         chunk_document: list[int] = []
         failures: list[DocumentError] = []
 
-        jobs = [(doc.name, partial(doc.read, readers)) for doc in documents]
+        sized = self._parallel(len(documents))
+        jobs = [
+            (doc.name, partial(doc.read, readers), doc.size() if sized else 0)
+            for doc in documents
+        ]
         with contextlib.closing(self._process_all(jobs)) as outcomes:
             for doc_index, (name, outcome) in enumerate(outcomes):
                 chunks, metadata = self._record(name, outcome, metrics, failures)
@@ -384,6 +395,22 @@ class Pipeline:
         batch is yielded before later ones are read: a chunk is flagged when it repeats an
         earlier chunk, not when only a later batch repeats it (``run()`` flags every copy).
         """
+        pools: list[ThreadPoolExecutor] = []
+        try:
+            yield from self._stream(source, batch_size, progress, pools)
+        finally:
+            # Also on close() or garbage collection of a partly consumed stream.
+            for pool in pools:
+                pool.shutdown(wait=True, cancel_futures=True)
+
+    def _stream(
+        self,
+        source: str,
+        batch_size: int,
+        progress: ProgressCallback | None,
+        pools: list[ThreadPoolExecutor],
+    ) -> Iterator[PipelineResult]:
+        """stream(), adding the thread pool it creates, if any, to ``pools``."""
         if not isinstance(source, str):
             raise TypeError("Pipeline.stream() expects a path string")
         if batch_size <= 0:
@@ -407,18 +434,11 @@ class Pipeline:
             raise FileNotFoundError(f"source path does not exist: {source}")
         skipped: Counter[str] = Counter()
         if path.is_file():
-            file_list = [path]
+            file_list = [(path, path.name)]
         elif path.is_dir():
-            file_list, skipped = _list_folder(path, readers)
+            file_list, skipped = _list_documents(path, readers)
         else:
             raise ValueError("Pipeline.stream() requires a file or directory path")
-
-        def doc_name(file_path: Path) -> str:
-            return (
-                file_path.relative_to(path).as_posix()
-                if path.is_dir()
-                else file_path.name
-            )
 
         # Reported on the first yielded batch, or alone if no batch produces chunks.
         pending_warnings = _skipped_warnings(skipped)
@@ -426,9 +446,10 @@ class Pipeline:
         # Processed documents from batches without chunks, counted on a later result.
         pending_documents = 0
         ranks, pending_superseded, selected = self._apply_keep(
-            [
-                _file_info(doc_name(f), f, self._needs_frontmatter(), readers)
-                for f in file_list
+            len(file_list),
+            lambda: [
+                _file_info(name, file, self._needs_frontmatter(), readers)
+                for file, name in file_list
             ],
             pending_warnings,
         )
@@ -452,6 +473,18 @@ class Pipeline:
         # duplicate_likelihood counts carried across batches: a chunk repeating one of an
         # earlier batch is flagged, but the earlier, already yielded copy is not.
         duplicate_counts = _core.DuplicateCounts(self.dedupe)
+        # One thread pool serves every batch; stream() shuts it down when the stream
+        # ends, fails, or is closed early.
+        executor = (
+            ThreadPoolExecutor(
+                max_workers=min(self.max_workers or 1, total_files),
+                thread_name_prefix="preembed",
+            )
+            if self._parallel(total_files)
+            else None
+        )
+        if executor is not None:
+            pools.append(executor)
 
         for batch_start in range(0, total_files, batch_size):
             batch_files = file_list[batch_start : batch_start + batch_size]
@@ -462,10 +495,14 @@ class Pipeline:
 
             metrics.input_documents += len(batch_files)
             jobs = [
-                (doc_name(file), partial(_read_file, file, readers))
-                for file in batch_files
+                (
+                    name,
+                    partial(_read_file, file, readers),
+                    _file_size(file) if executor is not None else 0,
+                )
+                for file, name in batch_files
             ]
-            with contextlib.closing(self._process_all(jobs)) as outcomes:
+            with contextlib.closing(self._process_all(jobs, executor)) as outcomes:
                 for i, (name, outcome) in enumerate(outcomes):
                     chunks, metadata = self._record(
                         name, outcome, metrics, batch_failures
@@ -640,32 +677,47 @@ class Pipeline:
                 results.close()
 
     def _process_all(
-        self, jobs: Sequence[tuple[str, Callable[[], tuple[str, bool]]]]
+        self,
+        jobs: Sequence[tuple[str, Callable[[], tuple[str, bool]], int]],
+        executor: ThreadPoolExecutor | None = None,
     ) -> Generator[tuple[str, _Outcome], None, None]:
-        """Process documents, concurrently with ``max_workers``, yielding in order."""
+        """Process ``(name, read, size)`` documents, concurrently with ``max_workers``,
+        yielding in order. ``executor`` is reused if given, else made for this call."""
         workers = self.max_workers or 1
-        if workers == 1 or len(jobs) < 2:
-            for name, read in jobs:
+        groups = _job_groups(jobs, workers) if workers > 1 else []
+        if len(groups) < 2:
+            for name, read, _ in jobs:
                 yield name, self._process(name, read)
             return
-        executor = ThreadPoolExecutor(
-            max_workers=min(workers, len(jobs)), thread_name_prefix="preembed"
-        )
-        # Bounded read-ahead keeps at most this many processed documents in memory.
+        own_executor = executor is None
+        if executor is None:
+            executor = ThreadPoolExecutor(
+                max_workers=min(workers, len(groups)), thread_name_prefix="preembed"
+            )
+        # Bounded read-ahead keeps at most this many groups of processed documents in
+        # memory.
         window = 2 * workers
-        pending: deque[tuple[str, Future[_Outcome]]] = deque()
+        pending: deque[Future[list[tuple[str, _Outcome]]]] = deque()
         try:
-            for name, read in jobs:
-                pending.append((name, executor.submit(self._process, name, read)))
+            for group in groups:
+                pending.append(executor.submit(self._process_group, group))
                 if len(pending) >= window:
-                    done_name, future = pending.popleft()
-                    yield done_name, future.result()
+                    yield from pending.popleft().result()
             while pending:
-                done_name, future = pending.popleft()
-                yield done_name, future.result()
+                yield from pending.popleft().result()
         finally:
             # On an early exit (on_error="raise"), drop documents not yet started.
-            executor.shutdown(wait=True, cancel_futures=True)
+            if own_executor:
+                executor.shutdown(wait=True, cancel_futures=True)
+            else:
+                for future in pending:
+                    future.cancel()
+                wait(pending)
+
+    def _process_group(
+        self, group: Sequence[tuple[str, Callable[[], tuple[str, bool]], int]]
+    ) -> list[tuple[str, _Outcome]]:
+        return [(name, self._process(name, read)) for name, read, _ in group]
 
     def _record(
         self,
@@ -734,6 +786,9 @@ class Pipeline:
         except _DOCUMENT_ERRORS as exc:
             outcome.error = exc
         return outcome
+
+    def _parallel(self, documents: int) -> bool:
+        return (self.max_workers or 1) > 1 and documents > 1
 
     def _readers(self) -> dict[str, Reader]:
         readers = dict(DEFAULT_READERS)
@@ -884,13 +939,21 @@ class Pipeline:
                     raise TypeError(f"reader for {suffix!r} must be callable")
 
     def _apply_keep(
-        self, infos: list[DocumentInfo], warnings: list[str]
+        self,
+        count: int,
+        document_infos: Callable[[], list[DocumentInfo]],
+        warnings: list[str],
     ) -> tuple[list[int] | None, dict[str, str], list[int]]:
         """Rank documents and drop superseded versions.
 
         Returns per-document ranks (None for input order), superseded names
         mapped to the version kept, and the indices of documents to process.
+        ``document_infos`` is only called (stat and frontmatter of every document)
+        when a keep policy or group function needs it.
         """
+        if self.keep == "first" and self.group is None:
+            return None, {}, list(range(count))
+        infos = document_infos()
         ranks: list[int] | None = None
         if self.dedupe or self.group is not None:
             ranks, keep_warnings = self._keep_ranks(infos)
@@ -1010,6 +1073,9 @@ class _Document:
             return DocumentInfo(name=self.name, frontmatter=values)
         return _file_info(self.name, self.path, with_frontmatter, readers)
 
+    def size(self) -> int:
+        return len(self.text) if self.text is not None else _file_size(self.path)
+
 
 def _file_info(
     name: str,
@@ -1066,11 +1132,8 @@ def _load_documents(
         return [_Document(name=path.name, path=path)], Counter()
 
     if exists and path.is_dir():
-        files, skipped = _list_folder(path, readers)
-        documents = [
-            _Document(name=file.relative_to(path).as_posix(), path=file)
-            for file in files
-        ]
+        files, skipped = _list_documents(path, readers)
+        documents = [_Document(name=name, path=file) for file, name in files]
         return documents, skipped
 
     return [_Document(name="<text>", text=source)], Counter()
@@ -1086,21 +1149,65 @@ def _list_folder(
     root: Path, readers: Mapping[str, Reader] | None = None
 ) -> tuple[list[Path], Counter[str]]:
     """Supported files under root, plus a count of skipped files by suffix."""
+    files, skipped = _list_documents(root, readers)
+    return [file for file, _ in files], skipped
+
+
+def _list_documents(
+    root: Path, readers: Mapping[str, Reader] | None = None
+) -> tuple[list[tuple[Path, str]], Counter[str]]:
+    """Supported files under root with their root-relative POSIX names, in path
+    order, plus a count of skipped files by suffix."""
     if readers is None:
         readers = DEFAULT_READERS
-    files: list[Path] = []
+    files: list[tuple[Path, str]] = []
     skipped: Counter[str] = Counter()
-    for file in _iter_files(root, max_depth=_MAX_FOLDER_DEPTH):
-        if file.suffix.lower() in readers:
-            files.append(file)
+    for file, name in _iter_files(root, max_depth=_MAX_FOLDER_DEPTH):
+        suffix = file.suffix.lower()
+        if suffix in readers:
+            files.append((file, name))
         else:
-            skipped[file.suffix.lower()] += 1
+            skipped[suffix] += 1
             _logger.debug(
                 "skipped unsupported file %s",
                 file,
                 extra={"event": "document_unsupported", "document": str(file)},
             )
-    return sorted(files), skipped
+    # Sorted like the paths themselves: component by component (case-folded where
+    # the OS folds case).
+    files.sort(key=lambda item: os.path.normcase(item[1]).split(os.sep))
+    return files, skipped
+
+
+def _file_size(path: Path | None) -> int:
+    # Only a hint for grouping documents into jobs; a failing stat fails the read.
+    try:
+        return os.stat(path).st_size if path is not None else 0
+    except OSError:
+        return 0
+
+
+def _job_groups(
+    jobs: Sequence[tuple[str, Callable[[], tuple[str, bool]], int]], workers: int
+) -> list[list[tuple[str, Callable[[], tuple[str, bool]], int]]]:
+    """Consecutive documents bundled into jobs of about _GROUP_BYTES, so small files
+    do not each pay a thread handoff; capped so every worker still gets jobs."""
+    limit = max(1, min(_GROUP_DOCUMENTS, len(jobs) // (2 * workers)))
+    groups: list[list[tuple[str, Callable[[], tuple[str, bool]], int]]] = []
+    group: list[tuple[str, Callable[[], tuple[str, bool]], int]] = []
+    size = 0
+    for job in jobs:
+        if group and size + job[2] > _GROUP_BYTES:
+            groups.append(group)
+            group, size = [], 0
+        group.append(job)
+        size += job[2]
+        if len(group) >= limit or size >= _GROUP_BYTES:
+            groups.append(group)
+            group, size = [], 0
+    if group:
+        groups.append(group)
+    return groups
 
 
 class _Progress:
@@ -1241,34 +1348,58 @@ def _failed_warning(failures: list[DocumentError]) -> str:
     return f"skipped_failed_documents: {len(failures)} ({examples}{more})"
 
 
-def _iter_files(root: Path, *, max_depth: int):
-    # Bounded BFS that skips hidden files/dirs to avoid scanning caches and dotfolders.
+def _iter_files(root: Path, *, max_depth: int) -> Iterator[tuple[Path, str]]:
+    """``(path, root-relative POSIX name)`` of each file under root, unordered."""
+    # Bounded DFS that skips hidden files/dirs to avoid scanning caches and dotfolders.
     # Symlinked directories are not followed (no loops or escapes), and symlinked files
     # are read only if they resolve inside root, so a corpus cannot pull in e.g. ~/.ssh.
+    # Directory entries carry their type, so plain files and folders need no stat.
     real_root = root.resolve()
-    stack: list[tuple[Path, int]] = [(root, 0)]
+    stack: list[tuple[str, str, int]] = [(str(root), "", 0)]
     while stack:
-        current, depth = stack.pop()
+        current, prefix, depth = stack.pop()
         try:
-            entries = list(current.iterdir())
-        except (PermissionError, OSError):
+            with os.scandir(current) as scan:
+                entries = list(scan)
+        except OSError:
             continue
         for entry in entries:
             if entry.name.startswith("."):
                 continue
-            if entry.is_symlink():
-                if entry.is_dir() or not _inside(entry, real_root):
-                    _logger.debug(
-                        "skipped symlink %s",
-                        entry,
-                        extra={"event": "document_symlink", "document": str(entry)},
-                    )
-                    continue
-            if entry.is_dir():
+            try:
+                is_link = entry.is_symlink()
+                # Follows links; a link loop raises OSError (ELOOP) here.
+                is_dir = entry.is_dir()
+                is_file = not is_dir and entry.is_file()
+            except OSError:
+                # A looping or otherwise unreadable link is skipped like any rejected
+                # link; any other entry whose type cannot be read is skipped.
+                if _is_link(entry):
+                    _log_skipped_symlink(Path(entry.path))
+                continue
+            if is_link and (is_dir or not _inside(Path(entry.path), real_root)):
+                _log_skipped_symlink(Path(entry.path))
+                continue
+            if is_dir:
                 if depth < max_depth:
-                    stack.append((entry, depth + 1))
-            elif entry.is_file():
-                yield entry
+                    stack.append((entry.path, f"{prefix}{entry.name}/", depth + 1))
+            elif is_file:
+                yield Path(entry.path), prefix + entry.name
+
+
+def _log_skipped_symlink(link: Path) -> None:
+    _logger.debug(
+        "skipped symlink %s",
+        link,
+        extra={"event": "document_symlink", "document": str(link)},
+    )
+
+
+def _is_link(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_symlink()
+    except OSError:
+        return False
 
 
 def _inside(path: Path, real_root: Path) -> bool:

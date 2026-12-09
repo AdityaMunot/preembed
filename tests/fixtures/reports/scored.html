@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>preembed Diagnostics Report</title>
+  <style>
+    body { font-family: system-ui, sans-serif; line-height: 1.5; margin: 2rem; max-width: 960px; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #ddd; padding: 0.5rem; text-align: left; }
+    svg { max-width: 100%; height: auto; }
+    pre { background: #f6f8fa; padding: 1rem; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>preembed Diagnostics Report</h1>
+  <h2>Stats</h2>
+  <table>
+    <tr><th>Total documents</th><td>2</td></tr>
+    <tr><th>Total chunks</th><td>5</td></tr>
+    <tr><th>Average chunk size</th><td>7.25</td></tr>
+    <tr><th>Duplicate ratio</th><td>12.50%</td></tr>
+    <tr><th>Low-quality chunks</th><td>1</td></tr>
+    <tr><th>Processing time</th><td>1.00s elapsed (load 0.50s, clean 0.00s, chunk 0.00s, dedupe 0.00s, score 0.25s)</td></tr>
+    <tr><th>Input documents</th><td>3</td></tr>
+    <tr><th>Dedupe removal rate</th><td>12.50%</td></tr>
+    <tr><th>Chunk size (chars)</th><td>min 0, p50 20, p95 80, max 80, mean 31.4</td></tr>
+  </table>
+  <h2>Score distribution</h2>
+  <svg role="img" aria-labelledby="score-chart" aria-describedby="score-chart-desc" viewBox="0 0 480 220" width="480" height="220"><title id="score-chart">Score distribution (chunks per score range)</title><desc id="score-chart-desc">0.0-0.1: 0; 0.1-0.2: 1; 0.2-0.3: 0; 0.3-0.4: 1; 0.4-0.5: 0; 0.5-0.6: 1; 0.6-0.7: 0; 0.7-0.8: 1; 0.8-0.9: 0; 0.9-1.0: 0; low-quality threshold 0.5</desc><line x1="10" y1="180" x2="470" y2="180" stroke="#888"/><rect x="12.0" y="180.0" width="42.0" height="0.0" fill="#4c78a8"><title>0.0-0.1: 0</title></rect><text x="33.0" y="176.0" font-size="11" text-anchor="middle">0</text><text x="33.0" y="194" font-size="10" text-anchor="middle">0.0-0.1</text><rect x="58.0" y="20.0" width="42.0" height="160.0" fill="#4c78a8"><title>0.1-0.2: 1</title></rect><text x="79.0" y="16.0" font-size="11" text-anchor="middle">1</text><text x="79.0" y="194" font-size="10" text-anchor="middle">0.1-0.2</text><rect x="104.0" y="180.0" width="42.0" height="0.0" fill="#4c78a8"><title>0.2-0.3: 0</title></rect><text x="125.0" y="176.0" font-size="11" text-anchor="middle">0</text><text x="125.0" y="194" font-size="10" text-anchor="middle">0.2-0.3</text><rect x="150.0" y="20.0" width="42.0" height="160.0" fill="#4c78a8"><title>0.3-0.4: 1</title></rect><text x="171.0" y="16.0" font-size="11" text-anchor="middle">1</text><text x="171.0" y="194" font-size="10" text-anchor="middle">0.3-0.4</text><rect x="196.0" y="180.0" width="42.0" height="0.0" fill="#4c78a8"><title>0.4-0.5: 0</title></rect><text x="217.0" y="176.0" font-size="11" text-anchor="middle">0</text><text x="217.0" y="194" font-size="10" text-anchor="middle">0.4-0.5</text><rect x="242.0" y="20.0" width="42.0" height="160.0" fill="#4c78a8"><title>0.5-0.6: 1</title></rect><text x="263.0" y="16.0" font-size="11" text-anchor="middle">1</text><text x="263.0" y="194" font-size="10" text-anchor="middle">0.5-0.6</text><rect x="288.0" y="180.0" width="42.0" height="0.0" fill="#4c78a8"><title>0.6-0.7: 0</title></rect><text x="309.0" y="176.0" font-size="11" text-anchor="middle">0</text><text x="309.0" y="194" font-size="10" text-anchor="middle">0.6-0.7</text><rect x="334.0" y="20.0" width="42.0" height="160.0" fill="#4c78a8"><title>0.7-0.8: 1</title></rect><text x="355.0" y="16.0" font-size="11" text-anchor="middle">1</text><text x="355.0" y="194" font-size="10" text-anchor="middle">0.7-0.8</text><rect x="380.0" y="180.0" width="42.0" height="0.0" fill="#4c78a8"><title>0.8-0.9: 0</title></rect><text x="401.0" y="176.0" font-size="11" text-anchor="middle">0</text><text x="401.0" y="194" font-size="10" text-anchor="middle">0.8-0.9</text><rect x="426.0" y="180.0" width="42.0" height="0.0" fill="#4c78a8"><title>0.9-1.0: 0</title></rect><text x="447.0" y="176.0" font-size="11" text-anchor="middle">0</text><text x="447.0" y="194" font-size="10" text-anchor="middle">0.9-1.0</text><line x1="240.0" y1="14" x2="240.0" y2="180" stroke="#e45756" stroke-dasharray="4 3"/><text x="240.0" y="12" font-size="10" fill="#e45756" text-anchor="middle">threshold 0.5</text></svg>
+  <h2>Chunk size distribution</h2>
+  <svg role="img" aria-labelledby="size-chart" aria-describedby="size-chart-desc" viewBox="0 0 480 220" width="480" height="220"><title id="size-chart">Chunk size distribution (chunks per size range)</title><desc id="size-chart-desc">0-4: 2; 5-9: 2; 10-14: 0; 15-19: 0; 20-24: 0; 25-29: 0; 30-34: 0; 35-39: 0; 40-44: 1</desc><line x1="10" y1="180" x2="470" y2="180" stroke="#888"/><rect x="12.0" y="20.0" width="47.1" height="160.0" fill="#4c78a8"><title>0-4: 2</title></rect><text x="35.6" y="16.0" font-size="11" text-anchor="middle">2</text><text x="35.6" y="194" font-size="10" text-anchor="middle">0-4</text><rect x="63.1" y="20.0" width="47.1" height="160.0" fill="#4c78a8"><title>5-9: 2</title></rect><text x="86.7" y="16.0" font-size="11" text-anchor="middle">2</text><text x="86.7" y="194" font-size="10" text-anchor="middle">5-9</text><rect x="114.2" y="180.0" width="47.1" height="0.0" fill="#4c78a8"><title>10-14: 0</title></rect><text x="137.8" y="176.0" font-size="11" text-anchor="middle">0</text><text x="137.8" y="194" font-size="10" text-anchor="middle">10-14</text><rect x="165.3" y="180.0" width="47.1" height="0.0" fill="#4c78a8"><title>15-19: 0</title></rect><text x="188.9" y="176.0" font-size="11" text-anchor="middle">0</text><text x="188.9" y="194" font-size="10" text-anchor="middle">15-19</text><rect x="216.4" y="180.0" width="47.1" height="0.0" fill="#4c78a8"><title>20-24: 0</title></rect><text x="240.0" y="176.0" font-size="11" text-anchor="middle">0</text><text x="240.0" y="194" font-size="10" text-anchor="middle">20-24</text><rect x="267.6" y="180.0" width="47.1" height="0.0" fill="#4c78a8"><title>25-29: 0</title></rect><text x="291.1" y="176.0" font-size="11" text-anchor="middle">0</text><text x="291.1" y="194" font-size="10" text-anchor="middle">25-29</text><rect x="318.7" y="180.0" width="47.1" height="0.0" fill="#4c78a8"><title>30-34: 0</title></rect><text x="342.2" y="176.0" font-size="11" text-anchor="middle">0</text><text x="342.2" y="194" font-size="10" text-anchor="middle">30-34</text><rect x="369.8" y="180.0" width="47.1" height="0.0" fill="#4c78a8"><title>35-39: 0</title></rect><text x="393.3" y="176.0" font-size="11" text-anchor="middle">0</text><text x="393.3" y="194" font-size="10" text-anchor="middle">35-39</text><rect x="420.9" y="100.0" width="47.1" height="80.0" fill="#4c78a8"><title>40-44: 1</title></rect><text x="444.4" y="96.0" font-size="11" text-anchor="middle">1</text><text x="444.4" y="194" font-size="10" text-anchor="middle">40-44</text></svg>
+  <h2>Duplicate removal</h2>
+  <svg role="img" aria-labelledby="duplicate-chart" aria-describedby="duplicate-chart-desc" viewBox="0 0 480 220" width="480" height="220"><title id="duplicate-chart">Removed by kind</title><desc id="duplicate-chart-desc">near_duplicate: 1; superseded documents: 1</desc><line x1="10" y1="180" x2="470" y2="180" stroke="#888"/><rect x="12.0" y="20.0" width="226.0" height="160.0" fill="#4c78a8"><title>near_duplicate: 1</title></rect><text x="125.0" y="16.0" font-size="11" text-anchor="middle">1</text><text x="125.0" y="194" font-size="10" text-anchor="middle">near_duplicate</text><rect x="242.0" y="20.0" width="226.0" height="160.0" fill="#4c78a8"><title>superseded documents: 1</title></rect><text x="355.0" y="16.0" font-size="11" text-anchor="middle">1</text><text x="355.0" y="194" font-size="10" text-anchor="middle">superseded documents</text></svg>
+  <h2>Documents</h2>
+  <table><tr><th>Document</th><th>Chunks kept</th><th>Mean score</th><th>Removed as duplicates</th><th>Warnings</th></tr><tr><td>docs/a.md</td><td>3</td><td>0.300</td><td>1</td><td>2</td></tr><tr><td>docs/b.md</td><td>2</td><td>0.700</td><td>0</td><td>0</td></tr></table>
+  <h2>Warnings</h2>
+  <ul><li>skipped_unsupported_files: 1 (.png=1)</li></ul>
+  <h2>Recommendations</h2>
+  <ul><li>Review duplicate-heavy sources before embedding.</li><li>Inspect low-scoring chunks and tune cleaning or chunk size settings.</li><li>Consider increasing chunk_size to reduce very small chunks.</li><li>Add source-specific boilerplate removal rules.</li></ul>
+  <h2>Chunks</h2>
+  <section><h3>Chunk 1</h3><p>Score: 0.1  Tokens: 8  Warnings: too_short, boilerplate  Source: docs/a.md  Index: 0  Offsets: 0..9</p><pre>Intro &lt;b&gt;&amp;amp;&lt;/b&gt; text with ``` fence and café</pre></section>
+<section><h3>Chunk 2</h3><p>Score: 0.30000000000000004  Tokens: 8  Warnings: none  Source: docs/a.md  Index: 1  Offsets: 10..19</p><pre>Second chunk
+with a newline and a &quot;quote&quot;</pre></section>
+<section><h3>Chunk 3</h3><p>Score: 0.5  Tokens: 0  Warnings: none  Source: docs/a.md  Index: 2  Offsets: 20..29</p><pre></pre></section>
+<p>Showing the first 3 of 5 chunks. Use a .json report for all of them.</p>
+</body>
+</html>

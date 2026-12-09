@@ -1,0 +1,16 @@
+id: 1
+name: café
+tags[0]: a
+tags[1]: b
+ok: true
+nested.deep key.x: 1500.0
+nested.deep key.list[0][0]: 1
+nested.deep key.list[0][1]: 2
+nested.deep key.list[1].y: false
+
+plain string
+
+42
+
+text: ```code
+multi: line1 line2 line3

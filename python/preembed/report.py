@@ -7,7 +7,8 @@ import re
 from dataclasses import asdict
 from html import escape
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -34,13 +35,13 @@ def save_report(result, path: str) -> None:
 # --- Shared helpers ---
 
 
-def _report_data(result) -> dict:
+def _report_header(result) -> dict:
+    """Every report field except the chunks, which are streamed."""
     return {
         "stats": asdict(result.stats),
         "metrics": asdict(result.metrics),
         "warnings": result.warnings,
         "recommendations": _recommendations(result),
-        "chunks": _serialized_chunks(result),
     }
 
 
@@ -67,16 +68,21 @@ def _recommendations(result) -> list[str]:
     return recs
 
 
-def _serialized_chunks(result) -> list[dict]:
+def _chunk_count(result) -> int:
+    return len(result.scored_chunks) if result.scored_chunks else len(result.chunks)
+
+
+def _serialized_chunks(result) -> Iterator[dict]:
+    """Each chunk as a report dict, built one at a time."""
     if result.scored_chunks:
-        return [asdict(chunk) for chunk in result.scored_chunks]
+        return (asdict(chunk) for chunk in result.scored_chunks)
 
     metadata_list = list(result.chunk_metadata)
     if metadata_list and len(metadata_list) != len(result.chunks):
         raise RuntimeError(
             f"chunk metadata count ({len(metadata_list)}) does not match chunk count ({len(result.chunks)})"
         )
-    return [
+    return (
         {
             "text": chunk,
             "tokens": len(chunk.split()),
@@ -99,7 +105,24 @@ def _serialized_chunks(result) -> list[dict]:
             else None,
         }
         for i, chunk in enumerate(result.chunks)
-    ]
+    )
+
+
+def _chunk_fields(result) -> Iterator[tuple[float | None, int, str | None, int]]:
+    """``(score, size, source document, warning count)`` per chunk, for the charts."""
+    if result.scored_chunks:
+        for chunk in result.scored_chunks:
+            size = chunk.tokens if chunk.tokens is not None else len(chunk.text.split())
+            yield chunk.score, size, chunk.source_document, len(chunk.warnings)
+        return
+    metadata = list(result.chunk_metadata)
+    if metadata and len(metadata) != len(result.chunks):
+        raise RuntimeError(
+            f"chunk metadata count ({len(metadata)}) does not match chunk count ({len(result.chunks)})"
+        )
+    for i, chunk in enumerate(result.chunks):
+        source = metadata[i].source_document if i < len(metadata) else None
+        yield None, len(chunk.split()), source, 0
 
 
 def _chunk_summary(chunk: dict) -> str:
@@ -167,8 +190,7 @@ def _bar_chart(
     return "".join(parts)
 
 
-def _score_section(chunks: list[dict]) -> str:
-    scores = [c["score"] for c in chunks if c["score"] is not None]
+def _score_section(scores: list[float]) -> str:
     if not scores:
         return "<p>No scores: run the pipeline with score=True to see this chart.</p>"
     counts = [0] * _SCORE_BINS
@@ -187,13 +209,9 @@ def _score_section(chunks: list[dict]) -> str:
     )
 
 
-def _size_section(chunks: list[dict]) -> str:
-    if not chunks:
+def _size_section(sizes: list[int]) -> str:
+    if not sizes:
         return "<p>No chunks.</p>"
-    sizes = [
-        c["tokens"] if c["tokens"] is not None else len(c["text"].split())
-        for c in chunks
-    ]
     low, high = min(sizes), max(sizes)
     # Integer-width bins so every label is a real, non-overlapping size range.
     step = -(-(high - low + 1) // 10)
@@ -226,7 +244,9 @@ def _duplicate_section(result) -> str:
     return _bar_chart("duplicate-chart", "Removed by kind", labels, counts)
 
 
-def _document_section(result, chunks: list[dict]) -> str:
+def _document_section(
+    result, chunks: list[tuple[float | None, int, str | None, int]]
+) -> str:
     rows: dict[str, dict] = {}
 
     def row(name: str | None) -> dict:
@@ -234,12 +254,12 @@ def _document_section(result, chunks: list[dict]) -> str:
             name or "(unknown)", {"kept": 0, "scores": [], "removed": 0, "warnings": 0}
         )
 
-    for c in chunks:
-        r = row(c["source_document"])
+    for score, _, source_document, warning_count in chunks:
+        r = row(source_document)
         r["kept"] += 1
-        r["warnings"] += len(c["warnings"])
-        if c["score"] is not None:
-            r["scores"].append(c["score"])
+        r["warnings"] += warning_count
+        if score is not None:
+            r["scores"].append(score)
     for d in result.duplicates:
         row(d.removed.source_document)["removed"] += 1
     if not rows:
@@ -271,17 +291,51 @@ def _document_section(result, chunks: list[dict]) -> str:
 # --- Format handlers ---
 
 
+# What json.dumps(value, indent=2) uses, made once.
+_JSON_ENCODER = json.JSONEncoder(indent=2)
+# Chunks encoded per call: fewer calls are faster, more hold more text at once.
+_JSON_CHUNK_BATCH = 256
+
+
 @_register({"", ".json"})
 def _save_json(result, path: str) -> None:
-    Path(path).write_text(json.dumps(_report_data(result), indent=2), encoding="utf-8")
+    # Same bytes as json.dumps(report, indent=2), written a batch of chunks at a time:
+    # nested values are re-indented, which is exact because JSON strings hold no raw
+    # newline.
+    header = _report_header(result)
+    chunks = _serialized_chunks(result)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write("{")
+        for key, value in header.items():
+            handle.write(f"\n  {json.dumps(key)}: ")
+            handle.write(_JSON_ENCODER.encode(value).replace("\n", "\n  ") + ",")
+        handle.write('\n  "chunks": [')
+        separator = "\n    "
+        while batch := list(islice(chunks, _JSON_CHUNK_BATCH)):
+            # "[\n  {...},\n  {...}\n]" without its brackets, one level deeper.
+            items = _JSON_ENCODER.encode(batch)[4:-2].replace("\n", "\n  ")
+            handle.write(separator + items)
+            separator = ",\n    "
+        handle.write("]\n}" if separator == "\n    " else "\n  ]\n}")
 
 
 @_register({".md", ".markdown"})
 def _save_markdown(result, path: str) -> None:
-    data = _report_data(result)
-    s = data["stats"]
-    m = data["metrics"]
-    lines = [
+    header = _report_header(result)
+    chunks = _serialized_chunks(result)
+    lines = _markdown_lines(result, header, chunks)
+    with open(path, "w", encoding="utf-8") as handle:
+        # Lines are joined by newlines with none at the end, as before streaming.
+        separator = ""
+        while block := list(islice(lines, 4096)):
+            handle.write(separator + "\n".join(block))
+            separator = "\n"
+
+
+def _markdown_lines(result, header: dict, chunks: Iterator[dict]) -> Iterator[str]:
+    s = header["stats"]
+    m = header["metrics"]
+    yield from [
         "# preembed Diagnostics Report",
         "",
         "## Stats",
@@ -303,30 +357,25 @@ def _save_markdown(result, path: str) -> None:
         "## Warnings",
         "",
     ]
-    lines.extend([f"- {w}" for w in data["warnings"]] or ["- None"])
-    lines.extend(["", "## Recommendations", ""])
-    lines.extend(
-        [f"- {r}" for r in data["recommendations"]]
-        or ["- No immediate fixes recommended."]
-    )
-    lines.extend(["", "## Chunks", ""])
+    yield from [f"- {w}" for w in header["warnings"]] or ["- None"]
+    yield from ["", "## Recommendations", ""]
+    yield from [f"- {r}" for r in header["recommendations"]] or [
+        "- No immediate fixes recommended."
+    ]
+    yield from ["", "## Chunks", ""]
 
-    for i, chunk in enumerate(data["chunks"], start=1):
+    for i, chunk in enumerate(chunks, start=1):
         fence = _markdown_fence(chunk["text"])
-        lines.extend(
-            [
-                f"### Chunk {i}",
-                "",
-                f"- {_chunk_summary(chunk)}",
-                "",
-                f"{fence}text",
-                chunk["text"],
-                fence,
-                "",
-            ]
-        )
-
-    Path(path).write_text("\n".join(lines), encoding="utf-8")
+        yield from [
+            f"### Chunk {i}",
+            "",
+            f"- {_chunk_summary(chunk)}",
+            "",
+            f"{fence}text",
+            chunk["text"],
+            fence,
+            "",
+        ]
 
 
 def _char_sizes(m: dict) -> str:
@@ -351,9 +400,12 @@ def _markdown_fence(text: str) -> str:
 
 @_register({".html", ".htm"})
 def _save_html(result, path: str) -> None:
-    data = _report_data(result)
+    data = _report_header(result)
     s = data["stats"]
     m = data["metrics"]
+    # Charts need a few numbers per chunk; only the shown chunks become full dicts.
+    fields = list(_chunk_fields(result))
+    total = _chunk_count(result)
     warning_items = (
         "".join(f"<li>{escape(w)}</li>" for w in data["warnings"]) or "<li>None</li>"
     )
@@ -363,11 +415,13 @@ def _save_html(result, path: str) -> None:
     )
     chunk_items = "\n".join(
         f"<section><h3>Chunk {i}</h3><p>{escape(_chunk_summary(c))}</p><pre>{escape(c['text'])}</pre></section>"
-        for i, c in enumerate(data["chunks"][:_MAX_DETAIL_CHUNKS], start=1)
+        for i, c in enumerate(
+            islice(_serialized_chunks(result), _MAX_DETAIL_CHUNKS), start=1
+        )
     )
-    if len(data["chunks"]) > _MAX_DETAIL_CHUNKS:
+    if total > _MAX_DETAIL_CHUNKS:
         chunk_items += (
-            f"\n<p>Showing the first {_MAX_DETAIL_CHUNKS} of {len(data['chunks'])} "
+            f"\n<p>Showing the first {_MAX_DETAIL_CHUNKS} of {total} "
             "chunks. Use a .json report for all of them.</p>"
         )
 
@@ -399,13 +453,13 @@ def _save_html(result, path: str) -> None:
     <tr><th>Chunk size (chars)</th><td>{_char_sizes(m)}</td></tr>
   </table>
   <h2>Score distribution</h2>
-  {_score_section(data["chunks"])}
+  {_score_section([score for score, _, _, _ in fields if score is not None])}
   <h2>Chunk size distribution</h2>
-  {_size_section(data["chunks"])}
+  {_size_section([size for _, size, _, _ in fields])}
   <h2>Duplicate removal</h2>
   {_duplicate_section(result)}
   <h2>Documents</h2>
-  {_document_section(result, data["chunks"])}
+  {_document_section(result, fields)}
   <h2>Warnings</h2>
   <ul>{warning_items}</ul>
   <h2>Recommendations</h2>

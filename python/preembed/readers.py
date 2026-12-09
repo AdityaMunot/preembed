@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import csv
-import io
 import json
+import re
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -33,12 +33,54 @@ def read_tsv(path: Path) -> str:
 
 def read_json(path: Path) -> str:
     """One paragraph per top-level array item (or the whole document) of ``key.path: value`` lines."""
+    text = _read_structured(path)
     try:
-        data = json.loads(_read_structured(path))
+        # Flatten array items as they parse so the whole DOM is never held at once.
+        return _paragraphs(_flatten(record, "") for record in _json_records(text))
+    except json.JSONDecodeError:
+        pass
+    # Malformed input: json.loads reports the same error it always did.
+    try:
+        data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise ValueError(f"invalid JSON: {exc}") from exc
     records = data if isinstance(data, list) else [data]
     return _paragraphs(_flatten(record, "") for record in records)
+
+
+def _json_records(text: str) -> Iterator[Any]:
+    """Top-level array items (or the whole document), parsed one at a time."""
+    position = _skip_space(text, 0)
+    if not text.startswith("[", position):
+        yield json.loads(text)
+        return
+    position = _skip_space(text, position + 1)
+    if text.startswith("]", position):
+        position += 1
+    else:
+        while True:
+            item, position = _JSON_DECODER.raw_decode(text, position)
+            yield item
+            position = _skip_space(text, position)
+            if text.startswith(",", position):
+                position = _skip_space(text, position + 1)
+            elif text.startswith("]", position):
+                position += 1
+                break
+            else:
+                raise json.JSONDecodeError("Expecting ',' delimiter", text, position)
+    if _skip_space(text, position) != len(text):
+        raise json.JSONDecodeError("Extra data", text, position)
+
+
+_JSON_DECODER = json.JSONDecoder()
+# The whitespace json.loads skips between tokens.
+_JSON_SPACE = re.compile(r"[ \t\n\r]*")
+
+
+def _skip_space(text: str, position: int) -> int:
+    match = _JSON_SPACE.match(text, position)
+    return match.end() if match else position
 
 
 # The csv module's default 128 KiB cell limit would reject valid long cells; these
@@ -51,29 +93,36 @@ _FIELD_SIZE_LOCK = threading.Lock()
 
 
 def _read_delimited(path: Path, delimiter: str) -> str:
-    text = _read_structured(path)
     with _FIELD_SIZE_LOCK:
         previous = csv.field_size_limit(_FIELD_SIZE_LIMIT)
         try:
-            rows = csv.reader(
-                io.StringIO(text, newline=""), delimiter=delimiter, strict=True
-            )
+            # Rows stream from the file; like read_text, invalid UTF-8 restarts the
+            # read with lossy decoding.
+            try:
+                return _parse_delimited(path, delimiter, "strict")
+            except UnicodeDecodeError:
+                return _parse_delimited(path, delimiter, "replace")
+        finally:
+            csv.field_size_limit(previous)
+
+
+def _parse_delimited(path: Path, delimiter: str, errors: str) -> str:
+    with path.open(encoding="utf-8-sig", errors=errors, newline="") as handle:
+        rows = csv.reader(handle, delimiter=delimiter, strict=True)
+        try:
             header = [_inline(name) for name in next(rows, [])]
-            records = [
+            return _paragraphs(
                 [
                     (_column(header, index), _inline(value))
                     for index, value in enumerate(row)
                     if value.strip()
                 ]
                 for row in rows
-            ]
+            )
         except csv.Error as exc:
             raise ValueError(
                 f"invalid {path.suffix or 'delimited'} file: {exc}"
             ) from exc
-        finally:
-            csv.field_size_limit(previous)
-    return _paragraphs(iter(records))
 
 
 def _column(header: list[str], index: int) -> str:

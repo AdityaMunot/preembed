@@ -1,0 +1,90 @@
+{
+  "stats": {
+    "total_documents": 2,
+    "total_chunks": 5,
+    "average_chunk_size": 7.25,
+    "duplicate_ratio": 0.125,
+    "low_quality_chunk_count": 1
+  },
+  "metrics": {
+    "load_seconds": 0.5,
+    "clean_seconds": 0.0,
+    "chunk_seconds": 0.0,
+    "dedupe_seconds": 0.0,
+    "score_seconds": 0.25,
+    "input_documents": 3,
+    "output_chunks": 5,
+    "dedupe_removal_rate": 0.125,
+    "chunk_chars_min": 0,
+    "chunk_chars_max": 80,
+    "chunk_chars_mean": 31.4,
+    "chunk_chars_p50": 20,
+    "chunk_chars_p95": 80,
+    "wall_seconds": 1.0
+  },
+  "warnings": [
+    "skipped_unsupported_files: 1 (.png=1)"
+  ],
+  "recommendations": [
+    "Review duplicate-heavy sources before embedding.",
+    "Inspect low-scoring chunks and tune cleaning or chunk size settings.",
+    "Consider increasing chunk_size to reduce very small chunks."
+  ],
+  "chunks": [
+    {
+      "text": "Intro <b>&amp;</b> text with ``` fence and caf\u00e9",
+      "tokens": 8,
+      "score": null,
+      "warnings": [],
+      "source_document": "docs/a.md",
+      "chunk_index": 0,
+      "start_offset": 0,
+      "end_offset": 9,
+      "code_language": null
+    },
+    {
+      "text": "Second chunk\nwith a newline and a \"quote\"",
+      "tokens": 8,
+      "score": null,
+      "warnings": [],
+      "source_document": "docs/a.md",
+      "chunk_index": 1,
+      "start_offset": 10,
+      "end_offset": 19,
+      "code_language": "python"
+    },
+    {
+      "text": "",
+      "tokens": 0,
+      "score": null,
+      "warnings": [],
+      "source_document": "docs/a.md",
+      "chunk_index": 2,
+      "start_offset": 20,
+      "end_offset": 29,
+      "code_language": null
+    },
+    {
+      "text": "x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x x ",
+      "tokens": 40,
+      "score": null,
+      "warnings": [],
+      "source_document": "docs/b.md",
+      "chunk_index": 0,
+      "start_offset": 30,
+      "end_offset": 39,
+      "code_language": null
+    },
+    {
+      "text": "Last chunk ~~~ tilde",
+      "tokens": 4,
+      "score": null,
+      "warnings": [],
+      "source_document": "docs/b.md",
+      "chunk_index": 1,
+      "start_offset": 40,
+      "end_offset": 49,
+      "code_language": null
+    }
+  ]
+}

@@ -9,7 +9,17 @@ from pathlib import Path
 import pytest
 
 
-from preembed import Pipeline, ScoreConfig, score_chunks
+from preembed import (
+    Chunk,
+    ChunkMetadata,
+    DuplicateInfo,
+    Pipeline,
+    PipelineMetrics,
+    PipelineResult,
+    PipelineStats,
+    ScoreConfig,
+    score_chunks,
+)
 
 
 def test_pipeline_handles_non_utf8_file(tmp_path: Path):
@@ -370,11 +380,8 @@ def test_html_report_size_bins_are_integer_ranges(tmp_path: Path):
 def test_html_report_size_bins_match_labels_and_describe_data():
     from preembed.report import _size_section
 
-    def chunks(sizes):
-        return [{"tokens": n, "text": ""} for n in sizes]
-
-    two = _size_section(chunks([100, 101]))
-    three = _size_section(chunks([100, 103, 115]))
+    two = _size_section([100, 101])
+    three = _size_section([100, 103, 115])
 
     assert "100: 1; 101: 1" in two
     assert "102-103: 1" in three and "114-115: 1" in three
@@ -428,3 +435,194 @@ def test_report_recommends_smaller_chunks_for_too_long_chunks(tmp_path: Path):
 
     recommendations = json.loads(target.read_text())["recommendations"]
     assert any("Reduce chunk_size" in rec for rec in recommendations)
+
+
+REPORT_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "reports"
+
+
+def _report_result(scored: bool) -> PipelineResult:
+    """A fixed result (no pipeline run), so golden reports never drift with scoring."""
+    texts = [
+        "Intro <b>&amp;</b> text with ``` fence and café",
+        'Second chunk\nwith a newline and a "quote"',
+        "",
+        "x " * 40,
+        "Last chunk ~~~ tilde",
+    ]
+    metadata = [
+        ChunkMetadata(f"docs/{'a' if i < 3 else 'b'}.md", i % 3, i * 10, i * 10 + 9)
+        for i in range(len(texts))
+    ]
+    metadata[1].code_language = "python"
+    chunks = [
+        Chunk(
+            text,
+            tokens=None if i == 3 else len(text.split()),
+            score=None if i == 4 else 0.1 + 0.2 * i,
+            warnings=["too_short", "boilerplate"] if i == 0 else [],
+            source_document=meta.source_document,
+            chunk_index=meta.chunk_index,
+            start_offset=meta.start_offset,
+            end_offset=meta.end_offset,
+            code_language=meta.code_language,
+        )
+        for i, (text, meta) in enumerate(zip(texts, metadata))
+    ]
+    return PipelineResult(
+        chunks=texts,
+        scored_chunks=chunks if scored else [],
+        stats=PipelineStats(2, len(texts), 7.25, 0.125, 1),
+        chunk_metadata=metadata,
+        warnings=["skipped_unsupported_files: 1 (.png=1)"],
+        duplicates=[DuplicateInfo("near_duplicate", 0.93, metadata[2], metadata[0])],
+        superseded={"v1/a.md": "docs/a.md"},
+        metrics=PipelineMetrics(
+            load_seconds=0.5,
+            score_seconds=0.25,
+            input_documents=3,
+            output_chunks=len(texts),
+            dedupe_removal_rate=0.125,
+            chunk_chars_min=0,
+            chunk_chars_max=80,
+            chunk_chars_mean=31.4,
+            chunk_chars_p50=20,
+            chunk_chars_p95=80,
+            wall_seconds=1.0,
+        ),
+    )
+
+
+@pytest.mark.parametrize("suffix", [".json", ".md", ".html"])
+@pytest.mark.parametrize("scored", [True, False])
+def test_streamed_reports_match_golden_files(
+    tmp_path: Path, monkeypatch, suffix, scored
+):
+    # Small limits put batch and detail cut-offs inside the five chunks.
+    monkeypatch.setattr("preembed.report._MAX_DETAIL_CHUNKS", 3)
+    monkeypatch.setattr("preembed.report._JSON_CHUNK_BATCH", 2, raising=False)
+    name = "scored" if scored else "unscored"
+    report = tmp_path / f"report{suffix}"
+
+    _report_result(scored).save_report(str(report))
+
+    expected = (REPORT_FIXTURES / f"{name}{suffix}").read_text(encoding="utf-8")
+    assert report.read_text(encoding="utf-8") == expected
+
+
+@pytest.mark.parametrize("suffix", [".json", ".md"])
+def test_reports_are_written_without_holding_every_chunk(tmp_path: Path, suffix):
+    import tracemalloc
+
+    text = " ".join(f"word{i % 997} filler" for i in range(300_000))
+    result = Pipeline(chunk_size=60, overlap=0, dedupe=False).run(text)
+    chunk_bytes = sum(len(chunk) for chunk in result.chunks)
+
+    tracemalloc.start()
+    try:
+        result.save_report(str(tmp_path / f"report{suffix}"))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    # Building the whole document first peaked at several times the chunk text.
+    assert peak < chunk_bytes / 2
+
+
+def test_html_report_serializes_only_the_chunks_it_shows(tmp_path: Path, monkeypatch):
+    import preembed.report as report
+
+    result = Pipeline(chunk_size=20, overlap=0, dedupe=False).run(
+        " ".join(f"word{i}" for i in range(5000))
+    )
+    serialized = []
+    real_asdict = report.asdict
+
+    def counting_asdict(value):
+        if isinstance(value, Chunk):
+            serialized.append(value)
+        return real_asdict(value)
+
+    monkeypatch.setattr(report, "asdict", counting_asdict)
+    result.save_report(str(tmp_path / "report.html"))
+
+    assert len(result.scored_chunks) == 250
+    assert len(serialized) == report._MAX_DETAIL_CHUNKS
+
+
+def test_folder_documents_are_listed_in_path_component_order(tmp_path: Path):
+    # Plain string order would put "a-b/" and "a.b/" before "a/" ("-" and "." sort
+    # before "/"); paths compare component by component.
+    for name in ("b.md", "ab.md", "a.b/y.md", "a-b/x.md", "a/c/d.md", "a/b.md"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(f"{name} content " * 20, encoding="utf-8")
+    expected = ["a/b.md", "a/c/d.md", "a-b/x.md", "a.b/y.md", "ab.md", "b.md"]
+
+    pipeline = Pipeline(dedupe=False, score=False)
+    for results in ([pipeline.run(str(tmp_path))], pipeline.stream(str(tmp_path))):
+        names = [m.source_document for r in results for m in r.chunk_metadata]
+        assert list(dict.fromkeys(names)) == expected
+
+
+def test_nested_symlinks_are_named_and_logged_by_their_folder_path(
+    tmp_path: Path, caplog
+):
+    caplog.set_level(logging.DEBUG, logger="preembed")
+    corpus = tmp_path / "corpus"
+    (corpus / "sub").mkdir(parents=True)
+    (tmp_path / "secret.txt").write_text("secret " * 30, encoding="utf-8")
+    (corpus / "real.txt").write_text("real content " * 30, encoding="utf-8")
+    (corpus / "sub" / "inside.txt").symlink_to(Path("..") / "real.txt")
+    (corpus / "sub" / "outside.txt").symlink_to(tmp_path / "secret.txt")
+    (corpus / "sub" / "dir").symlink_to(corpus, target_is_directory=True)
+    (corpus / "sub" / "notes.bin").write_bytes(b"\x00")
+
+    result = Pipeline(dedupe=False).run(str(corpus))
+
+    assert sorted({m.source_document for m in result.chunk_metadata}) == [
+        "real.txt",
+        "sub/inside.txt",
+    ]
+    logged = {(r.event, r.document) for r in caplog.records if hasattr(r, "document")}
+    assert logged == {
+        ("document_symlink", str(corpus / "sub" / "outside.txt")),
+        ("document_symlink", str(corpus / "sub" / "dir")),
+        ("document_unsupported", str(corpus / "sub" / "notes.bin")),
+    }
+
+
+def test_keep_first_without_group_skips_document_info(tmp_path: Path, monkeypatch):
+    import preembed.pipeline as pipeline_module
+
+    for name in ("a.md", "b.md"):
+        (tmp_path / name).write_text(f"{name} content " * 20, encoding="utf-8")
+
+    def no_info(*args, **kwargs):
+        raise AssertionError("document info is not needed for keep='first'")
+
+    monkeypatch.setattr(pipeline_module, "_file_info", no_info)
+    result = Pipeline().run(str(tmp_path))
+    batches = list(Pipeline().stream(str(tmp_path)))
+
+    assert result.stats.total_documents == 2
+    assert sum(b.stats.total_documents for b in batches) == 2
+
+
+def test_looping_symlinks_are_skipped_and_logged(tmp_path: Path, caplog):
+    caplog.set_level(logging.DEBUG, logger="preembed")
+    (tmp_path / "real.txt").write_text("real content " * 30, encoding="utf-8")
+    try:
+        (tmp_path / "loop.txt").symlink_to("loop.txt")
+        (tmp_path / "ping.md").symlink_to("pong.md")
+        (tmp_path / "pong.md").symlink_to("ping.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks are not supported here")
+
+    pipeline = Pipeline(dedupe=False)
+    for result in (pipeline.run(str(tmp_path)), *pipeline.stream(str(tmp_path))):
+        assert {m.source_document for m in result.chunk_metadata} == {"real.txt"}
+    skipped = [
+        Path(r.document).name
+        for r in caplog.records
+        if getattr(r, "event", "") == "document_symlink"
+    ]
+    assert sorted(skipped) == ["loop.txt"] * 2 + ["ping.md"] * 2 + ["pong.md"] * 2
