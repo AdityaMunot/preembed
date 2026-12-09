@@ -287,12 +287,10 @@ def test_html_report_empty_result(tmp_path: Path):
 
 
 def test_html_report_escapes_names_and_has_no_external_references(tmp_path: Path):
-    docs = tmp_path / "docs"
-    docs.mkdir()
-    (docs / "<img src=x>&.txt").write_text(
-        "<script>alert(1)</script> http://x.test " * 30, encoding="utf-8"
-    )
-    result = Pipeline().run(str(docs))
+    result = Pipeline().run("<script>alert(1)</script> http://x.test " * 30)
+    # Windows forbids < and > in filenames, so set the hostile name directly.
+    for chunk in result.scored_chunks:
+        chunk.source_document = "<img src=x>&.txt"
 
     text = _html_report(result, tmp_path)
 
