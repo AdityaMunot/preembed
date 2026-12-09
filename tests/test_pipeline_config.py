@@ -1,0 +1,194 @@
+import json
+import sys
+
+import pytest
+from preembed import Pipeline, ScoreConfig, __version__
+from preembed.cli import main
+
+PROSE = (
+    "Vector databases store dense embeddings so that semantic search can find "
+    "related passages even when the exact keywords differ. Careful chunking keeps "
+    "each passage focused on one idea, which improves retrieval precision."
+)
+
+
+def _custom() -> Pipeline:
+    return Pipeline(
+        clean=False,
+        chunk_size=200,
+        overlap=10,
+        dedupe=False,
+        keep="newest",
+        on_error="collect",
+        frontmatter="keep",
+        chunk_mode="semantic",
+        score_config=ScoreConfig.code().with_extra_boilerplate(["sponsored"]),
+    )
+
+
+@pytest.mark.parametrize("pipeline", [Pipeline(), _custom()], ids=["default", "custom"])
+def test_config_round_trips_through_dict_and_json(pipeline, tmp_path):
+    config = pipeline.to_config()
+    path = tmp_path / "pipeline.json"
+    pipeline.save_config(path)
+
+    assert config["preembed_version"] == __version__
+    assert Pipeline.from_config(config) == pipeline
+    assert Pipeline.from_config(json.loads(json.dumps(config))) == pipeline
+    assert Pipeline.from_config(path) == pipeline
+    assert Pipeline.from_config(str(path)) == pipeline
+
+
+def test_config_round_trips_through_yaml(tmp_path):
+    pytest.importorskip("yaml")
+    path = tmp_path / "pipeline.yaml"
+    _custom().save_config(path)
+
+    assert "sponsored" in path.read_text()
+    assert Pipeline.from_config(path) == _custom()
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="tomllib needs Python 3.11")
+def test_config_loads_toml(tmp_path):
+    path = tmp_path / "pipeline.toml"
+    path.write_text(
+        'chunk_size = 200\noverlap = 10\nkeep = "newest"\n\n'
+        "[score_config]\nideal_min = 40\nboilerplate_terms = ['sponsored']\n"
+    )
+
+    assert Pipeline.from_config(path) == Pipeline(
+        chunk_size=200,
+        overlap=10,
+        keep="newest",
+        score_config=ScoreConfig(ideal_min=40, boilerplate_terms=("sponsored",)),
+    )
+
+
+@pytest.mark.parametrize(
+    "config, name",
+    [({"chunk_sise": 100}, "chunk_sise"), ({"score_config": {"weight": 1}}, "weight")],
+)
+def test_from_config_rejects_unknown_keys(config, name):
+    with pytest.raises(ValueError, match=f"unknown .*keys: {name}"):
+        Pipeline.from_config(config)
+
+
+def test_from_config_validates_values():
+    with pytest.raises(ValueError, match="overlap must be smaller"):
+        Pipeline.from_config({"chunk_size": 10, "overlap": 10})
+
+
+def test_from_config_warns_on_version_mismatch():
+    with pytest.warns(UserWarning, match="saved by preembed 0.0.1"):
+        pipeline = Pipeline.from_config({"preembed_version": "0.0.1", "overlap": 3})
+
+    assert pipeline == Pipeline(overlap=3)
+
+
+def test_to_config_rejects_callables_unless_not_strict():
+    pipeline = Pipeline(chunk_size=99, keep=lambda info: info.name, group=len)
+
+    with pytest.raises(ValueError, match=r"Pipeline\.keep"):
+        pipeline.to_config()
+    with pytest.warns(UserWarning, match="keep, group"):
+        config = pipeline.to_config(strict=False)
+
+    assert "keep" not in config
+    assert "group" not in config
+    assert config["chunk_size"] == 99
+
+
+def test_from_config_loads_group_function_from_file(tmp_path):
+    module = tmp_path / "policy.py"
+    module.write_text("def by_stem(info):\n    return info.name.split('.')[0]\n")
+
+    pipeline = Pipeline.from_config({"group": f"{module}:by_stem"})
+
+    assert pipeline.group is not None
+    assert pipeline.group.__name__ == "by_stem"
+
+
+def test_save_config_rejects_unwritable_suffix(tmp_path):
+    with pytest.raises(ValueError, match="unsupported pipeline config suffix"):
+        Pipeline().save_config(tmp_path / "pipeline.toml")
+
+
+def test_cli_config_dump_applies_only_given_flags(tmp_path, capsys):
+    base = tmp_path / "base.json"
+    Pipeline(chunk_size=100, overlap=7, frontmatter="keep").save_config(base)
+    out = tmp_path / "out.json"
+
+    code = main(["config", "dump", "--config", str(base), "--chunk-size", "50"])
+    printed = json.loads(capsys.readouterr().out)
+    assert main(["config", "dump", "--chunk-size", "80", "-o", str(out)]) == 0
+
+    assert code == 0
+    assert Pipeline.from_config(printed) == Pipeline(
+        chunk_size=50, overlap=7, frontmatter="keep"
+    )
+    assert Pipeline.from_config(out) == Pipeline(chunk_size=80)
+
+
+def test_cli_export_uses_config_and_flags_override_it(tmp_path):
+    doc = tmp_path / "doc.md"
+    doc.write_text(" ".join([PROSE] * 4), encoding="utf-8")
+    config = tmp_path / "pipeline.json"
+    Pipeline(chunk_size=10, overlap=0).save_config(config)
+
+    def max_tokens(*flags: str) -> int:
+        out = tmp_path / "out.jsonl"
+        args = ["export", str(doc), "--config", str(config), "-o", str(out), *flags]
+        assert main(args) == 0
+        lines = out.read_text().splitlines()
+        return max(json.loads(line)["tokens"] for line in lines)
+
+    assert max_tokens() == 10
+    assert max_tokens("--chunk-size", "30") == 30
+
+
+def test_cli_rejects_bad_config(tmp_path, capsys):
+    config = tmp_path / "pipeline.json"
+    config.write_text('{"chunk_sise": 5}')
+
+    code = main(["check", str(tmp_path), "--config", str(config)])
+
+    assert code == 2
+    assert "chunk_sise" in capsys.readouterr().err
+
+
+def test_cli_check_scores_even_when_config_disables_scoring(tmp_path, capsys):
+    doc = tmp_path / "doc.md"
+    doc.write_text(PROSE, encoding="utf-8")
+    config = tmp_path / "pipeline.json"
+    Pipeline(score=False).save_config(config)
+
+    code = main(["check", str(doc), "--config", str(config), "--format", "json"])
+
+    summary = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert summary["worst_chunks"][0]["score"] is not None
+
+
+@pytest.mark.parametrize(
+    "config, message",
+    [
+        ({"clean": "false"}, "clean must be a boolean"),
+        ({"score": 1}, "score must be a boolean"),
+        ({"chunk_size": 100.5}, "chunk_size must be an integer"),
+        ({"overlap": True}, "overlap must be an integer"),
+    ],
+)
+def test_from_config_rejects_wrong_primitive_types(config, message):
+    with pytest.raises(TypeError, match=message):
+        Pipeline.from_config(config)
+
+
+def test_cli_reports_malformed_yaml_config(tmp_path, capsys):
+    pytest.importorskip("yaml")
+    config = tmp_path / "pipeline.yaml"
+    config.write_text("chunk_size: [1, 2\n")
+
+    code = main(["check", str(tmp_path), "--config", str(config)])
+
+    assert code == 2
+    assert "invalid YAML" in capsys.readouterr().err

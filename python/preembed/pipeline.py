@@ -8,15 +8,17 @@ import logging
 import math
 import re
 import time
+import warnings
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterator, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
 from . import preembed_core as _core
+from ._config import VERSION_KEY, load_function, read_config, write_config
 from .frontmatter import HEAD_BYTES, frontmatter_time, split_frontmatter
 from .readers import (
     DEFAULT_READERS,
@@ -128,6 +130,86 @@ class Pipeline:
     # Extra or replacement file readers by suffix (".ext" -> function Path -> str),
     # merged over the defaults. Folder runs skip files whose suffix has no reader.
     readers: Mapping[str, Reader] | None = None
+
+    def to_config(self, *, strict: bool = True) -> dict[str, Any]:
+        """Return the settings as a plain dict that from_config() accepts.
+
+        Includes a ``preembed_version`` key. Fields holding functions or objects
+        (a tokenizer, keep/group functions, readers) cannot be saved: they raise
+        ValueError naming the field, or with ``strict=False`` are left out and
+        listed in a UserWarning.
+        """
+        from . import __version__
+
+        self._validate_config()
+        config: dict[str, Any] = {VERSION_KEY: __version__}
+        omitted: list[str] = []
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if isinstance(value, ScoreConfig):
+                value = {
+                    key: list(item) if isinstance(item, tuple) else item
+                    for key, item in asdict(value).items()
+                }
+            elif value is not None and not isinstance(value, (bool, int, float, str)):
+                if strict:
+                    raise ValueError(
+                        f"Pipeline.{field.name} ({type(value).__name__}) cannot be "
+                        "saved in a config; pass strict=False to leave it out"
+                    )
+                omitted.append(field.name)
+                continue
+            config[field.name] = value
+        if omitted:
+            warnings.warn(
+                "pipeline config leaves out fields that cannot be saved: "
+                + ", ".join(omitted),
+                UserWarning,
+                stacklevel=2,
+            )
+        return config
+
+    @classmethod
+    def from_config(cls, config: Mapping[str, Any] | str | Path) -> Pipeline:
+        """Build a pipeline from a to_config() dict or a .json/.yaml/.toml file.
+
+        Unknown keys raise ValueError; a different ``preembed_version`` only warns.
+        ``keep`` and ``group`` also accept "FILE.py:FUNCTION" or "MODULE:FUNCTION",
+        which imports and runs that code, so only load configs you trust.
+        """
+        from . import __version__
+
+        if isinstance(config, (str, Path)):
+            data = read_config(Path(config))
+        elif isinstance(config, Mapping):
+            data = dict(config)
+        else:
+            raise TypeError("from_config() expects a mapping or a config file path")
+        version = data.pop(VERSION_KEY, None)
+        if version is not None and version != __version__:
+            warnings.warn(
+                f"pipeline config was saved by preembed {version}; running "
+                f"{__version__}, so output may differ",
+                UserWarning,
+                stacklevel=2,
+            )
+        _reject_unknown(data, cls, "pipeline config")
+        score_config = data.get("score_config")
+        if isinstance(score_config, Mapping):
+            _reject_unknown(score_config, ScoreConfig, "score_config")
+            data["score_config"] = ScoreConfig(**score_config)
+        keep = data.get("keep")
+        if isinstance(keep, str) and keep not in KEEP_POLICIES and ":" in keep:
+            data["keep"] = load_function(keep, "keep", f"{', '.join(KEEP_POLICIES)}, ")
+        if isinstance(data.get("group"), str):
+            data["group"] = load_function(data["group"], "group")
+        pipeline = cls(**data)
+        pipeline._validate_config()
+        return pipeline
+
+    def save_config(self, path: str | Path, *, strict: bool = True) -> None:
+        """Write to_config() to a .json or .yaml file (YAML needs PyYAML)."""
+        write_config(Path(path), self.to_config(strict=strict))
 
     def run(
         self,
@@ -589,6 +671,13 @@ class Pipeline:
     def _validate_config(self) -> None:
         if self.tokenizer is not None and not callable(self.tokenizer):
             raise TypeError("tokenizer must be callable")
+        for name in ("clean", "dedupe", "score"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean")
+        for name in ("chunk_size", "overlap"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
         if self.chunk_size <= 0:
             raise ValueError("chunk_size must be greater than 0")
         if self.overlap < 0:
@@ -822,6 +911,12 @@ def _load_documents(
         return documents, skipped
 
     return [_Document(name="<text>", text=source)], Counter()
+
+
+def _reject_unknown(data: Mapping[str, Any], cls: type, what: str) -> None:
+    unknown = sorted(str(key) for key in set(data) - {f.name for f in fields(cls)})
+    if unknown:
+        raise ValueError(f"unknown {what} keys: {', '.join(unknown)}")
 
 
 def _list_folder(

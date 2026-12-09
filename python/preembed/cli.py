@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import importlib
-import importlib.util
 import json
 import logging
 import sys
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
 from . import __version__
+from ._config import load_function
 from .compare import compare as compare_retrieval
 from .compare import load_queries
 from .pipeline import KEEP_POLICIES, KeepPolicy, Pipeline, _is_supported_text_file
@@ -66,28 +65,40 @@ def _unit_float(value: str) -> float:
     return number
 
 
-def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
+def _add_pipeline_args(parser: argparse.ArgumentParser, source: bool = True) -> None:
+    # Pipeline flags default to None so --config values apply unless a flag is given.
+    if source:
+        parser.add_argument(
+            "source", metavar="SOURCE", help="path to a file or folder to process"
+        )
     parser.add_argument(
-        "source", metavar="SOURCE", help="path to a file or folder to process"
+        "--config",
+        metavar="FILE",
+        default=None,
+        help=(
+            "load pipeline settings from a .json, .yaml (needs PyYAML), or .toml "
+            "(Python 3.11+) file saved by `preembed config dump` or "
+            "Pipeline.save_config(); flags given here override it"
+        ),
     )
     parser.add_argument(
         "--chunk-size",
         type=_positive_int,
         metavar="N",
-        default=512,
+        default=None,
         help="maximum words per chunk (default: 512)",
     )
     parser.add_argument(
         "--overlap",
         type=_non_negative_int,
         metavar="N",
-        default=64,
+        default=None,
         help="words of overlap between chunks; must be < chunk size (default: 64)",
     )
     parser.add_argument(
         "--chunk-mode",
         choices=("word", "semantic"),
-        default="word",
+        default=None,
         help=(
             "word packs words up to the chunk size; semantic splits paragraphs, then "
             "sentences, then words only as needed (default: word)"
@@ -109,7 +120,7 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--keep",
         metavar="POLICY",
-        default="first",
+        default=None,
         help=(
             "which copy dedupe keeps: first (input order), newest or oldest (file "
             "modification time), or a custom function as FILE.py:FUNCTION or "
@@ -120,7 +131,7 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--frontmatter",
         choices=("strip", "keep"),
-        default="strip",
+        default=None,
         help="strip leading YAML/TOML frontmatter before chunking, or keep it (default: strip)",
     )
     parser.add_argument(
@@ -136,13 +147,13 @@ def _add_pipeline_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--score-preset",
         choices=tuple(_SCORE_PRESETS),
-        default="default",
+        default=None,
         help="scoring tuned for a content type (default: default)",
     )
     parser.add_argument(
         "--on-error",
         choices=("raise", "skip"),
-        default="raise",
+        default=None,
         help=(
             "what to do when a document cannot be read or processed: stop "
             "(raise) or skip it with a warning (default: raise)"
@@ -265,6 +276,31 @@ def build_parser() -> argparse.ArgumentParser:
         help="results retrieved per query (default: 5)",
     )
     compare.add_argument("--json", action="store_true", help="print JSON")
+
+    config = subparsers.add_parser(
+        "config",
+        help="save pipeline settings to a config file",
+        description="Work with pipeline config files.",
+    )
+    config_commands = config.add_subparsers(dest="config_command", metavar="ACTION")
+    config_commands.required = True
+    dump = config_commands.add_parser(
+        "dump",
+        help="write the pipeline settings these flags select",
+        description=(
+            "Write the pipeline settings selected by the flags (and --config) to a "
+            "file for --config or Pipeline.from_config(). Custom keep/group "
+            "functions and tokenizers cannot be saved."
+        ),
+    )
+    _add_pipeline_args(dump, source=False)
+    dump.add_argument(
+        "--output",
+        "-o",
+        metavar="PATH",
+        default=None,
+        help="destination .json or .yaml file (default: print JSON to stdout)",
+    )
     return parser
 
 
@@ -276,42 +312,33 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
 
-    if args.overlap >= args.chunk_size:
+    try:
+        base = Pipeline.from_config(args.config) if args.config else Pipeline()
+    except (OSError, ValueError, TypeError, ImportError) as exc:
+        return _usage_error(f"--config {args.config}: {exc}")
+    chunk_size = base.chunk_size if args.chunk_size is None else args.chunk_size
+    overlap = base.overlap if args.overlap is None else args.overlap
+    if overlap >= chunk_size:
         return _usage_error(
-            f"--overlap ({args.overlap}) must be smaller than "
-            f"--chunk-size ({args.chunk_size})"
+            f"--overlap ({overlap}) must be smaller than --chunk-size ({chunk_size})"
         )
 
-    source = Path(args.source)
-    if not source.exists():
-        return _usage_error(
-            f"source path does not exist: {args.source} "
-            "(preembed CLI accepts a file or folder path, not raw text)"
-        )
-    if not (source.is_file() or source.is_dir()):
-        return _usage_error(f"source must be a file or folder: {args.source}")
+    if args.command != "config":
+        source = Path(args.source)
+        if not source.exists():
+            return _usage_error(
+                f"source path does not exist: {args.source} "
+                "(preembed CLI accepts a file or folder path, not raw text)"
+            )
+        if not (source.is_file() or source.is_dir()):
+            return _usage_error(f"source must be a file or folder: {args.source}")
 
     try:
-        tokenizer = _load_tokenizer(args.tokenizer)
-        keep = _load_keep(args.keep)
-        group = _load_function(args.group, "--group") if args.group else None
+        pipeline = _apply_flags(base, args)
     except ValueError as exc:
         return _usage_error(str(exc))
-
-    pipeline = Pipeline(
-        clean=not args.no_clean,
-        chunk_size=args.chunk_size,
-        overlap=args.overlap,
-        dedupe=not args.no_dedupe,
-        score=args.command != "compare",
-        tokenizer=tokenizer,
-        keep=keep,
-        group=group,
-        on_error="collect" if args.on_error == "skip" else "raise",
-        frontmatter=args.frontmatter,
-        score_config=_SCORE_PRESETS[args.score_preset](),
-        chunk_mode=args.chunk_mode,
-    )
+    if args.command == "config":
+        return _run_config_dump(args, pipeline)
     logger = logging.getLogger("preembed")
     handler: logging.Handler | None = None
     previous_level = logger.level
@@ -332,6 +359,50 @@ def main(argv: list[str] | None = None) -> int:
         if handler is not None:
             logger.removeHandler(handler)
             logger.setLevel(previous_level)
+
+
+def _apply_flags(base: Pipeline, args: argparse.Namespace) -> Pipeline:
+    """Return base with every explicitly given pipeline flag applied."""
+    overrides: dict[str, Any] = {}
+    if args.chunk_size is not None:
+        overrides["chunk_size"] = args.chunk_size
+    if args.overlap is not None:
+        overrides["overlap"] = args.overlap
+    if args.chunk_mode is not None:
+        overrides["chunk_mode"] = args.chunk_mode
+    if args.no_clean:
+        overrides["clean"] = False
+    if args.no_dedupe:
+        overrides["dedupe"] = False
+    if args.tokenizer is not None:
+        overrides["tokenizer"] = _load_tokenizer(args.tokenizer)
+    if args.keep is not None:
+        overrides["keep"] = _load_keep(args.keep)
+    if args.group is not None:
+        overrides["group"] = load_function(args.group, "--group")
+    if args.frontmatter is not None:
+        overrides["frontmatter"] = args.frontmatter
+    if args.score_preset is not None:
+        overrides["score_config"] = _SCORE_PRESETS[args.score_preset]()
+    if args.on_error is not None:
+        overrides["on_error"] = "collect" if args.on_error == "skip" else "raise"
+    # check and export report scores; compare ranks unscored chunks.
+    if args.command in ("check", "export"):
+        overrides["score"] = True
+    elif args.command == "compare":
+        overrides["score"] = False
+    return replace(base, **overrides)
+
+
+def _run_config_dump(args: argparse.Namespace, pipeline: Pipeline) -> int:
+    try:
+        if args.output is None:
+            print(json.dumps(pipeline.to_config(), indent=2))
+        else:
+            pipeline.save_config(args.output)
+    except (OSError, ValueError, ImportError) as exc:
+        return _usage_error(str(exc))
+    return EXIT_OK
 
 
 def _load_tokenizer(spec: str | None) -> Tokenizer | None:
@@ -360,40 +431,7 @@ def _load_tokenizer(spec: str | None) -> Tokenizer | None:
 def _load_keep(spec: str) -> KeepPolicy:
     if spec in KEEP_POLICIES:
         return spec
-    return _load_function(spec, "--keep", f"{', '.join(KEEP_POLICIES)}, ")
-
-
-def _load_function(spec: str, option: str, choices: str = "") -> Callable[..., Any]:
-    """Load FILE.py:FUNCTION or MODULE:FUNCTION for a CLI option."""
-    target, sep, name = spec.rpartition(":")
-    if not sep or not target or not name:
-        raise ValueError(
-            f"unsupported {option} {spec!r}; expected {choices}"
-            "FILE.py:FUNCTION, or MODULE:FUNCTION"
-        )
-    try:
-        if target.endswith(".py"):
-            module_spec = importlib.util.spec_from_file_location(
-                f"_preembed_{option.strip('-')}_policy", target
-            )
-            if module_spec is None or module_spec.loader is None:
-                raise ImportError(f"cannot import {target}")
-            module = importlib.util.module_from_spec(module_spec)
-            # Registered first so dataclasses and similar can find their module.
-            sys.modules[module_spec.name] = module
-            try:
-                module_spec.loader.exec_module(module)
-            except BaseException:
-                del sys.modules[module_spec.name]
-                raise
-        else:
-            module = importlib.import_module(target)
-    except Exception as exc:
-        raise ValueError(f"cannot load {option} {spec!r}: {exc}") from exc
-    function = getattr(module, name, None)
-    if not callable(function):
-        raise ValueError(f"{option} {spec!r}: {name!r} is not a function in {target}")
-    return function
+    return load_function(spec, "--keep", f"{', '.join(KEEP_POLICIES)}, ")
 
 
 def _usage_error(message: str) -> int:
@@ -405,7 +443,9 @@ def _run_check(args: argparse.Namespace, pipeline: Pipeline) -> int:
     result = pipeline.run(str(args.source))
     summary = _summarize(result, min_score=args.min_score)
     summary["source"] = str(args.source)
-    summary["keep"] = args.keep
+    summary["keep"] = (
+        pipeline.keep if isinstance(pipeline.keep, str) else (args.keep or "custom")
+    )
     failures = _threshold_failures(
         summary,
         max_low_quality_ratio=args.max_low_quality_ratio,
