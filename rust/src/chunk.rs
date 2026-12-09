@@ -239,6 +239,9 @@ fn extend(current: &mut Option<Span>, line: Span) {
     });
 }
 
+// Kept inline: word mode calls this per unit, and it stopped being inlined once
+// semantic mode added more callers (about 12% slower word chunking).
+#[inline(always)]
 fn word_spans(text: &str, (start, end): Span) -> Vec<Span> {
     let mut words = Vec::new();
     let mut word_start: Option<usize> = None;

@@ -6,11 +6,11 @@ Measured on an Apple M5 Pro with the 0.5.0 candidate (`main`); [changes since 0.
 
 | Task | preembed | Comparison |
 |---|---|---|
-| HTML cleaning | 0.057 s (`clean_text`) | BeautifulSoup `get_text`: 0.434 s (about 7.6x slower) |
-| Near-duplicate removal (12,483 chunks) | 0.221 s, exact Jaccard | datasketch `MinHashLSH`: 2.919 s (about 13x slower, approximate) |
-| Word chunking (256 words) | 0.038 s | LangChain recursive splitter: 0.046 s |
-| Token chunking (cl100k_base, 100 documents) | 0.164 s, every chunk verified | chonkie `TokenChunker`: 0.052 s (about 3x faster) |
-| End to end, 2,000 files | 0.862 s, with near-dedupe and scoring | BeautifulSoup + LangChain + exact dedupe: 0.574 s |
+| HTML cleaning | 0.053 s (`clean_text`) | BeautifulSoup `get_text`: 0.431 s (about 8x slower) |
+| Near-duplicate removal (12,483 chunks) | 0.216 s, exact Jaccard | datasketch `MinHashLSH`: 2.766 s (about 13x slower, approximate) |
+| Word chunking (256 words) | 0.035 s | LangChain recursive splitter: 0.047 s |
+| Token chunking (cl100k_base, 100 documents) | 0.140 s, every chunk verified | chonkie `TokenChunker`: 0.044 s (about 3x faster) |
+| End to end, 2,000 files | 0.771 s, with near-dedupe and scoring | BeautifulSoup + LangChain + exact dedupe: 0.575 s |
 
 On injected duplicates, `Pipeline.run` removed 100% of exact copies, 100% of reformatted copies, and 97% of near copies, with no navigation, footer, or cookie-banner markers left in chunks. BeautifulSoup + LangChain + exact dedupe removed about 30% of reformatted and near copies.
 

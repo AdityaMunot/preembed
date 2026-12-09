@@ -20,53 +20,53 @@ The report prints to stdout, and full results (every repeat, machine details, li
 
 **Method.** One process, one warmup, median of 3 runs. Chunkers all receive the same cleaned text and target 256 words with 32 overlap (LangChain's character splitter gets the equivalent character count); the token table uses tiktoken `cl100k_base`, with special-token text treated as plain text everywhere. Dedupe rows all receive the same preembed chunks. The quality table compares `Pipeline.run` with BeautifulSoup + LangChain + exact-set dedupe.
 
-Measured on an Apple M5 Pro, macOS 27.2.1, CPython 3.12.2, with preembed `main` after 0.4.0 (the 0.5.0 candidate), beautifulsoup4 4.14.3, langchain-text-splitters 1.1.2, semchunk 4.0.0, chonkie 1.6.4, tiktoken 0.12.0, and datasketch 2.0.0. Corpus: 2,000 documents, 21.5 MB.
+Measured on an Apple M5 Pro, macOS 27.2.1, CPython 3.12.2, with preembed `main` after 0.4.0 (the 0.5.0 candidate), beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0, semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, and datasketch 2.0.0. Corpus: 2,000 documents, 21.5 MB.
 
 ### Cleaning (21.5 MB, all documents)
 
 | implementation | median (s) | MB/s |
 |---|---:|---:|
-| preembed `clean_text` | 0.057 | 377 |
-| preembed `clean_text(preserve_structure=True)` | 0.064 | 336 |
+| preembed `clean_text` | 0.053 | 410 |
+| preembed `clean_text(preserve_structure=True)` | 0.060 | 359 |
 | stdlib regex (script/style + tags) | 0.285 | 76 |
-| BeautifulSoup (`html.parser`) `get_text` | 0.434 | 50 |
+| BeautifulSoup (`html.parser`) `get_text` | 0.431 | 50 |
 
 ### Chunking, word units (256 words, overlap 32)
 
 | implementation | unit | median (s) | MB/s | chunks | mean words | max words |
 |---|---|---:|---:|---:|---:|---:|
-| preembed `chunk_text` | 256 words | 0.038 | 544 | 12483 | 222 | 256 |
-| LangChain `RecursiveCharacterTextSplitter` | 2168 chars | 0.046 | 447 | 11681 | 220 | 315 |
-| semchunk (word counter) | 256 words | 0.626 | 33 | 16352 | 169 | 249 |
-| chonkie `TokenChunker(word)` | 256 words | 0.294 | 70 | 11038 | 248 | 294 |
-| chonkie `RecursiveChunker(word)`, no overlap | 256 words | 0.145 | 142 | 11325 | 215 | 259 |
+| preembed `chunk_text` | 256 words | 0.035 | 585 | 12483 | 222 | 256 |
+| LangChain `RecursiveCharacterTextSplitter` | 2168 chars | 0.047 | 436 | 11681 | 220 | 315 |
+| semchunk (word counter) | 256 words | 0.504 | 41 | 16352 | 169 | 249 |
+| chonkie `TokenChunker(word)` | 256 words | 0.301 | 69 | 11038 | 248 | 294 |
+| chonkie `RecursiveChunker(word)`, no overlap | 256 words | 0.151 | 137 | 11325 | 215 | 259 |
 
 ### Chunking, token units (cl100k_base, 256 tokens, overlap 32, first 100 documents)
 
 | implementation | median (s) | MB/s | chunks | mean tokens | max tokens |
 |---|---:|---:|---:|---:|---:|
-| preembed `chunk_text(mode="token")` | 0.164 | 6.7 | 1286 | 234 | 256 |
-| LangChain recursive (tiktoken) | 0.132 | 8.3 | 1217 | 222 | 255 |
-| semchunk (tiktoken) | 0.054 | 20.4 | 1834 | 165 | 211 |
-| chonkie `TokenChunker` (tiktoken) | 0.052 | 21.3 | 1225 | 246 | 256 |
+| preembed `chunk_text(mode="token")` | 0.140 | 7.8 | 1286 | 234 | 256 |
+| LangChain recursive (tiktoken) | 0.110 | 9.9 | 1217 | 222 | 255 |
+| semchunk (tiktoken) | 0.042 | 26.0 | 1834 | 165 | 211 |
+| chonkie `TokenChunker` (tiktoken) | 0.044 | 25.1 | 1225 | 246 | 256 |
 
 ### Dedupe (12483 preembed chunks)
 
 | implementation | median (s) | removed |
 |---|---:|---:|
-| preembed `dedupe_chunks` (exact + normalized + near @ 0.9) | 0.221 | 1876 |
+| preembed `dedupe_chunks` (exact + normalized + near @ 0.9) | 0.216 | 1876 |
 | preembed `dedupe_chunks` (exact only) | 0.023 | 1402 |
 | Python `dict.fromkeys` (exact) | 0.0006 | 1402 |
 | Python set, casefold + whitespace normalized | 0.090 | 1402 |
-| datasketch `MinHashLSH` (3-gram, 128 perm, 0.9) | 2.919 | 1805 |
+| datasketch `MinHashLSH` (3-gram, 128 perm, 0.9) | 2.766 | 1805 |
 
 ### End-to-end (2000 files from disk)
 
 | pipeline | median (s) | MB/s | docs/s | output chunks |
 |---|---:|---:|---:|---:|
-| preembed `Pipeline.run` (clean + chunk + dedupe + score) | 0.862 | 25.0 | 2321 | 10607 |
-| bs4 + LangChain + exact dedupe | 0.574 | 37.6 | 3487 | 10847 |
-| bs4 (also drops nav/footer) + LangChain + exact dedupe | 0.574 | 37.5 | 3485 | 10825 |
+| preembed `Pipeline.run` (clean + chunk + dedupe + score) | 0.771 | 27.9 | 2593 | 10607 |
+| bs4 + LangChain + exact dedupe | 0.575 | 37.5 | 3480 | 10847 |
+| bs4 (also drops nav/footer) + LangChain + exact dedupe | 0.579 | 37.2 | 3455 | 10825 |
 
 ### Quality (synthetic ground truth; 100 exact, 100 reformatted, 100 near duplicates injected)
 
@@ -80,33 +80,33 @@ No pipeline leaked `<script>` or `<style>` content.
 
 ### Summary
 
-- Cleaning is about 7.6x faster than BeautifulSoup, and word chunking is the fastest tested while emitting exact slices of the source.
+- Cleaning is about 8x faster than BeautifulSoup, and word chunking is the fastest tested while emitting exact slices of the source.
 - Near-duplicate removal is exact and about 13x faster than datasketch MinHashLSH, which is approximate. It removed nearly all reformatted and near copies; exact-set baselines kept about 70% of them.
 - Token-mode chunking is within about 1.2x of LangChain and about 3x behind semchunk and chonkie, because preembed verifies every chunk against the token budget.
-- End to end, preembed takes about 1.5x the time of the minimal BeautifulSoup + LangChain recipe while also removing near duplicates and scoring every chunk (1.3x in 0.4.0; see [Changes since 0.4.0](#changes-since-040)). `Pipeline(max_workers=4)` recovers part of it on larger corpora.
+- End to end, preembed takes about 1.3x the time of the minimal BeautifulSoup + LangChain recipe while also removing near duplicates and scoring every chunk.
 - preembed removes the cookie banner by its class name; the baselines keep it.
 
 ## Changes since 0.4.0
 
-Same machine and corpus, 0.4.0 and `main` both built from source with `maturin develop --release`, runs interleaved, best of 9 (2,000 synthetic documents unless noted). Output is identical: 10,607 chunks and the same quality table.
+Same machine and corpus, 0.4.0 and the 0.5.0 candidate both built from source with `maturin develop --release`, runs interleaved, best of several runs (2,000 synthetic documents unless noted). Output is identical: 10,607 chunks and the same quality table.
 
-| measurement | 0.4.0 | `main` | change |
+| measurement | 0.4.0 | 0.5.0 candidate | change |
 |---|---:|---:|---:|
-| `clean_text` | 62.4 ms | 53.9 ms | 14% faster |
-| `clean_text(preserve_structure=True)` | 70.4 ms | 61.1 ms | 13% faster |
-| `chunk_text` (words) | 34.4 ms | 38.0 ms | 10% slower |
-| `dedupe_chunks` | 224 ms | 213 ms | 5% faster |
-| `Pipeline.run`, no dedupe or scoring | 271 ms | 288 ms | 6% slower |
-| `Pipeline.run` | 762 ms | 823 ms | 8% slower |
-| `Pipeline.run`, 100 MB synthetic | 4.0 s, 1,474 MB peak | 4.5 s, 707 MB peak | 12% slower, 52% less memory |
-| `Pipeline.run(max_workers=4)`, 100 MB synthetic | | 4.0 s | same as 0.4.0 |
-| `Pipeline.stream`, 100 MB synthetic | 5.0 s, 74 MB peak, 27,312 chunks | 4.8 s, 356 MB peak, 25,978 chunks | removes duplicates across batches |
+| `clean_text` | 63.1 ms | 53.4 ms | 15% faster |
+| `clean_text(preserve_structure=True)` | 71.0 ms | 61.1 ms | 14% faster |
+| `chunk_text` (words) | 34.1 ms | 34.4 to 35.6 ms | within noise (1 to 4%) |
+| `dedupe_chunks` | 222 ms | 214 ms | 3% faster |
+| `Pipeline.run`, no dedupe or scoring | 279 ms | 269 ms | 4% faster |
+| `Pipeline.run` | 756 ms | 735 ms | 3% faster |
+| `Pipeline.run`, 100 MB synthetic | 4.0 s, 1,474 MB peak | 3.7 s, about 900 MB peak | 8% faster, about 40% less memory |
+| `Pipeline.run`, 1 GB synthetic | | 64 s, 6.1 GB peak | |
+| `Pipeline.stream`, 100 MB synthetic | 5.0 s, 74 MB peak, 27,312 chunks | 4.9 s, 356 MB peak, 25,978 chunks | removes duplicates across batches |
 
 - Cleaning got faster with the linear-time scanner from the security audit.
-- `run()` now dedupes with the same native index as `stream()`. It halves peak memory but costs about 20% more dedupe time, because the index re-ranks shingles as it grows.
+- `run()` dedupes with the same native index as `stream()`, which returns ids instead of copying chunk text back to Python. For inputs up to about 190 MB the index ranks shingles over the whole input once (`DedupeIndex.add(chunks, snapshot=True)`) instead of re-ranking as it grows; larger inputs keep the incremental re-ranking, which is slower but bounded in memory.
 - `stream()` in 0.4.0 missed 1,334 duplicates that crossed batch boundaries; it now keeps exactly the chunks `run()` keeps, and its memory grows with the unique content retained.
-- Word chunking is about 4 ms slower per 2,000 documents after semantic mode was added to the same module. The word-mode code is unchanged; this looks like a code-layout effect.
-- New per-document work (code-block language, metrics, readers) adds a few percent; code-block detection was moved to Rust to keep it small.
+- Adding semantic mode stopped the compiler from inlining a word-splitting helper into word mode (about 12% slower chunking); it is now forced inline.
+- Code-block language detection runs in Rust, and frontmatter detection exits early for documents without it.
 
 ## Real corpus: a versioned docs folder
 
@@ -154,13 +154,13 @@ Measured on an Apple M5 Pro (24 GB), macOS 27.2.1, CPython 3.12.2, default `Pipe
 | WikiText, 100 MB, 5,999 files | `run` | 7.4 | 13.5 | 1,029 | 472 | 54,792 | 180 |
 | | `stream` | 7.6 | 13.1 | 612 | 25 | 54,792 | 180 |
 | | `stream`, no dedupe | 5.1 | 19.7 | 62 | 19 | 54,972 | 0 |
-| synthetic, 100 MB, 15% duplicate docs | `run` | 4.6 | 21.9 | 727 | | 25,978 | 4,722 |
+| synthetic, 100 MB, 15% duplicate docs | `run` | 3.7 | 27.0 | 921 | | 25,978 | 4,722 |
 | | `stream` | 4.9 | 20.6 | 360 | | 25,978 | 4,722 |
 | | `stream`, no dedupe | 3.6 | 27.6 | 57 | | 30,700 | 0 |
 | WikiText repeated, 1,024 MB, 58,997 files | `run` | 51.8 | 19.8 | 5,698 | | 277,736 | 285,319 |
 | | `stream` | 57.9 | 17.7 | 2,579 | | 277,736 | 285,319 |
 | | `stream`, no dedupe | 47.8 | 21.4 | 173 | | 563,055 | 0 |
-| synthetic, 1,024 MB, 101,647 files | `run` | 69.8 | 14.7 | 6,391 | | 267,579 | 46,972 |
+| synthetic, 1,024 MB, 101,647 files | `run` | 63.8 | 16.1 | 6,097 | | 267,579 | 46,972 |
 | | `stream` | 75.7 | 13.5 | 2,703 | | 267,579 | 46,972 |
 | | `stream`, no dedupe | 38.8 | 26.4 | 254 | | 314,551 | 0 |
 

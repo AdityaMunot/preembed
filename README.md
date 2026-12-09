@@ -172,7 +172,7 @@ Without a tokenizer, sizes are whitespace-separated words. With one, every chunk
 
 ## Benchmarks
 
-On a 2,000-document synthetic corpus, cleaning is about 7.6x faster than BeautifulSoup, near-duplicate removal is about 13x faster than datasketch MinHash while being exact, and the full pipeline takes about 1.5x the time of a minimal BeautifulSoup + LangChain recipe while also removing near duplicates and scoring. Token-mode chunking is about 3x slower than chonkie because every chunk is verified. Methodology, full tables, and the real-corpus results are in [benchmarks/](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
+On a 2,000-document synthetic corpus, cleaning is about 8x faster than BeautifulSoup, near-duplicate removal is about 13x faster than datasketch MinHash while being exact, and the full pipeline takes about 1.3x the time of a minimal BeautifulSoup + LangChain recipe while also removing near duplicates and scoring. Token-mode chunking is about 3x slower than chonkie because every chunk is verified. Methodology, full tables, and the real-corpus results are in [benchmarks/](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
 
 ## Versioning
 
