@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -377,33 +378,87 @@ def _perturb_words(rng: random.Random, text: str, rate: float = 0.01) -> str:
     return " ".join(tokens)
 
 
+_HTML_PARAGRAPH = re.compile(r"^(<p>)(.*)(</p>)$")
+
+
+def _text_lines(lines: list[str], is_html: bool) -> dict[int, tuple[str, str, str]]:
+    """Editable prose lines as ``index -> (prefix, text, suffix)``.
+
+    HTML: only the text inside single-line ``<p>`` elements. Markdown and logs:
+    lines outside code fences that are not headings, list items or markup.
+    """
+    found: dict[int, tuple[str, str, str]] = {}
+    in_fence = False
+    for index, line in enumerate(lines):
+        if is_html:
+            match = _HTML_PARAGRAPH.match(line)
+            if match:
+                found[index] = (match.group(1), match.group(2), match.group(3))
+            continue
+        if line.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if not in_fence and line and not line.startswith(("#", "-", "<", " ")):
+            found[index] = ("", line, "")
+    return found
+
+
 def _edit_sentences(rng: random.Random, text: str) -> str:
-    # Delete or insert a sentence in about a fifth of the lines, which shifts
-    # chunk boundaries and shingles after each edit.
+    # Delete or insert a sentence in about a fifth of the prose lines, which
+    # shifts chunk boundaries and shingles after each edit. Markup, headings,
+    # lists, code and boilerplate are left untouched.
     lines = text.split("\n")
-    candidates = [i for i, line in enumerate(lines) if len(line.split()) >= 12]
+    prose = _text_lines(lines, _is_html(text))
+    candidates = [i for i, (_, body, _) in prose.items() if len(body.split()) >= 12]
     edited = [i for i in candidates if rng.random() < 0.2]
     if not edited and candidates:
         edited = [rng.choice(candidates)]
     for index in edited:
-        line = lines[index]
-        sentences = line.split(". ")
+        prefix, body, suffix = prose[index]
+        sentences = body.split(". ")
         position = rng.randrange(len(sentences))
         if rng.random() < 0.5 and len(sentences) > 1:
             del sentences[position]
         else:
             sentences.insert(position, _sentence(rng).rstrip(".?!"))
-        lines[index] = ". ".join(sentences)
+        lines[index] = prefix + ". ".join(sentences) + suffix
     return "\n".join(lines)
 
 
 def _reorder_paragraphs(rng: random.Random, text: str) -> str:
-    # Shuffle blank-line separated blocks (log documents: shuffle line order).
+    # HTML: shuffle whole <h2> sections inside <main>, keeping the page skeleton
+    # and boilerplate in place. Markdown: shuffle blank-line separated blocks
+    # after the title. Logs (no blank lines): shuffle line order.
+    if _is_html(text):
+        lines = text.split("\n")
+        # <main>, then <h1>, then sections up to </main>.
+        first = lines.index("<main>") + 2
+        last = lines.index("</main>")
+        sections: list[list[str]] = []
+        for line in lines[first:last]:
+            if line.startswith("<h2>") or not sections:
+                sections.append([])
+            sections[-1].append(line)
+        _shuffle_moved(rng, sections)
+        body = [line for section in sections for line in section]
+        return "\n".join(lines[:first] + body + lines[last:])
     separator = "\n\n" if "\n\n" in text else "\n"
     blocks = text.rstrip("\n").split(separator)
     head, rest = blocks[:1], blocks[1:]
-    rng.shuffle(rest)
+    _shuffle_moved(rng, rest)
     return separator.join(head + rest) + "\n"
+
+
+def _shuffle_moved(rng: random.Random, items: list) -> None:
+    # Shuffle in place; rotate if the shuffle left the order unchanged.
+    original = list(items)
+    rng.shuffle(items)
+    if items == original and len(set(map(str, items))) > 1:
+        items.append(items.pop(0))
+
+
+def _is_html(text: str) -> bool:
+    return text.startswith("<!DOCTYPE html>")
 
 
 def _add_unicode_words(rng: random.Random, text: str) -> str:

@@ -357,3 +357,66 @@ def test_generalization_counts_chunks_removed_by_dedupe(
     assert row["removed"] == row["chunks_without_dedupe"] - row["chunks_with_dedupe"]
     assert row["removed"] > 0
     assert row["removed_by_kind"] == {"exact": row["removed"]}
+
+
+def _html_tag_stack_errors(text: str) -> list[str]:
+    from html.parser import HTMLParser
+
+    void = {"meta", "br", "img", "link", "hr", "input"}
+
+    class Checker(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stack: list[str] = []
+            self.errors: list[str] = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag not in void:
+                self.stack.append(tag)
+
+        def handle_endtag(self, tag):
+            if not self.stack or self.stack.pop() != tag:
+                self.errors.append(tag)
+
+    checker = Checker()
+    checker.feed(text)
+    checker.close()
+    return checker.errors + checker.stack
+
+
+@pytest.mark.parametrize("kind", ["sentence_edit", "reorder"])
+def test_corpus_html_mutations_keep_markup_intact(bench, kind):
+    import random
+    import re
+
+    corpus, _ = bench
+    markers = corpus.BOILERPLATE_MARKERS
+    sources = [
+        doc
+        for doc in corpus.generate_corpus(80, duplicate_rate=0)
+        if doc.kind == "html"
+    ]
+    assert sources
+    changed = 0
+    for seed, source in enumerate(sources):
+        copy = corpus.make_duplicate(random.Random(seed), source.text, kind)
+        changed += copy != source.text
+
+        assert _html_tag_stack_errors(copy) == []
+        for tag, category in (
+            ("nav", "nav"),
+            ("footer", "footer"),
+            ("style", "style"),
+            ("script", "script"),
+        ):
+            inside = re.findall(f"<{tag}[^>]*>(.*?)</{tag}>", copy, re.S)
+            assert any(markers[category] in part for part in inside), (kind, tag)
+        banners = re.findall(r"<div [^>]*>We use cookies(.*?)</div>", copy, re.S)
+        assert len(banners) == 1 and "bpcookie" in banners[0]
+        # The skeleton outside <main> is untouched.
+        outside = re.compile(r"<main>.*</main>", re.S)
+        assert outside.sub("", copy) == outside.sub("", source.text)
+        # Same elements, only their text or order may differ.
+        tags = sorted(re.findall(r"</?\w+", copy))
+        assert tags == sorted(re.findall(r"</?\w+", source.text))
+    assert changed == len(sources)
