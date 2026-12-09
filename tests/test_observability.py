@@ -1,5 +1,6 @@
 import io
 import logging
+import os
 import sys
 import time
 
@@ -169,3 +170,41 @@ def test_tqdm_progress_without_tqdm_raises(monkeypatch):
     monkeypatch.setitem(sys.modules, "tqdm", None)
     with pytest.raises(ImportError, match="pip install tqdm"):
         tqdm_progress()
+
+
+def test_legacy_callback_with_eta_like_names_stays_legacy(tmp_path):
+    events = []
+
+    def progress(stage, elapsed, remaining):
+        events.append((stage, elapsed, remaining))
+
+    Pipeline().run(str(_corpus(tmp_path)), progress=progress)
+    assert events[0] == ("clean", 1, 3)
+
+
+def test_progress_callback_types_accept_both_forms():
+    mypy_api = pytest.importorskip("mypy.api")
+    program = """
+from preembed import Pipeline
+
+def legacy(stage: str, current: int, total: int) -> None: ...
+
+def with_eta(
+    stage: str, current: int, total: int, *, elapsed: float, remaining: float | None
+) -> None: ...
+
+Pipeline().run("text", progress=legacy)
+Pipeline().run("text", progress=with_eta)
+"""
+    stdout, _, status = mypy_api.run(
+        ["--strict", "--cache-dir", os.devnull, "-c", program]
+    )
+    assert status == 0, stdout
+
+
+def test_html_report_includes_metrics(tmp_path):
+    report = tmp_path / "out" / "report.html"
+    Pipeline().run(str(_corpus(tmp_path))).save_report(str(report))
+    text = report.read_text(encoding="utf-8")
+    assert "<tr><th>Input documents</th><td>3</td></tr>" in text
+    assert "min 13, p50 13, p95 25, max 25" in text

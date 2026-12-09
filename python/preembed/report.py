@@ -297,11 +297,7 @@ def _save_markdown(result, path: str) -> None:
         f"- Input documents: {m['input_documents']}",
         f"- Output chunks: {m['output_chunks']}",
         f"- Dedupe removal rate: {m['dedupe_removal_rate']:.2%}",
-        (
-            f"- Chunk size (chars): min {m['chunk_chars_min']}, "
-            f"p50 {m['chunk_chars_p50']}, p95 {m['chunk_chars_p95']}, "
-            f"max {m['chunk_chars_max']}, mean {m['chunk_chars_mean']:.1f}"
-        ),
+        f"- Chunk size (chars): {_char_sizes(m)}",
         "",
         "## Warnings",
         "",
@@ -331,6 +327,14 @@ def _save_markdown(result, path: str) -> None:
     Path(path).write_text("\n".join(lines), encoding="utf-8")
 
 
+def _char_sizes(m: dict) -> str:
+    return (
+        f"min {m['chunk_chars_min']}, p50 {m['chunk_chars_p50']}, "
+        f"p95 {m['chunk_chars_p95']}, max {m['chunk_chars_max']}, "
+        f"mean {m['chunk_chars_mean']:.1f}"
+    )
+
+
 def _timing(metrics) -> str:
     stages = ("load", "clean", "chunk", "dedupe", "score")
     parts = ", ".join(f"{s} {getattr(metrics, f'{s}_seconds'):.2f}s" for s in stages)
@@ -341,6 +345,7 @@ def _timing(metrics) -> str:
 def _save_html(result, path: str) -> None:
     data = _report_data(result)
     s = data["stats"]
+    m = data["metrics"]
     warning_items = (
         "".join(f"<li>{escape(w)}</li>" for w in data["warnings"]) or "<li>None</li>"
     )
@@ -381,6 +386,9 @@ def _save_html(result, path: str) -> None:
     <tr><th>Duplicate ratio</th><td>{s["duplicate_ratio"]:.2%}</td></tr>
     <tr><th>Low-quality chunks</th><td>{s["low_quality_chunk_count"]}</td></tr>
     <tr><th>Processing time</th><td>{_timing(result.metrics)}</td></tr>
+    <tr><th>Input documents</th><td>{m["input_documents"]}</td></tr>
+    <tr><th>Dedupe removal rate</th><td>{m["dedupe_removal_rate"]:.2%}</td></tr>
+    <tr><th>Chunk size (chars)</th><td>{_char_sizes(m)}</td></tr>
   </table>
   <h2>Score distribution</h2>
   {_score_section(data["chunks"])}

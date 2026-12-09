@@ -13,7 +13,7 @@ from collections.abc import Callable, Hashable, Iterator
 from dataclasses import asdict, dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from . import preembed_core as _core
 from .frontmatter import HEAD_BYTES, frontmatter_time, split_frontmatter
@@ -40,10 +40,26 @@ from .types import (
     Tokenizer,
 )
 
-# (stage, current, total). Callbacks that also accept keyword arguments `elapsed`
-# and `remaining` (or **kwargs) get seconds since the run started and an estimate
-# of the seconds left (None until one document is done).
-ProgressCallback = Callable[[str, int, int], None]
+
+class EtaProgressCallback(Protocol):
+    """Progress callback that also takes elapsed seconds and estimated seconds left."""
+
+    def __call__(
+        self,
+        stage: str,
+        current: int,
+        total: int,
+        /,
+        *,
+        elapsed: float,
+        remaining: float | None,
+    ) -> None: ...
+
+
+# (stage, current, total). Callbacks that can also be called with keyword arguments
+# `elapsed` and `remaining` (or **kwargs) get seconds since the run started and an
+# estimate of the seconds left (None while unknown).
+ProgressCallback = Callable[[str, int, int], None] | EtaProgressCallback
 # "first", "newest", "oldest", or a function DocumentInfo -> sort key (highest wins).
 KeepPolicy = str | Callable[[DocumentInfo], Any]
 KEEP_POLICIES = ("first", "newest", "oldest")
@@ -744,7 +760,8 @@ class _Progress:
     __slots__ = ("callback", "with_eta", "start", "total")
 
     def __init__(self, callback: ProgressCallback | None) -> None:
-        self.callback = callback
+        # Called with or without the ETA keywords, as the callback accepts.
+        self.callback: Callable[..., None] | None = callback
         self.with_eta = callback is not None and _accepts_eta(callback)
         self.start = time.perf_counter()
         # Documents to process; set once they are known.
@@ -769,24 +786,17 @@ class _Progress:
             remaining = 0.0
         elif 0 < done < self.total:
             remaining = elapsed * (self.total - done) / done
-        callback: Callable[..., None] = self.callback
-        callback(stage, current, total, elapsed=elapsed, remaining=remaining)
+        self.callback(stage, current, total, elapsed=elapsed, remaining=remaining)
 
 
 def _accepts_eta(callback: Callable[..., Any]) -> bool:
+    # Binding the full call, not matching names, so a legacy callback whose third
+    # positional parameter happens to be called `remaining` stays legacy.
     try:
-        parameters = list(inspect.signature(callback).parameters.values())
+        inspect.signature(callback).bind("clean", 1, 1, elapsed=0.0, remaining=None)
     except (TypeError, ValueError):
         return False
-    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in parameters):
-        return True
-    names = {
-        p.name
-        for p in parameters
-        if p.kind
-        in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
-    }
-    return {"elapsed", "remaining"} <= names
+    return True
 
 
 def _finish_metrics(
