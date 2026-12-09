@@ -138,3 +138,23 @@ def test_pipeline_passes_config_to_run_and_stream(tmp_path):
         for chunk in batch.scored_chunks
     ]
     assert "too_short" in streamed[0].warnings
+
+
+def test_bare_string_boilerplate_terms_rejected():
+    with pytest.raises(TypeError):
+        ScoreConfig(boilerplate_terms="subscribe")  # type: ignore[arg-type]
+
+
+def test_repeated_boilerplate_terms_count_once():
+    chunk = f"{_words(40)} home"
+    config = ScoreConfig(boilerplate_terms=["HOME", "home", "Home"])
+    assert "boilerplate" not in score_chunks([chunk], config=config)[0].warnings
+
+
+def test_duplicate_warning_independent_of_duplicate_score():
+    chunks = [_words(100), _words(100)]
+    config = ScoreConfig(duplicate_score=1.0)
+    tuned = score_chunks(chunks, config=config)
+    assert "duplicate_likelihood" in tuned[0].warnings
+    assert tuned[0].score < 1.0
+    assert tuned[0].score < score_chunks([_words(100)], config=config)[0].score

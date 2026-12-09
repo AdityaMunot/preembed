@@ -33,10 +33,15 @@ impl ScoreConfig {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        self.boilerplate_terms = terms
-            .into_iter()
-            .map(|term| term.as_ref().to_lowercase())
-            .collect();
+        // Distinct terms only, so repeated spellings of one term count as one match.
+        let mut distinct: Vec<String> = Vec::new();
+        for term in terms {
+            let term = term.as_ref().to_lowercase();
+            if !distinct.contains(&term) {
+                distinct.push(term);
+            }
+        }
+        self.boilerplate_terms = distinct;
     }
 }
 
@@ -116,7 +121,8 @@ fn score_chunk(
     let density_score = information_density_score(&words);
     let structure_score = structure_score(chunk);
 
-    let duplicate_score = if normalized_counts.get(normalized).copied().unwrap_or(0) > 1 {
+    let is_duplicate = normalized_counts.get(normalized).copied().unwrap_or(0) > 1;
+    let duplicate_score = if is_duplicate {
         config.duplicate_score
     } else {
         1.0
@@ -132,7 +138,7 @@ fn score_chunk(
     if density_score < config.low_density_threshold {
         warnings.push("low_information_density".to_string());
     }
-    if duplicate_score < 1.0 {
+    if is_duplicate {
         warnings.push("duplicate_likelihood".to_string());
     }
     if is_boilerplate {
@@ -343,6 +349,31 @@ mod tests {
         };
         // No heading, list, or code fence: structure component is 0.75.
         assert_eq!(score_chunks_with(&chunks, &config)[0].score, 0.75);
+    }
+
+    #[test]
+    fn repeated_boilerplate_terms_count_once() {
+        let chunks = [format!("{} home", words(40))];
+        let mut config = ScoreConfig::default();
+        config.set_boilerplate_terms(["HOME", "home", "Home"]);
+        config.boilerplate_min_matches = 2;
+        assert!(!score_chunks_with(&chunks, &config)[0]
+            .warnings
+            .contains(&"boilerplate".to_string()));
+    }
+
+    #[test]
+    fn duplicate_warning_is_independent_of_component_score() {
+        let chunks = [words(100), words(100)];
+        let config = ScoreConfig {
+            duplicate_score: 1.0,
+            ..ScoreConfig::default()
+        };
+        let scored = score_chunks_with(&chunks, &config);
+        assert!(scored[0]
+            .warnings
+            .contains(&"duplicate_likelihood".to_string()));
+        assert!(scored[0].score < 1.0);
     }
 
     #[test]

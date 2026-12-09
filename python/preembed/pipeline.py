@@ -94,15 +94,12 @@ class Pipeline:
     # (e.g. one page across release folders). Only the version `keep` prefers is
     # processed; the others are skipped whole and listed in result.superseded.
     group: GroupFunction | None = None
-<<<<<<< HEAD
     # What a failing document (unreadable file, native core error) does: "raise"
     # aborts the run, "skip" drops it with a warning, "collect" also records it in
     # result.errors.
     on_error: str = "raise"
-=======
     # Tunes the built-in chunk scorer; None keeps the default scores.
     score_config: ScoreConfig | None = None
->>>>>>> 4d86aa5 (Add configurable ScoreConfig for the built-in chunk scorer)
 
     def run(
         self,
@@ -437,18 +434,15 @@ class Pipeline:
             raise TypeError("keep must be a policy name or a callable")
         if self.group is not None and not callable(self.group):
             raise TypeError("group must be a callable or None")
-<<<<<<< HEAD
         if self.on_error not in ON_ERROR_MODES:
             raise ValueError(
                 f"on_error must be one of {', '.join(ON_ERROR_MODES)}, "
                 f"got {self.on_error!r}"
             )
-=======
         if self.score_config is not None and not isinstance(
             self.score_config, ScoreConfig
         ):
             raise TypeError("score_config must be a ScoreConfig or None")
->>>>>>> 4d86aa5 (Add configurable ScoreConfig for the built-in chunk scorer)
 
     def _apply_keep(
         self, infos: list[DocumentInfo], warnings: list[str]

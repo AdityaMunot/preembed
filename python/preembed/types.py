@@ -82,6 +82,10 @@ class ScoreConfig:
     length_penalty: float = 0.05
 
     def __post_init__(self) -> None:
+        if isinstance(self.boilerplate_terms, str):
+            raise TypeError(
+                "boilerplate_terms must be an iterable of strings, not a string."
+            )
         object.__setattr__(self, "boilerplate_terms", tuple(self.boilerplate_terms))
         weights = (
             self.length_weight,
