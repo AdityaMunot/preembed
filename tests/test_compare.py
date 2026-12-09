@@ -88,7 +88,7 @@ def test_baseline_token_windows_measure_joined_text_and_split_long_words(tmp_pat
     ]
 
 
-def test_compare_skips_documents_the_tokenizer_rejects(tmp_path):
+def test_compare_skips_documents_the_tokenizer_rejects(tmp_path, caplog):
     corpus = _versioned_corpus(tmp_path)
 
     def tokenizer(text):
@@ -99,9 +99,16 @@ def test_compare_skips_documents_the_tokenizer_rejects(tmp_path):
     pipeline = Pipeline(
         chunk_size=64, overlap=8, tokenizer=tokenizer, on_error="collect"
     )
-    result = compare(str(corpus), [Query("agents")], pipeline)
+    with caplog.at_level("INFO", logger="preembed"):
+        result = compare(str(corpus), [Query("agents")], pipeline)
 
     assert [e.name for e in result.baseline_errors] == ["v3/memory.md"]
+    sides = [
+        getattr(r, "side", "preembed")
+        for r in caplog.records
+        if getattr(r, "event", None) == "document_error"
+    ]
+    assert sorted(sides) == ["baseline", "preembed"]
     assert [e.name for e in result.preembed_errors] == ["v3/memory.md"]
 
 

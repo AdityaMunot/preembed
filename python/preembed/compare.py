@@ -19,6 +19,7 @@ from .pipeline import (
     Pipeline,
     _failed_warning,
     _load_documents,
+    _logger,
 )
 from .text import _token_count
 from .types import DocumentError, Tokenizer
@@ -221,6 +222,20 @@ def baseline_chunks(
             if errors is None:
                 raise
             errors.append(DocumentError(document.name, type(exc).__name__, str(exc)))
+            # Same event as Pipeline's skipped documents, tagged with the side.
+            _logger.info(
+                "baseline skipped document %s: %s: %s",
+                document.name,
+                type(exc).__name__,
+                exc,
+                extra={
+                    "event": "document_error",
+                    "side": "baseline",
+                    "document": document.name,
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                },
+            )
             continue
         chunks.extend((document.name, window) for window in windows)
     return chunks
