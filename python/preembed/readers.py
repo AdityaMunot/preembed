@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import io
 import json
 import re
 import threading
@@ -226,18 +225,27 @@ def _flatten(value: Any, path: str) -> Iterator[tuple[str, str]]:
 
 
 def _paragraphs(records: Iterator[Any]) -> str:
-    """Records' ``key: value`` lines, one paragraph per record, written as they come."""
-    output = io.StringIO()
-    separator = ""
+    """Records' ``key: value`` lines, one paragraph per record, built as they come."""
+    # Record strings are joined in groups, so the output never sits in thousands of
+    # small objects at once. (io.StringIO keeps 4 bytes per character on Python 3.10
+    # and 3.11, which made it the largest allocation.)
+    parts: list[str] = []
+    pending: list[str] = []
     for record in records:
-        joiner = separator
-        for key, value in record:
-            output.write(joiner)
-            output.write(_escape_fence(f"{key}: {value}" if key else value))
-            joiner = "\n"
-        if joiner == "\n":
-            separator = "\n\n"
-    return output.getvalue()
+        lines = [
+            _escape_fence(f"{key}: {value}" if key else value) for key, value in record
+        ]
+        if lines:
+            pending.append("\n".join(lines))
+            if len(pending) >= _PARAGRAPH_GROUP:
+                parts.append("\n\n".join(pending))
+                pending = []
+    if pending:
+        parts.append("\n\n".join(pending))
+    return "\n\n".join(parts)
+
+
+_PARAGRAPH_GROUP = 256
 
 
 def _escape_fence(line: str) -> str:
