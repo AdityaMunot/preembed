@@ -42,6 +42,8 @@ preembed prepares documents for embedding. Embedders, retrievers, and vector sto
 
 `main` is protected: changes land through squash-merged pull requests only (no direct or force pushes), every CI check must pass (lint, Python 3.10 to 3.14 tests, integration tests, wheel smoke test, Rust tests), review threads must be resolved, and an approving review from the maintainer is required. New pushes dismiss earlier approvals.
 
+Name branches `user/<github-username>/<topic>`, for example `user/adityamunot/fix-csv-reader`; the repository rejects other new branch names (Dependabot's `dependabot/...` and Copilot's `copilot/...` branches are allowed). Pull requests from forks can use any branch name.
+
 ## Dependency updates
 
 Dependabot opens grouped pull requests for GitHub Actions and the Rust crate weekly, and for the fuzz crate, Python extras and docs requirements monthly. The `bench` extra pins the library versions behind the published benchmark tables: if Dependabot bumps one, re-run the affected benchmarks before merging, or close the PR.
