@@ -22,13 +22,13 @@ hide:
 preembed is a Python library and CLI with a Rust core. It sits between your raw documents and your vector store: it strips HTML boilerplate, splits text into structure-aware chunks, removes exact and near-duplicate chunks, and scores what remains, so you can see and gate corpus quality before you pay to embed it. Everything runs locally; preembed does not embed, call an API, or send data anywhere.
 
 <div class="pe-stats">
-  <div class="pe-stat"><span class="pe-stat__value">65,416 → 1,878</span><span class="pe-stat__label">chunks on the crewAI docs (65 releases)</span></div>
+  <div class="pe-stat"><span class="pe-stat__value">65,416 → 1,878</span><span class="pe-stat__label">chunks on the crewAI docs (65 releases); exact-hash dedupe alone: 2,370</span></div>
   <div class="pe-stat"><span class="pe-stat__value">~16×</span><span class="pe-stat__label">faster near-dedupe than datasketch MinHash</span></div>
   <div class="pe-stat"><span class="pe-stat__value">~10×</span><span class="pe-stat__label">faster HTML cleaning than BeautifulSoup</span></div>
   <div class="pe-stat"><span class="pe-stat__value">0</span><span class="pe-stat__label">required dependencies</span></div>
 </div>
 
-<small>Numbers from the [benchmarks](benchmarks.md) on an Apple M5 Pro. How much preembed removes depends on how much repeated text your corpus has: most of a versioned docs folder, little on clean single-version docs.</small>
+<small>Numbers from the [benchmarks](benchmarks.md). How much preembed removes depends on how much repeated text your corpus has: most of a versioned docs folder, little on clean single-version docs.</small>
 
 ## Quickstart
 

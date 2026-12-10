@@ -6,7 +6,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ### Added
 - `preembed[tiktoken]` extra installs tiktoken for token-sized chunks (`--tokenizer tiktoken:cl100k_base`, `PreembedTextSplitter.from_tiktoken_encoder`); error messages point to it. tiktoken stays optional.
-- `Pipeline(near_duplicate_threshold=0.9, near_duplicates=True)` and `--near-threshold FLOAT` / `--no-near-dupes`: tune near-duplicate removal (exact and normalized dedupe stay on). Saved by `to_config()`. With near-duplicates off, no shingles are kept: `stream()` on the 100 MiB synthetic scale corpus peaked at 40 MiB RSS instead of 216 MiB.
+- `Pipeline(near_duplicate_threshold=0.9, near_duplicates=True)` and `--near-threshold FLOAT` / `--no-near-dupes`: tune near-duplicate removal (exact and normalized dedupe stay on). Saved by `to_config()`. With near-duplicates off, no shingles are kept: `stream()` on the 100 MiB synthetic scale corpus peaked at 40 MiB RSS instead of 226 MiB.
 - `Pipeline.to_config()`, `Pipeline.from_config(dict | path)`, and `Pipeline.save_config(path)` for reproducible runs: JSON, YAML (optional `yaml` extra), and TOML (read only, Python 3.11+), chosen by suffix. Configs record `preembed_version` (a mismatch warns); unknown keys raise `ValueError`. Functions, tokenizers, and readers raise `ValueError` unless `strict=False` omits them with a warning; `keep`/`group` accept `"FILE.py:FUNCTION"` strings on load (this runs that code). CLI: `--config FILE` on `check`, `export`, and `compare` (given flags override it) and `preembed config dump [flags] [-o FILE]`.
 - `Pipeline(max_workers=N)` and `--workers N`: read, clean and chunk documents in N threads in `run()` and `stream()`. Output, dedupe, warnings, `on_error` handling, logs and progress calls (from the calling thread, in document order) match one worker; per-document stage seconds in `metrics` are summed across threads. The native clean, chunk, dedupe, score, custom cleaner and score rule calls now release the GIL. Four workers are about 20% faster end to end on the 100 MiB synthetic scale corpus; see `benchmarks/README.md`.
 - `Pipeline.arun()` and `Pipeline.astream()`: async versions of `run()` and `stream()` that do the work in a worker thread (`asyncio.to_thread`), so the event loop is not blocked. Progress callbacks are then called from that thread.
@@ -33,9 +33,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `.csv`, `.tsv`, and `.json` files are no longer read as plain text, which changes their chunks. CSV and TSV rows become one paragraph of `column: value` lines each, and JSON becomes `key.path[0]: value` lines with one paragraph per top-level array item, so chunks never split a row that fits, keep its column names, and overlap only whole records. Malformed files raise `ValueError`, handled by `on_error`. Pass `readers={".csv": ...}` to restore plain text.
 - `Pipeline.stream` and `preembed export` now remove near duplicates across batches, not only within one, and keep exactly the chunks `run()` keeps. They hold a native dedupe index of the retained chunks (about 16.5 bytes per retained shingle, roughly one per word, including posting lists, frequency counters and hash tables) instead of per-chunk hashes.
 - `keep="newest"` and `"oldest"` rank a document by its frontmatter date (`updated`, `lastmod`, `last_modified`, or `date`) in preference to file modification time, so they work on git clones. The `keep_policy_unreliable` warning now appears only when all of these dates and times fall within a minute.
-- `Pipeline.run` dedupes with the native index `stream()` uses instead of `dedupe_chunks`, so chunk text is no longer copied back to Python. Output is unchanged; peak memory on 1 GB of synthetic documents fell from 11.6 GB to 6.2 GB.
+- `Pipeline.run` dedupes with the native index `stream()` uses instead of `dedupe_chunks`, so chunk text is no longer copied back to Python. Output is unchanged; peak RSS on 100 MiB of synthetic documents fell from 1,540 MiB to 356 MiB, and `run()` on 1,024 MiB peaks at 2,958 MiB (see `benchmarks/README.md`).
 - Scoring: boilerplate terms match whole words only (`home` no longer matches "homework", nor `login` "logins"), and a heading needs its `#` marker at the start of a line (`issue # 5` is not a heading). Default scores on the benchmark corpora are unchanged.
 - `Pipeline.stream` flags `duplicate_likelihood` for a chunk that repeats one from an earlier batch, not only within its batch. The earlier copy, already yielded, stays unflagged (`run()` flags every copy).
+- `save_report()` with an unknown suffix raises `ValueError("unsupported report format '.xyz': use .json, .md, or .html")`.
 - `near_duplicate_threshold` has one contract everywhere (`Pipeline`, `dedupe_chunks`, the LangChain and LlamaIndex adapters): a number in (0, 1]. `dedupe_chunks` and the adapters now raise `ValueError` for 0 and NaN and `TypeError` for booleans and non-numbers; 0 never meant "remove everything", since chunks sharing no shingle were never compared.
 
 ### Security
@@ -174,10 +175,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 ## [0.1.0] - 2026-04-29
 
 ### Added
-- `clean_text`, `chunk_text`, `dedupe_chunks`, `score_chunks` — Rust-backed primitives.
+- `clean_text`, `chunk_text`, `dedupe_chunks`, `score_chunks`: Rust-backed primitives.
 - `Pipeline` orchestrator with `run()` and `stream()` (batched iteration with cross-batch dedupe).
 - `progress` callback on `Pipeline.run()` and `Pipeline.stream()`.
-- `register_scorer` / `clear_scorers` — pluggable custom scoring.
+- `register_scorer` / `clear_scorers`: pluggable custom scoring.
 - `Tokenizer` and `Scorer` runtime-checkable protocols.
 - `__version__` from `importlib.metadata`.
 - JSON, Markdown, and HTML diagnostics reports.

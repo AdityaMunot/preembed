@@ -12,7 +12,7 @@ Everything below except the progress helpers is importable from the package root
 | `dedupe` | `True` | remove exact, formatting-only, and near-duplicate chunks ([Deduplication](../guides/dedupe.md)) |
 | `score` | `True` | score chunks into `result.scored_chunks` ([Scoring](../guides/scoring.md)) |
 | `tokenizer` | `None` | callable `str -> tokens`; measures `chunk_size` and `Chunk.tokens` in tokens |
-| `keep` | `"first"` | which duplicate copy survives: `"first"`, `"newest"`, `"oldest"`, or `DocumentInfo -> sort key` (highest wins) |
+| `keep` | `"first"` | which duplicate copy survives: `"first"` (input order), `"newest"` or `"oldest"` (frontmatter `updated`, `lastmod`, `last_modified`, or `date`, otherwise file modification time), or `DocumentInfo -> sort key` (highest wins) |
 | `group` | `None` | `DocumentInfo -> key`; documents sharing a non-`None` key are versions, only the preferred one is processed |
 | `on_error` | `"raise"` | `"raise"`, `"skip"`, or `"collect"` for failing documents ([File readers and errors](../guides/readers.md)) |
 | `score_config` | `None` | a `ScoreConfig`; `None` keeps the default scores |

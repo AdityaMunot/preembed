@@ -23,7 +23,7 @@ The report prints to stdout, and full results (every repeat, machine details, li
 
 **Method.** One process, one warmup, median of 5 runs (`--repeats 5`; the script defaults to 3). Chunkers all receive the same cleaned text and target 256 words with 32 overlap (LangChain's character splitter gets the equivalent character count); the token table uses tiktoken `cl100k_base`, with special-token text treated as plain text everywhere. Dedupe rows all receive the same preembed chunks. The quality table compares `Pipeline.run` with BeautifulSoup + LangChain + exact-set dedupe.
 
-Measured on an Apple M5 Pro, macOS 27.2.1, CPython 3.12.2, with preembed `main` after 0.4.0 (the 0.5.0 candidate), beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0, semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, and datasketch 2.0.0. All tables are from the current corpus (2,000 documents, 21.6 MB), measured 2026-12-10 on `main` at commit `240a820`, median of 5 runs.
+Measured on a single arm64 machine with CPython 3.12.2 and preembed `main` after 0.4.0 (the 0.5.0 candidate), beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0, semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, and datasketch 2.0.0. All tables are from the current corpus (2,000 documents, 21.6 MB), measured 2026-12-10 on `main` at commit `240a820`, median of 5 runs.
 
 ### Cleaning (21.6 MB, all documents)
 
@@ -107,7 +107,7 @@ preembed removes banners whose class or id contains a token such as `cookie`, `c
 
 ## Changes since 0.4.0
 
-Same machine, 0.4.0 and the 0.5.0 candidate (commit `240a820`) both built from source with `maturin develop --release`, runs interleaved, best of 21 timings, on the 2,000-document synthetic corpus as it was before the harder duplicate kinds were added (21.5 MB) unless noted; 100 MiB rows are best of 2 fresh processes. Output is identical between the two versions for `run()` and the primitives (10,607 chunks); `stream()` output changes because it now removes duplicates across batches.
+Same machine, 0.4.0 and the 0.5.0 candidate (commit `240a820`) both built from source with `maturin develop --release`, runs interleaved, best of 21 timings, on the 2,000-document synthetic corpus as it was before the harder duplicate kinds were added (21.5 MB) unless noted; 100 MiB rows are best of 2 fresh processes, so they differ slightly from the single runs in [Scale and memory](#scale-and-memory). Output is identical between the two versions for `run()` and the primitives (10,607 chunks); `stream()` output changes because it now removes duplicates across batches.
 
 | measurement | 0.4.0 | 0.5.0 candidate | change |
 |---|---:|---:|---:|
@@ -120,7 +120,7 @@ Same machine, 0.4.0 and the 0.5.0 candidate (commit `240a820`) both built from s
 | `Pipeline.run`, 100 MiB synthetic | 3.83 s, 1,540 MiB peak RSS | 1.73 s, 356 MiB peak RSS | 55% faster, 77% less memory |
 | `Pipeline.stream`, 100 MiB synthetic | 5.06 s, 72 MiB peak RSS, 27,312 chunks | 1.94 s, 216 MiB peak RSS, 25,978 chunks | 62% faster; removes duplicates across batches |
 
-- Cleaning: a linear-time scanner (security audit) and memchr searches for tags and plain-text runs.
+- Cleaning: a linear-time scanner (from the security audit in `SECURITY.md`) and memchr searches for tags and plain-text runs.
 - Dedupe: the native index ranks shingles with compact 4-bit frequency counters, so re-ranking is one linear pass; normalization uses a lookup table, each word is hashed once, keys use one XXH3 pass, and similarity checks stop as soon as a candidate cannot reach the threshold.
 - Scoring: one pass over the words (with an ASCII fast path) and whole-word boilerplate matching; the caller's strings are borrowed in batches instead of copied, and the duplicate count inside scoring is skipped for chunks dedupe already handled.
 - `run()` passes chunks to the native core in batches instead of copying the whole corpus twice.
@@ -183,24 +183,18 @@ python benchmarks/scale.py --synthetic --size-mb 1024 --duplicate-rate 0.15
 python benchmarks/scale.py --synthetic --size-mb 100 --workers 4
 ```
 
-All sizes in this section are binary MiB (1,048,576 bytes), as `scale.py` reports them. Measured on an Apple M5 Pro (24 GB), macOS 27.2.1, CPython 3.12.2, default `Pipeline()` (512 words, overlap 64, dedupe and scoring on), `batch_size=50`. Synthetic rows were re-measured on 2026-12-10 at commit `240a820`; the WikiText rows are from the first scale run, before the 0.5.0 speedups, so they overstate time and memory. `stream-nodedupe` is `stream()` with `dedupe=False`, the floor without the dedupe index. One run each (not best of N); the Python peak column comes from a separate `--tracemalloc` run.
+All sizes in this section are binary MiB (1,048,576 bytes), as `scale.py` reports them. Measured on a single arm64 machine with 24 GB of RAM and CPython 3.12.2, default `Pipeline()` (512 words, overlap 64, dedupe and scoring on), `batch_size=50`. All rows use the synthetic corpus (`--synthetic`, 15% duplicate documents), measured on 2026-12-10 at commit `240a820`. `stream-nodedupe` is `stream()` with `dedupe=False`, the floor without the dedupe index. One run each (not best of N).
 
-| corpus | mode | seconds | MiB/s | peak RSS (MiB) | Python peak (MiB) | chunks kept | duplicates removed |
-|---|---|---:|---:|---:|---:|---:|---:|
-| WikiText, 100 MiB, 5,999 files | `run` | 7.4 | 13.5 | 1,029 | 472 | 54,792 | 180 |
-| | `stream` | 7.6 | 13.1 | 612 | 25 | 54,792 | 180 |
-| | `stream`, no dedupe | 5.1 | 19.7 | 62 | 19 | 54,972 | 0 |
-| synthetic, 100 MiB, 15% duplicate docs | `run` | 1.8 | 56.7 | 362 | | 25,978 | 4,722 |
-| | `stream` | 2.0 | 49.0 | 226 | | 25,978 | 4,722 |
-| | `stream`, no dedupe | 1.6 | 63.1 | 48 | | 30,700 | 0 |
-| WikiText repeated, 1,024 MiB, 58,997 files | `run` | 51.8 | 19.8 | 5,698 | | 277,736 | 285,319 |
-| | `stream` | 57.9 | 17.7 | 2,579 | | 277,736 | 285,319 |
-| | `stream`, no dedupe | 47.8 | 21.4 | 173 | | 563,055 | 0 |
-| synthetic, 1,024 MiB, 101,647 files | `run` | 21.0 | 48.8 | 2,958 | | 267,579 | 46,972 |
-| | `stream` | 28.5 | 36.0 | 1,612 | | 267,579 | 46,972 |
-| | `stream`, no dedupe | 38.8 | 26.4 | 254 | | 314,551 | 0 |
+| corpus | mode | seconds | MiB/s | peak RSS (MiB) | chunks kept | duplicates removed |
+|---|---|---:|---:|---:|---:|---:|
+| synthetic, 100 MiB, 15% duplicate docs | `run` | 1.8 | 56.7 | 362 | 25,978 | 4,722 |
+| | `stream` | 2.0 | 49.0 | 226 | 25,978 | 4,722 |
+| | `stream`, no dedupe | 1.6 | 63.1 | 48 | 30,700 | 0 |
+| synthetic, 1,024 MiB, 101,647 files | `run` | 21.0 | 48.8 | 2,958 | 267,579 | 46,972 |
+| | `stream` | 28.5 | 36.0 | 1,612 | 267,579 | 46,972 |
+| | `stream`, no dedupe | 38.8 | 26.4 | 254 | 314,551 | 0 |
 
-`run` and `stream` keep identical chunks. Quality barely moves with scale: on 100 MiB of WikiText, 54,381 of 54,792 kept chunks score at least 0.8 and 1 scores below 0.5; at 1,024 MiB, 276,107 of 277,736 score at least 0.8 and 3 below 0.5. Without dedupe, 58 chunks of the 1,024 MiB corpus score below 0.5, since dedupe also drops repeated low-quality chunks. All but one synthetic chunk score at least 0.8. Every result file also has the full score histogram and the RSS curve after each batch.
+`run` and `stream` keep identical chunks. All but one synthetic chunk score at least 0.8. Every result file also has the full score histogram and the RSS curve after each batch.
 
 **Parallel documents (`--workers`, `Pipeline(max_workers=N)`).** Threads overlap reading, cleaning and chunking (the native calls release the GIL), with small documents grouped into jobs of up to 64 KB or 8 files; dedupe and scoring stay sequential. On the 100 MiB synthetic corpus, same machine, one run each (not best of N), commit `240a820`:
 
@@ -215,9 +209,9 @@ Two to four workers save about 20% end to end. Dedupe and scoring stay sequentia
 
 **Where the memory goes.**
 
-- `stream()` without dedupe, or with `near_duplicates=False`, is nearly flat: 40 to 62 MiB at 100 MiB (40 MiB with `near_duplicates=False` against 216 MiB with it on, synthetic) and 173 to 254 MiB at 1,024 MiB, mostly the interpreter, the file list and one batch.
-- With dedupe, the native `DedupeIndex` is nearly all of the rest. It costs about 16.5 bytes per retained shingle (roughly one per word), counting posting lists, shingle frequency counters and hash tables: on the 100 MiB synthetic corpus the index held 12.14M shingles in about 191 MiB. RSS grows by about 2.1 MiB per MiB of synthetic input (current RSS fit) and, fitted on the peak in the first scale run, 4.7 to 5.5 MiB per MiB of new WikiText (its vocabulary is larger and chunks repeat less). Duplicates add nothing: the second WikiText pass is removed without growing the index (2,579 MiB peak after 1,024 MiB, of which about 511 MiB is unique). The peak sits above the steady size because the shingle vector grows by doubling. Python's share in `stream()` is small: four integers per retained chunk, rebuilt into a `ChunkMetadata` only when a duplicate refers to it (11 MiB Python peak on 100 MiB of synthetic input, 13 MiB when it kept a `ChunkMetadata` per chunk).
-- `run()` holds every chunk string, its metadata and its scored `Chunk` (about 4.7x the input in Python allocations on WikiText) and builds the dedupe index on top, so it needs about 4 to 10x the corpus size. The index is released before scoring. Use `stream()` above a few hundred MiB.
+- `stream()` without dedupe, or with `near_duplicates=False`, is nearly flat: 40 to 48 MiB at 100 MiB (40 MiB with `near_duplicates=False` against 226 MiB with it on) and 254 MiB at 1,024 MiB, mostly the interpreter, the file list and one batch.
+- With dedupe, the native `DedupeIndex` is nearly all of the rest. It costs about 16.5 bytes per retained shingle (roughly one per word), counting posting lists, shingle frequency counters and hash tables: on the 100 MiB synthetic corpus the index held 12.14M shingles in about 191 MiB. RSS grows by about 2.1 MiB per MiB of synthetic input (current RSS fit); corpora with a larger vocabulary and less repetition grow faster. Removed duplicates are not added to the index. The peak sits above the steady size because the shingle vector grows by doubling. Python's share in `stream()` is small: four integers per retained chunk, rebuilt into a `ChunkMetadata` only when a duplicate refers to it (11 MiB Python peak on 100 MiB of synthetic input, 13 MiB when it kept a `ChunkMetadata` per chunk).
+- `run()` holds every chunk string, its metadata and its scored `Chunk` and builds the dedupe index on top, so its peak RSS is about 3 to 3.6x the corpus size in the synthetic rows above. The index is released before scoring. Use `stream()` above a few hundred MiB.
 - `run()` used to dedupe through `dedupe_chunks`, which copies each chunk into the native core and returns retained and removed text back to Python (removed text twice). It now uses the same `DedupeIndex` as `stream()`, which returns only ids, and releases the index before scoring. Same output; see [changes since 0.4.0](#changes-since-040) for the before and after (1,540 MiB to 356 MiB peak RSS on 100 MiB of synthetic input).
 
 ## Caveats

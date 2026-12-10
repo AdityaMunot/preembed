@@ -16,7 +16,7 @@ preembed export docs/ -o chunks.jsonl --workers 4
 ```
 
 - Output is identical for every worker count: the same chunks, duplicates, warnings, `on_error` handling, and logs. Documents are handed back in document order, so progress callbacks are still called from the calling thread, in order.
-- At most `2 * max_workers` processed documents are held ahead of the one being consumed.
+- Small documents are grouped into jobs of up to eight documents (or about 64 KiB). At most `2 * max_workers` jobs are in flight at once, so memory for processed documents waiting to be consumed stays bounded.
 - `max_workers=None` (the default) or `1` processes one document at a time. Other values must be a positive integer (`ValueError` below 1, `TypeError` for a non-integer).
 - With more than one worker, custom `readers` and the `tokenizer` are called from several threads at once and must be thread-safe.
 - `result.metrics.load_seconds`, `clean_seconds`, and `chunk_seconds` are summed over documents processed in parallel, so they can exceed the elapsed time.
@@ -24,7 +24,7 @@ preembed export docs/ -o chunks.jsonl --workers 4
 
 ### How much faster
 
-On the 100 MB synthetic corpus of the [scale benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#scale-and-memory) (Apple M5 Pro, one run each):
+On the 100 MiB synthetic corpus of the [scale benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#scale-and-memory) (one run each):
 
 | workers | `run` seconds | `stream` seconds |
 |---:|---:|---:|

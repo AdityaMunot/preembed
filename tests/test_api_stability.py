@@ -11,7 +11,8 @@ from preembed._deprecation import deprecated
 STABILITY_DOC = Path(__file__).resolve().parents[1] / "docs" / "API_STABILITY.md"
 ROW = re.compile(r"^\|\s*`([A-Za-z_]\w*)`\s*\|\s*(stable|experimental)\s*\|")
 ADAPTER_ROW = re.compile(
-    r"^\|\s*`(\w+)`\s*\|\s*`(preembed\.integrations\.\w+)`\s*\|\s*(stable|experimental)\s*\|"
+    r"^\|\s*`(\w+)`\s*\|\s*`(preembed\.(?:integrations\.\w+|progress))`\s*\|"
+    r"\s*(stable|experimental)\s*\|"
 )
 PACKAGE_DIR = Path(preembed.__file__).resolve().parent
 
@@ -37,7 +38,7 @@ def _module_all(module: str) -> set[str]:
     raise AssertionError(f"{module} has no __all__")
 
 
-def test_adapter_modules_match_documented_table():
+def test_submodules_match_documented_table():
     documented: dict[str, set[str]] = {}
     for line in STABILITY_DOC.read_text().splitlines():
         if match := ADAPTER_ROW.match(line):
@@ -46,6 +47,7 @@ def test_adapter_modules_match_documented_table():
     assert set(documented) == {
         "preembed.integrations.langchain",
         "preembed.integrations.llamaindex",
+        "preembed.progress",
     }
     for module, names in documented.items():
         assert names == _module_all(module), module
