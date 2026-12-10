@@ -1,34 +1,33 @@
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, DefaultHasher, Hasher};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use crate::fasthash::FnvBuildHasher;
 
-#[derive(Debug, Clone)]
+/// Dedupe result as input positions; callers look chunk text up in their input, so no chunk is
+/// copied here.
+#[derive(Debug, Clone, PartialEq)]
 pub struct DedupeOutput {
-    pub retained_chunks: Vec<String>,
-    /// Input positions of `retained_chunks`.
+    /// Input positions of retained chunks, ascending.
     pub retained_indices: Vec<usize>,
-    pub removed_chunks: Vec<String>,
-    pub duplicate_count: usize,
-    pub duplicate_ratio: f64,
+    /// One entry per removed chunk, in input order.
+    pub duplicates: Vec<DuplicateMetadata>,
+    /// One group per retained chunk with duplicates, in order of its first duplicate.
     pub duplicate_groups: Vec<DuplicateGroup>,
-    pub duplicate_metadata: Vec<DuplicateMetadata>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DuplicateGroup {
     pub retained_index: usize,
-    pub retained_chunk: String,
-    pub duplicates: Vec<DuplicateMetadata>,
+    /// Positions in [`DedupeOutput::duplicates`].
+    pub duplicates: Vec<usize>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DuplicateMetadata {
+    /// Input position of the removed chunk.
     pub index: usize,
-    pub chunk: String,
     pub retained_index: usize,
-    pub retained_chunk: String,
-    pub kind: String,
+    pub kind: &'static str,
     pub similarity: f64,
 }
 
@@ -488,16 +487,11 @@ impl DedupeIndex {
     }
 }
 
-/// 128-bit key from two independently seeded SipHash lanes; a collision would wrongly drop a
-/// chunk, which at this width is not a practical concern.
+/// 128-bit XXH3 key, one pass over the text. A collision would wrongly drop a chunk; among
+/// `n` distinct keys its probability is about `n² / 2¹²⁹` (under 1e-20 for a billion keys).
+/// Keys are compared only within one process, so the hash need not be seeded or DoS resistant.
 pub(crate) fn hash128(text: &str) -> u128 {
-    let lane = |seed: u8| {
-        let mut hasher = DefaultHasher::new();
-        hasher.write_u8(seed);
-        hasher.write(text.as_bytes());
-        hasher.finish()
-    };
-    (u128::from(lane(0)) << 64) | u128::from(lane(1))
+    xxhash_rust::xxh3::xxh3_128(text.as_bytes())
 }
 
 fn prefix_length(set_size: usize, threshold: f64) -> usize {
@@ -538,10 +532,8 @@ pub fn dedupe_chunks(chunks: &[String], near_duplicate_threshold: f64) -> Dedupe
 }
 
 pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> DedupeOutput {
-    let mut retained_chunks = Vec::new();
     let mut retained_indices = Vec::new();
-    let mut removed_chunks = Vec::new();
-    let mut duplicate_metadata: Vec<DuplicateMetadata> = Vec::new();
+    let mut duplicates: Vec<DuplicateMetadata> = Vec::new();
     let mut duplicate_groups: Vec<DuplicateGroup> = Vec::new();
     let mut group_index: HashMap<usize, usize> = HashMap::new(); // retained_index -> groups vec index
     let mut lookup = LookupIndex::default();
@@ -573,17 +565,22 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
             });
 
         if let Some(duplicate) = duplicate {
-            removed_chunks.push(chunk.clone());
-            let metadata = DuplicateMetadata {
+            let group = *group_index
+                .entry(duplicate.retained_index)
+                .or_insert_with(|| {
+                    duplicate_groups.push(DuplicateGroup {
+                        retained_index: duplicate.retained_index,
+                        duplicates: Vec::new(),
+                    });
+                    duplicate_groups.len() - 1
+                });
+            duplicate_groups[group].duplicates.push(duplicates.len());
+            duplicates.push(DuplicateMetadata {
                 index,
-                chunk: chunk.clone(),
                 retained_index: duplicate.retained_index,
-                retained_chunk: chunks[duplicate.retained_index].clone(),
-                kind: duplicate.kind.to_string(),
+                kind: duplicate.kind,
                 similarity: duplicate.similarity,
-            };
-            add_duplicate_to_group(&mut duplicate_groups, &mut group_index, &metadata);
-            duplicate_metadata.push(metadata);
+            });
             continue;
         }
 
@@ -600,25 +597,12 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
             near_index.insert(index);
         }
         retained_indices.push(index);
-        retained_chunks.push(chunk.clone());
     }
 
-    let total = retained_chunks.len() + removed_chunks.len();
-    let duplicate_count = removed_chunks.len();
-    let duplicate_ratio = if total == 0 {
-        0.0
-    } else {
-        duplicate_count as f64 / total as f64
-    };
-
     DedupeOutput {
-        retained_chunks,
         retained_indices,
-        removed_chunks,
-        duplicate_count,
-        duplicate_ratio,
+        duplicates,
         duplicate_groups,
-        duplicate_metadata,
     }
 }
 
@@ -765,24 +749,6 @@ fn hash_words(words: &[&str]) -> u64 {
     hash ^ (hash >> 33)
 }
 
-fn add_duplicate_to_group(
-    groups: &mut Vec<DuplicateGroup>,
-    group_index: &mut HashMap<usize, usize>,
-    metadata: &DuplicateMetadata,
-) {
-    if let Some(&idx) = group_index.get(&metadata.retained_index) {
-        groups[idx].duplicates.push(metadata.clone());
-    } else {
-        let idx = groups.len();
-        group_index.insert(metadata.retained_index, idx);
-        groups.push(DuplicateGroup {
-            retained_index: metadata.retained_index,
-            retained_chunk: metadata.retained_chunk.clone(),
-            duplicates: vec![metadata.clone()],
-        });
-    }
-}
-
 fn round_similarity(value: f64) -> f64 {
     (value * 1000.0).round() / 1000.0
 }
@@ -842,9 +808,9 @@ mod tests {
 
     fn summary(output: &DedupeOutput) -> Vec<(usize, usize, String, f64)> {
         output
-            .duplicate_metadata
+            .duplicates
             .iter()
-            .map(|m| (m.index, m.retained_index, m.kind.clone(), m.similarity))
+            .map(|m| (m.index, m.retained_index, m.kind.to_string(), m.similarity))
             .collect()
     }
 
@@ -867,8 +833,19 @@ mod tests {
             let output = dedupe_chunks_with_config(&chunks, config.clone());
 
             prop_assert_eq!(summary(&output), reference(&chunks, &config));
-            let expected: Vec<String> = output.retained_indices.iter().map(|&i| chunks[i].clone()).collect();
-            prop_assert_eq!(output.retained_chunks, expected);
+            let removed: Vec<usize> = output.duplicates.iter().map(|m| m.index).collect();
+            let expected: Vec<usize> = (0..chunks.len()).filter(|i| !removed.contains(i)).collect();
+            prop_assert_eq!(&output.retained_indices, &expected);
+            // Groups partition the duplicates by retained chunk, in order of first duplicate.
+            let mut grouped: Vec<usize> = Vec::new();
+            for group in &output.duplicate_groups {
+                for &position in &group.duplicates {
+                    prop_assert_eq!(output.duplicates[position].retained_index, group.retained_index);
+                    grouped.push(position);
+                }
+            }
+            grouped.sort_unstable();
+            prop_assert_eq!(grouped, (0..output.duplicates.len()).collect::<Vec<_>>());
         }
 
         #[test]
@@ -964,6 +941,44 @@ mod tests {
         }
     }
 
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(300))]
+
+        // Exact and normalized lookups compare 128-bit hashes; with case, punctuation and
+        // spacing variants of few words, they must agree with comparing the text itself.
+        #[test]
+        fn hashed_keys_match_brute_force(
+            docs in proptest::collection::vec(
+                proptest::collection::vec(prop::sample::select(vec!["a", "A", "b", "é", "É", "a,", "b.", "  ", "\t"]), 0..6),
+                0..40,
+            ),
+            exact in any::<bool>(),
+            normalized in any::<bool>(),
+            near_duplicates in any::<bool>(),
+        ) {
+            let chunks: Vec<String> = docs.iter().map(|words| words.join(" ")).collect();
+            let config = DedupeConfig { near_duplicate_threshold: 0.9, exact, normalized, near_duplicates };
+
+            let mut index = DedupeIndex::new(config.clone());
+            let mut retained: Vec<usize> = Vec::new();
+            let mut removed = Vec::new();
+            for (position, chunk) in chunks.iter().enumerate() {
+                match index.check_and_add(chunk).unwrap() {
+                    Some(found) => removed.push((
+                        position,
+                        retained[found.retained_id],
+                        found.kind.to_string(),
+                        found.similarity,
+                    )),
+                    None => retained.push(position),
+                }
+            }
+
+            prop_assert_eq!(&removed, &reference(&chunks, &config));
+            prop_assert_eq!(summary(&dedupe_chunks_with_config(&chunks, config.clone())), removed);
+        }
+    }
+
     #[test]
     fn full_index_errors_without_changing_state() {
         let mut index = DedupeIndex::new(DedupeConfig::default());
@@ -1018,9 +1033,6 @@ mod tests {
 
         let output = dedupe_chunks_with_config(&chunks, config);
 
-        assert!(output
-            .duplicate_metadata
-            .iter()
-            .all(|m| m.retained_index == 0));
+        assert!(output.duplicates.iter().all(|m| m.retained_index == 0));
     }
 }

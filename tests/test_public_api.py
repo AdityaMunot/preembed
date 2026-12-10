@@ -561,6 +561,60 @@ def test_chunk_spans_match_chunk_text_with_unicode():
     assert [source[start:end] for start, end in spans] == chunk_text(source, 3, 1)
 
 
+def test_dedupe_chunks_stats_match_golden_fixture():
+    alpha = "alpha beta gamma delta epsilon zeta eta theta"
+    count = "one two three four five six seven eight nine ten"
+    chunks = [
+        alpha,
+        "Alpha, beta GAMMA delta epsilon zeta eta theta!",
+        alpha,
+        count,
+        "alpha beta gamma delta epsilon zeta eta iota",
+        count,
+        "unrelated words here",
+        "one two three four five six seven eight nine eleven",
+        "",
+        "!!!",
+        "",
+    ]
+
+    result = dedupe_chunks(chunks, return_stats=True, near_duplicate_threshold=0.6)
+
+    def dup(index, retained_index, kind, similarity):
+        return {
+            "index": index,
+            "chunk": chunks[index],
+            "retained_index": retained_index,
+            "retained_chunk": chunks[retained_index],
+            "kind": kind,
+            "similarity": similarity,
+        }
+
+    metadata = [
+        dup(1, 0, "normalized", 1.0),
+        dup(2, 0, "exact", 1.0),
+        dup(4, 0, "near_duplicate", 0.714),
+        dup(5, 3, "exact", 1.0),
+        dup(7, 3, "near_duplicate", 0.778),
+        dup(10, 8, "exact", 1.0),
+    ]
+    assert result.retained_chunks == [alpha, count, "unrelated words here", "", "!!!"]
+    assert result.retained_indices == [0, 3, 6, 8, 9]
+    assert result.removed_chunks == [chunks[m["index"]] for m in metadata]
+    assert result.duplicate_count == 6
+    assert result.duplicate_ratio == 6 / 11
+    assert result.duplicate_metadata == metadata
+    assert result.duplicate_groups == [
+        {"retained_index": 0, "retained_chunk": alpha, "duplicates": metadata[:3]},
+        {"retained_index": 3, "retained_chunk": count, "duplicates": metadata[3:5]},
+        {"retained_index": 8, "retained_chunk": "", "duplicates": metadata[5:]},
+    ]
+    # Group entries are separate dicts from the metadata entries.
+    assert (
+        result.duplicate_groups[0]["duplicates"][0] is not result.duplicate_metadata[0]
+    )
+
+
 def test_dedupe_chunks_reports_retained_indices():
     result = dedupe_chunks(["a b c", "x y z", "A  b c"], return_stats=True)
 

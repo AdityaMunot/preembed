@@ -16,22 +16,39 @@ fuzz_target!(|input: (u8, u8, Vec<String>)| {
 
     let output = dedupe_chunks_with_config(&chunks, config.clone());
     assert_eq!(
-        output.retained_chunks.len() + output.duplicate_count,
+        output.retained_indices.len() + output.duplicates.len(),
         chunks.len()
     );
-    assert_eq!(output.retained_indices.len(), output.retained_chunks.len());
     assert!(output
         .retained_indices
         .windows(2)
         .all(|pair| pair[0] < pair[1]));
-    for (&index, retained) in output.retained_indices.iter().zip(&output.retained_chunks) {
-        assert_eq!(&chunks[index], retained);
+    // Retained and removed positions together cover every input chunk exactly once.
+    let mut seen = vec![false; chunks.len()];
+    for &index in &output.retained_indices {
+        assert!(!std::mem::replace(&mut seen[index], true));
     }
-    for duplicate in &output.duplicate_metadata {
+    for duplicate in &output.duplicates {
+        assert!(!std::mem::replace(&mut seen[duplicate.index], true));
         assert!(duplicate.retained_index < duplicate.index);
-        assert_eq!(chunks[duplicate.retained_index], duplicate.retained_chunk);
+        assert!(output
+            .retained_indices
+            .binary_search(&duplicate.retained_index)
+            .is_ok());
         assert!((0.0..=1.0).contains(&duplicate.similarity));
     }
+    assert!(seen.iter().all(|&s| s));
+    let mut grouped = vec![false; output.duplicates.len()];
+    for group in &output.duplicate_groups {
+        for &position in &group.duplicates {
+            assert_eq!(
+                output.duplicates[position].retained_index,
+                group.retained_index
+            );
+            assert!(!std::mem::replace(&mut grouped[position], true));
+        }
+    }
+    assert!(grouped.iter().all(|&g| g));
 
     let mut index = DedupeIndex::new(config);
     let streamed: Vec<usize> = chunks
