@@ -372,12 +372,18 @@ class _StartSensitive:
         return [(i, i + 1) for i in range(len(text))]
 
 
-_SMALL_SECTIONS = st.lists(
+_MIXED_BLOCK = st.one_of(
+    st.sampled_from(["q", "qq a", "aaaa", "bbbbbbbbb"]),
+    st.integers(min_value=15, max_value=80).map(lambda n: "z" * n),
+    st.integers(min_value=15, max_value=80).map(lambda n: "q" * n),
+    st.integers(min_value=1, max_value=4).map(
+        lambda n: "```python\n" + "\n".join(f"x{i} = {i}" for i in range(n)) + "\n```"
+    ),
+)
+_MIXED_SECTIONS = st.lists(
     st.tuples(
         st.sampled_from(["# h", "# long h", "## z"]),
-        st.lists(
-            st.sampled_from(["q", "qq a", "aaaa", "bbbbbbbbb"]), min_size=1, max_size=3
-        ),
+        st.lists(_MIXED_BLOCK, min_size=1, max_size=3),
     ),
     min_size=1,
     max_size=5,
@@ -389,21 +395,29 @@ _SMALL_SECTIONS = st.lists(
 
 
 @given(
-    text=_SMALL_SECTIONS,
+    text=_MIXED_SECTIONS,
     chunk_size=st.integers(min_value=26, max_value=60),
     overlap=st.integers(min_value=0, max_value=59),
+    mode=st.sampled_from(["word", "semantic", "token", "start_sensitive"]),
 )
 @settings(max_examples=300)
-def test_token_overlap_with_start_sensitive_tokenizer(
-    text: str, chunk_size: int, overlap: int
+def test_headings_stay_with_oversized_and_mixed_blocks(
+    text: str, chunk_size: int, overlap: int, mode: str
 ):
     assume(overlap < chunk_size)
-    tokenizer = _StartSensitive()
+    tokenizer = {"token": list, "start_sensitive": _StartSensitive()}.get(mode)
 
-    chunks = chunk_text(text, chunk_size, overlap, mode="token", tokenizer=tokenizer)
+    chunks = chunk_text(
+        text,
+        chunk_size,
+        overlap,
+        mode="token" if tokenizer else mode,
+        tokenizer=tokenizer,
+    )
 
     for chunk in chunks:
         assert chunk in text
-        assert len(tokenizer(chunk)) <= chunk_size
+        if tokenizer is not None:
+            assert len(tokenizer(chunk)) <= chunk_size
     for chunk in chunks[:-1]:
         assert not chunk.splitlines()[-1].startswith("#"), chunks

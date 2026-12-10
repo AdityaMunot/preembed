@@ -306,6 +306,34 @@ def test_overlap_after_a_heading_respects_the_token_limit():
 
 
 @pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # An oversized unit after the chunk must not skip the over-budget repair.
+        (
+            "qqqqqqqqqq\n\n# h\n\nb\n\n" + "z" * 21,
+            ["qqqqqqqqqq", "# h\n\nb", "z" * 20, "z"],
+        ),
+        # A body word too large to follow its heading is split to join it.
+        (
+            "aaaa\n\n# h\n\n" + "z" * 40,
+            ["aaaa", "# h\n\n" + "z" * 15, "z" * 20, "z" * 5],
+        ),
+    ],
+)
+def test_token_mode_never_leaves_a_heading_before_an_oversized_unit(source, expected):
+    class StartSensitive:
+        def __call__(self, text):
+            return list(text) + (["!"] * 5 if text.startswith("q") else [])
+
+        def token_spans(self, text):
+            return [(i, i + 1) for i in range(len(text))]
+
+    assert (
+        chunk_text(source, 20, 0, mode="token", tokenizer=StartSensitive()) == expected
+    )
+
+
+@pytest.mark.parametrize(
     "text",
     ["if a<b and c>d then", "x < 3 and y > 2", "List<String> or Array<object>"],
 )
