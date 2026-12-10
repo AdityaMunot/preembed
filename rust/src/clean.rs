@@ -285,7 +285,7 @@ fn code_language(inner: &str) -> Option<String> {
         .into_iter()
         .filter(|(name, _)| name == "class")
         .flat_map(|(_, value)| {
-            value
+            decode_char_refs(&value)
                 .split_whitespace()
                 .filter_map(|token| {
                     token
@@ -301,6 +301,50 @@ fn code_language(inner: &str) -> Option<String> {
                 .collect::<Vec<_>>()
         })
         .find(|language| !language.is_empty())
+}
+
+/// `value` with numeric character references and the named ones that can appear in a
+/// language name (`&amp;`, `&plus;`, `&num;`, `&period;`, `&lowbar;`, `&hyphen;`)
+/// decoded. Others are kept as written.
+fn decode_char_refs(value: &str) -> String {
+    let mut decoded = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(amp) = rest.find('&') {
+        decoded.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        let reference = rest[1..].find(';').map(|semi| &rest[1..semi + 1]);
+        let character = reference.and_then(|name| {
+            if let Some(number) = name.strip_prefix('#') {
+                match number.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => number.parse().ok(),
+                }
+                .and_then(char::from_u32)
+            } else {
+                match name {
+                    "amp" => Some('&'),
+                    "plus" => Some('+'),
+                    "num" => Some('#'),
+                    "period" => Some('.'),
+                    "lowbar" => Some('_'),
+                    "hyphen" => Some('-'),
+                    _ => None,
+                }
+            }
+        });
+        match (character, reference) {
+            (Some(character), Some(name)) => {
+                decoded.push(character);
+                rest = &rest[name.len() + 2..];
+            }
+            _ => {
+                decoded.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    decoded.push_str(rest);
+    decoded
 }
 
 /// Insert the opening fence of the outermost `<pre>`, followed by `language`, at
@@ -1320,6 +1364,14 @@ mod tests {
                 "```abc",
             ),
             ("<pre><code class=\"highlight\">x</code></pre>", "```\n"),
+            (
+                "<pre><code class=\"language-c&#43;&#x2B; lang-x\">x</code></pre>",
+                "```c++\n",
+            ),
+            (
+                "<pre><code class=\"language-c&num;&amp;&bogus;\">x</code></pre>",
+                "```c#bogus\n",
+            ),
         ] {
             let cleaned = clean_text_structured(source);
 

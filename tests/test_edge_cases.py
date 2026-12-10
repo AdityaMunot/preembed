@@ -273,6 +273,23 @@ def test_token_overlap_does_not_start_inside_a_heading(overlap):
     assert chunks[1].startswith("b0" if overlap == 6 else "## Setup Guide")
 
 
+def test_overlap_after_a_heading_respects_the_token_limit():
+    class StartSensitive:
+        """One token per character, plus 5 when the text starts with "q"."""
+
+        def __call__(self, text):
+            return list(text) + (["!"] * 5 if text.startswith("q") else [])
+
+        def token_spans(self, text):
+            return [(i, i + 1) for i in range(len(text))]
+
+    source = "aaaaaaaaaa\n\n# h\n\nq\n\nbbbbbbbbbbbb"
+
+    chunks = chunk_text(source, 20, 4, mode="token", tokenizer=StartSensitive())
+
+    assert chunks == ["aaaaaaaaaa\n\n# h\n\nq", "bbbbbbbbbbbb"]
+
+
 @pytest.mark.parametrize(
     "text",
     ["if a<b and c>d then", "x < 3 and y > 2", "List<String> or Array<object>"],

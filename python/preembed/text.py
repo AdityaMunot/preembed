@@ -468,10 +468,19 @@ def _whole_line_tail(
         heading_end = _heading_prefix_end(
             budget.text, words[starts[index]][0], len(budget.text)
         )
-        while heading_end is not None and cut < len(words):
-            if words[cut][0] >= heading_end:
+        moved = cut
+        while heading_end is not None and moved < len(words):
+            if words[moved][0] >= heading_end:
                 break
-            cut += 1
+            moved += 1
+        if moved != cut:
+            # A shorter tail can tokenize to more tokens; drop whole units until it fits.
+            later = [start for start in starts if start > moved] + [len(words)]
+            cut = moved
+            for start in later:
+                if cut >= len(words) or budget.exact(words[cut:]) <= overlap:
+                    break
+                cut = start
     tail = words[cut:]
     tail_units = [(start - cut, is_code) for start, is_code in units if start >= cut]
     if tail and (not tail_units or tail_units[0][0] != 0):
