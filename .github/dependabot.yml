@@ -1,0 +1,57 @@
+version: 2
+updates:
+  # GitHub Actions used by the workflows.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: ci
+
+  # Rust core crate (shipped in the wheel).
+  - package-ecosystem: cargo
+    directory: /rust
+    schedule:
+      interval: weekly
+    groups:
+      rust-minor-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: deps
+
+  # Fuzz harness (not shipped).
+  - package-ecosystem: cargo
+    directory: /rust/fuzz
+    schedule:
+      interval: monthly
+    groups:
+      fuzz:
+        patterns: ["*"]
+    commit-message:
+      prefix: fuzz
+
+  # Python: pyproject extras (dev, lint, bench pins, optional integrations).
+  # Benchmark pins match published tables; bumping them means re-running benchmarks.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      python:
+        patterns: ["*"]
+    commit-message:
+      prefix: deps
+
+  # Docs site build requirements.
+  - package-ecosystem: pip
+    directory: /docs
+    schedule:
+      interval: monthly
+    groups:
+      docs:
+        patterns: ["*"]
+    commit-message:
+      prefix: docs
