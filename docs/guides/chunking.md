@@ -54,7 +54,7 @@ encoding = tiktoken.get_encoding("cl100k_base")
 result = Pipeline(chunk_size=512, overlap=64, tokenizer=encoding.encode_ordinary).run("docs/")
 ```
 
-On the CLI, `--tokenizer tiktoken:cl100k_base` does the same (requires `pip install tiktoken`). A tokenizer that also implements `token_spans(text)` (see `OffsetTokenizer`) lets the chunker tokenize each document once instead of re-tokenizing candidate chunks.
+Install tiktoken with the extra: `pip install "preembed[tiktoken]"`. On the CLI, `--tokenizer tiktoken:cl100k_base` does the same. tiktoken is optional because word mode (the default) needs no tokenizer, any tokenizer callable works (for example a Hugging Face tokenizer for the model you embed with), and tiktoken downloads its encoding files on first use. A tokenizer that also implements `token_spans(text)` (see `OffsetTokenizer`) lets the chunker tokenize each document once instead of re-tokenizing candidate chunks.
 
 ## Offsets without copies
 

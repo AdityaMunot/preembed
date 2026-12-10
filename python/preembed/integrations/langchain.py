@@ -73,7 +73,7 @@ class PreembedTextSplitter(TextSplitter):
             import tiktoken
         except ImportError as error:
             raise ImportError(
-                "from_tiktoken_encoder requires tiktoken: pip install tiktoken"
+                'from_tiktoken_encoder requires tiktoken: pip install "preembed[tiktoken]"'
             ) from error
 
         encoding = (

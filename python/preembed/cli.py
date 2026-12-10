@@ -172,7 +172,7 @@ def _add_pipeline_args(parser: argparse.ArgumentParser, source: bool = True) -> 
         default=None,
         help=(
             "measure chunk size and token counts with a real tokenizer, e.g. "
-            "tiktoken:cl100k_base (requires `pip install tiktoken`); default: words"
+            'tiktoken:cl100k_base (requires `pip install "preembed[tiktoken]"`); default: words'
         ),
     )
     parser.add_argument(
@@ -498,7 +498,7 @@ def _load_tokenizer(spec: str | None) -> Tokenizer | None:
         import tiktoken
     except ImportError as exc:
         raise ValueError(
-            "--tokenizer tiktoken:... requires `pip install tiktoken`"
+            '--tokenizer tiktoken:... requires `pip install "preembed[tiktoken]"`'
         ) from exc
     try:
         encoding = tiktoken.get_encoding(name)

@@ -55,7 +55,7 @@ The `policy.txt` copy is removed as a near duplicate of the `faq.html` chunk.
 LangChain's tokenizer factories switch the splitter to token mode:
 
 ```python
-splitter = PreembedTextSplitter.from_tiktoken_encoder(
+splitter = PreembedTextSplitter.from_tiktoken_encoder(  # pip install "preembed[tiktoken]"
     encoding_name="cl100k_base", chunk_size=512, chunk_overlap=64
 )
 splitter = PreembedTextSplitter.from_huggingface_tokenizer(hf_tokenizer, chunk_size=512)

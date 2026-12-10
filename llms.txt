@@ -4,7 +4,7 @@
 
 Use it when a RAG pipeline ingests folders of documents (docs sites, scraped HTML, exports, logs) that contain repeated, versioned, or boilerplate text.
 
-- Install: `pip install preembed` (Python 3.10+, wheels for Linux, macOS, Windows). Try without installing: `uvx preembed check path/to/docs`. Docker: `docker run --rm -v "$PWD:/data" ghcr.io/adityamunot/preembed check /data`.
+- Install: `pip install preembed` (Python 3.10+, wheels for Linux, macOS, Windows; no required dependencies). For chunk sizes in OpenAI tokens: `pip install "preembed[tiktoken]"`. Try without installing: `uvx preembed check path/to/docs`. Docker: `docker run --rm -v "$PWD:/data" ghcr.io/adityamunot/preembed check /data`.
 - Inputs: a folder or file of `.md`, `.mdx`, `.rst`, `.adoc`, `.txt`, `.html`, `.log`, `.json`, `.csv` and similar text files, or a raw string. CSV/TSV rows and JSON records become `key: value` paragraphs. Other files are skipped and reported in a warning unless `Pipeline(readers={".ext": fn})` registers a reader. Hidden files and symlinked folders are skipped; symlinked files are read only if they point inside the folder.
 - It does not embed, call any API, or send data anywhere; everything runs locally.
 
