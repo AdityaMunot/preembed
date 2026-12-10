@@ -68,6 +68,9 @@ llamaindex = [
 progress = [
     "tqdm>=4",
 ]
+tiktoken = [
+    "tiktoken>=0.7",
+]
 yaml = [
     "pyyaml>=6",
 ]

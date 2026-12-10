@@ -22,7 +22,7 @@ How much preembed helps depends on how much repeated text your corpus has. Versi
 pip install preembed
 ```
 
-Wheels are published for CPython 3.10-3.14 on Linux, macOS, and Windows. To try it without installing, run `uvx preembed check path/to/docs`.
+Wheels are published for CPython 3.10-3.14 on Linux, macOS, and Windows, with no required dependencies. Optional extras: `[tiktoken]` (chunk sizes in OpenAI tokens), `[langchain]`, `[llamaindex]`, `[progress]`, `[yaml]`. To try it without installing, run `uvx preembed check path/to/docs`.
 
 Documentation: [adityamunot.github.io/preembed](https://adityamunot.github.io/preembed/). Tutorial notebook: [examples/tutorial.ipynb](https://github.com/AdityaMunot/preembed/blob/main/examples/tutorial.ipynb).
 
@@ -148,7 +148,7 @@ Pipeline(readers={".eml": lambda path: parse_email(path.read_bytes())}).run("inb
 
 | Need | Use |
 |---|---|
-| Chunk sizes in model tokens | `Pipeline(tokenizer=tiktoken.get_encoding("cl100k_base").encode_ordinary)`, or `--tokenizer tiktoken:cl100k_base` |
+| Chunk sizes in model tokens | `pip install "preembed[tiktoken]"`, then `Pipeline(tokenizer=tiktoken.get_encoding("cl100k_base").encode_ordinary)` or `--tokenizer tiktoken:cl100k_base`; any tokenizer callable works |
 | Chunks that end on sentence boundaries | `Pipeline(chunk_mode="semantic")`, `chunk_text(text, mode="semantic")`, or `--chunk-mode semantic`: paragraphs first, then sentences (skipping abbreviations like "e.g." and "Dr."), then words, packed up to `chunk_size` words; overlap repeats whole trailing sentences or paragraphs. Not combinable with a tokenizer. |
 | Remove site-specific boilerplate | `register_cleaner(r"Page \d+ of \d+")` (Rust regex, compiled once) |
 | Penalize or label content | `register_score_rule(r"(?i)cookie policy", -0.3, warning="boilerplate")` |

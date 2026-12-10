@@ -27,7 +27,7 @@ Shared by `check`, `export`, `compare`, and `config dump`.
 | `--no-dedupe` | | skip duplicate removal |
 | `--near-threshold FLOAT` | 0.9 | shingle similarity in (0, 1] at which a chunk counts as a near-duplicate |
 | `--no-near-dupes` | | remove only exact and formatting-only duplicates; uses far less memory |
-| `--tokenizer SPEC` | words | measure sizes with a real tokenizer, e.g. `tiktoken:cl100k_base` (requires `pip install tiktoken`) |
+| `--tokenizer SPEC` | words | measure sizes with a real tokenizer, e.g. `tiktoken:cl100k_base` (requires `pip install "preembed[tiktoken]"`) |
 | `--keep POLICY` | `first` | `first`, `newest`, `oldest`, or `FILE.py:FUNCTION` / `MODULE:FUNCTION` (this runs that code); see [Deduplication](../guides/dedupe.md#which-copy-to-keep) |
 | `--frontmatter {text,strip,keep}` | `text` | leading YAML/TOML frontmatter: keep title, description, and summary as text, strip it, or keep it |
 | `--group FUNCTION` | | `FILE.py:FUNCTION` or `MODULE:FUNCTION` mapping a `DocumentInfo` to a version-group key (this runs that code) |

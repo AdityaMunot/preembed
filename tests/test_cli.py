@@ -567,7 +567,7 @@ def test_tokenizer_without_tiktoken_is_usage_error(tmp_path, capsys, monkeypatch
     monkeypatch.setitem(sys.modules, "tiktoken", None)
 
     assert main(["check", str(corpus), "--tokenizer", "tiktoken:cl100k_base"]) == 2
-    assert "requires `pip install tiktoken`" in capsys.readouterr().err
+    assert 'requires `pip install "preembed[tiktoken]"`' in capsys.readouterr().err
 
 
 def test_unknown_tiktoken_encoding_is_usage_error(tmp_path, capsys):
