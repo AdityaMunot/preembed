@@ -6,7 +6,9 @@ description: How preembed splits cleaned text into structure-aware chunks in wor
 
 Chunks are exact slices of the cleaned text, not the raw file, with offsets into that cleaned text (`Chunk.start_offset`, `Chunk.end_offset`). Cleaning, including Unicode NFKC normalization, can change characters, so offsets do not index the original file. The chunker splits on headings, code fences, and paragraphs without exceeding `chunk_size`, and repeats about `overlap` units between neighbors. `overlap` must be smaller than `chunk_size`.
 
-Oversized code blocks split between lines with their fences attached; pieces from inside a block carry its language in `Chunk.code_language`.
+With `preserve_headings=True` (the default), a heading always starts the chunk that holds the beginning of its body: when a section does not fit in the current chunk, the chunk ends before the heading rather than after it. Overlap does not start partway through a heading line, except inside a section too large for one chunk, which is cut between words. The only exception is a heading so long that it and the first piece of its body cannot fit in `chunk_size` together.
+
+Oversized code blocks split between lines with their fences attached; pieces from inside a block carry its language in `Chunk.code_language`. HTML code blocks marked `<pre><code class="language-python">` (or `lang-python`) are cleaned to a ```` ```python ```` fence, so they carry a language too.
 
 There are three ways to measure `chunk_size`:
 

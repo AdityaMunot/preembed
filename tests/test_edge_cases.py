@@ -247,6 +247,32 @@ def test_oversized_code_block_splits_on_lines_with_fences_attached(mode):
     assert any("x39 = 39  # value\n```" in chunk for chunk in chunks)
 
 
+@pytest.mark.parametrize("mode", ["word", "semantic", "token"])
+def test_heading_starts_the_next_chunk_with_its_body(mode):
+    intro = " ".join(f"a{i}" for i in range(45))
+    body = " ".join(f"b{i}" for i in range(30))
+    source = f"# Intro\n\n{intro}\n\n## Setup Guide\n\n{body}"
+    tokenizer = str.split if mode == "token" else None
+
+    chunks = chunk_text(source, 50, 0, mode=mode, tokenizer=tokenizer)
+
+    assert len(chunks) == 2
+    assert chunks[0].endswith("a44")
+    assert chunks[1].startswith("## Setup Guide\n\nb0")
+
+
+@pytest.mark.parametrize("overlap", [6, 8])
+def test_token_overlap_does_not_start_inside_a_heading(overlap):
+    first = " ".join(f"a{i}" for i in range(40))
+    second = " ".join(f"b{i}" for i in range(5))
+    third = " ".join(f"c{i}" for i in range(10))
+    source = f"{first}\n\n## Setup Guide\n\n{second}\n\n{third}"
+
+    chunks = chunk_text(source, 50, overlap, mode="token", tokenizer=str.split)
+
+    assert chunks[1].startswith("b0" if overlap == 6 else "## Setup Guide")
+
+
 @pytest.mark.parametrize(
     "text",
     ["if a<b and c>d then", "x < 3 and y > 2", "List<String> or Array<object>"],
@@ -286,6 +312,15 @@ def test_pre_fence_accounts_for_entity_encoded_backticks():
     )
 
     assert cleaned == "````\n```\n    x = 1\n````\n\nAfter"
+
+
+def test_html_code_class_sets_code_language():
+    html = '<p>Intro.</p><pre><code class="language-python">x = 1</code></pre>'
+
+    result = Pipeline(chunk_size=3, overlap=0).run(html)
+
+    assert result.chunks == ["Intro.", "```python\nx =", "1\n```"]
+    assert [c.code_language for c in result.scored_chunks] == [None, None, "python"]
 
 
 def test_shortening_before_a_trailing_fence_respects_the_token_budget():

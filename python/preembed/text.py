@@ -324,6 +324,41 @@ def _split_structural_units(text: str, preserve_headings: bool) -> list[_Span]:
     return units
 
 
+def _structural_units(text: str, preserve_headings: bool) -> list[_Span]:
+    """Structural units, each heading-only unit joined to the unit after it."""
+    units = _split_structural_units(text, preserve_headings)
+    if not preserve_headings:
+        return units
+    joined: list[_Span] = []
+    headings: _Span | None = None
+    for start, end in units:
+        piece = text[start:end]
+        if piece.lstrip().startswith("#") and "\n" not in piece:
+            headings = (start, end) if headings is None else (headings[0], end)
+        else:
+            joined.append((start if headings is None else headings[0], end))
+            headings = None
+    if headings is not None:
+        joined.append(headings)
+    return joined
+
+
+def _heading_prefix_end(text: str, start: int, end: int) -> int | None:
+    """End of the heading lines (and blank lines between them) opening the span."""
+    heading_end = None
+    position = start
+    while position < end:
+        line_end = text.find("\n", position, end)
+        line_end = end if line_end < 0 else line_end
+        line = text[position:line_end]
+        if line.lstrip().startswith("#"):
+            heading_end = position + len(line.rstrip())
+        elif line.strip():
+            break
+        position = line_end + 1
+    return heading_end
+
+
 def _fence_open(line: str) -> tuple[str, int] | None:
     """Marker and length of a code fence opened by this stripped line."""
     if line[:1] not in ("`", "~"):
@@ -339,11 +374,12 @@ def _closes_fence(line: str, marker: str, length: int) -> bool:
     return len(line) >= length and line == marker * len(line)
 
 
-def _code_lines(text: str, unit: _Span) -> list[_Span] | None:
+def _code_lines(text: str, unit: _Span, headings: bool) -> list[_Span] | None:
     """Non-blank lines of a unit containing a code fence, with fences joined to code.
 
     Opening fences join the line after them and closing fences the line before, so no
-    piece is a bare fence. None when the unit has no fence or only one line.
+    piece is a bare fence. With ``headings``, opening heading lines join the first code
+    piece too. None when the unit has no fence or only one line.
     """
     lines: list[tuple[_Span, str]] = []
     fence: tuple[str, int] | None = None
@@ -390,6 +426,11 @@ def _code_lines(text: str, unit: _Span) -> list[_Span] | None:
         else:
             merged[index - 1] = (merged[index - 1][0], merged[index][1])
             del merged[index]
+    heading_end = _heading_prefix_end(text, *unit) if headings else None
+    if heading_end is not None:
+        count = sum(1 for _, end in merged if end <= heading_end)
+        if 0 < count < len(merged):
+            merged[: count + 1] = [(merged[0][0], merged[count][1])]
     return merged if len(merged) > 1 else None
 
 
@@ -408,11 +449,14 @@ def _whole_line_tail(
     cut: int,
     overlap: int,
     budget: _TokenBudget,
+    *,
+    headings: bool,
 ) -> tuple[list[_Span], list[tuple[int, bool]]]:
-    """Overlap tail ``words[cut:]``, moved forward if it would start inside a code line."""
+    """Overlap tail ``words[cut:]``, moved forward if it would start inside a code line
+    or, with ``headings``, inside a heading line."""
     starts = [start for start, _ in units]
     index = bisect_right(starts, cut) - 1
-    if index >= 0 and units[index][1] and units[index][0] != cut:
+    if index >= 0 and starts[index] != cut and units[index][1]:
         later = [start for start in starts if start > cut] + [len(words)]
         cut = later[0]
         # A shorter tail can tokenize to more tokens on its own; re-check whole lines.
@@ -420,6 +464,14 @@ def _whole_line_tail(
             if cut >= len(words) or budget.exact(words[cut:]) <= overlap:
                 break
             cut = start
+    elif headings and index >= 0 and starts[index] != cut:
+        heading_end = _heading_prefix_end(
+            budget.text, words[starts[index]][0], len(budget.text)
+        )
+        while heading_end is not None and cut < len(words):
+            if words[cut][0] >= heading_end:
+                break
+            cut += 1
     tail = words[cut:]
     tail_units = [(start - cut, is_code) for start, is_code in units if start >= cut]
     if tail and (not tail_units or tail_units[0][0] != 0):
@@ -560,7 +612,7 @@ def _chunk_spans_by_tokens(
 
     pending = [
         (start, end, False)
-        for start, end in reversed(_split_structural_units(text, preserve_headings))
+        for start, end in reversed(_structural_units(text, preserve_headings))
     ]
     while pending:
         unit_start, unit_end, is_code_line = pending.pop()
@@ -585,7 +637,7 @@ def _chunk_spans_by_tokens(
             unit_count = budget.exact(unit_words)
         if unit_count > chunk_size:
             # Oversized code is packed line by line instead of being cut mid-line.
-            lines = _code_lines(text, (unit_start, unit_end))
+            lines = _code_lines(text, (unit_start, unit_end), preserve_headings)
             if lines is not None:
                 pending.extend((start, end, True) for start, end in reversed(lines))
                 continue
@@ -619,7 +671,12 @@ def _chunk_spans_by_tokens(
         tail = _trim_front(current, overlap, budget)
         tail = _fit_overlap(tail, unit_words, chunk_size, overlap, budget)
         current, current_units = _whole_line_tail(
-            current, current_units, len(current) - len(tail), overlap, budget
+            current,
+            current_units,
+            len(current) - len(tail),
+            overlap,
+            budget,
+            headings=preserve_headings,
         )
         current_units.append((len(current), is_code_line))
         current.extend(unit_words)

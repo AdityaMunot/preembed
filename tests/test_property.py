@@ -317,3 +317,46 @@ def test_python_and_rust_fence_detection_agree(lines: list[str]):
     assert [tuple(block) for block in preembed_core.code_blocks(text)] == (
         _python_code_blocks(text)
     )
+
+
+_HEADING = st.lists(
+    st.sampled_from(["Setup", "Usage", "Why?", "Notes."]), min_size=1, max_size=3
+).map(lambda words: "## " + " ".join(words))
+_PARAGRAPH = st.lists(
+    st.sampled_from(["data", "model", "index", "query.", "cache", "Done!"]),
+    min_size=1,
+    max_size=25,
+).map(" ".join)
+_CODE = st.integers(min_value=1, max_value=12).map(
+    lambda n: "```python\n" + "\n".join(f"x{i} = {i}" for i in range(n)) + "\n```"
+)
+_SECTIONS = st.lists(
+    st.tuples(_HEADING, st.lists(_PARAGRAPH | _CODE, min_size=1, max_size=3)),
+    min_size=1,
+    max_size=6,
+).map(
+    lambda sections: "\n\n".join(
+        "\n\n".join([heading, *blocks]) for heading, blocks in sections
+    )
+)
+
+
+@given(
+    text=_SECTIONS,
+    chunk_size=st.integers(min_value=10, max_value=60),
+    overlap=st.integers(min_value=0, max_value=59),
+    mode=st.sampled_from(["word", "semantic", "token"]),
+)
+@settings(max_examples=300)
+def test_no_chunk_but_the_last_ends_with_a_heading(
+    text: str, chunk_size: int, overlap: int, mode: str
+):
+    assume(overlap < chunk_size)
+    tokenizer = str.split if mode == "token" else None
+
+    chunks = chunk_text(text, chunk_size, overlap, mode=mode, tokenizer=tokenizer)
+
+    for chunk in chunks:
+        assert chunk in text
+    for chunk in chunks[:-1]:
+        assert not chunk.splitlines()[-1].startswith("#"), chunks
