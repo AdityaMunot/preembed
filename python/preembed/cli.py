@@ -1232,6 +1232,8 @@ def _run_compare(args: argparse.Namespace, pipeline: Pipeline) -> int:
 def _run_export(args: argparse.Namespace, pipeline: Pipeline) -> int:
     if args.output == "-":
         written, superseded = _write_chunks(args, pipeline, sys.stdout)
+        # A closed pipe may only fail on flush: report it before claiming success.
+        sys.stdout.flush()
         destination = "stdout"
     else:
         output = Path(args.output)

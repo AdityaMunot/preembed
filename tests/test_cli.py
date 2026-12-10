@@ -1026,3 +1026,21 @@ def test_unscored_export_counts_words_like_the_scorer(tmp_path, capsys):
 
     capsys.readouterr()
     assert unscored == scored == [3]
+
+
+def test_export_to_stdout_reports_a_failed_flush(tmp_path, capsys, monkeypatch):
+    import io
+
+    class ClosedPipe(io.StringIO):
+        def flush(self):
+            raise BrokenPipeError("downstream closed")
+
+    monkeypatch.setattr(sys, "stdout", ClosedPipe())
+    corpus = _good_corpus(tmp_path)
+
+    code = main(["export", str(corpus), "-o", "-"])
+
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "downstream closed" in err
+    assert "wrote" not in err
