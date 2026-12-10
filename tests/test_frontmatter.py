@@ -272,19 +272,29 @@ def test_toml_multiline_string_inside_table_stays_in_table(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "block",
+    "make_block",
     [
         # Long table header line: the old header regex backtracked cubically.
-        f"+++\n[{' ' * 5000}a{' ' * 5000}\nk = 1\n+++",
+        lambda n: f"+++\n[{' ' * n}a{' ' * n}\nk = 1\n+++",
         # Long line of quoted values: escape checks copied the line prefix each time.
-        "---\nk: " + '"a" ' * 300_000 + "\n---",
+        lambda n: "---\nk: " + '"a" ' * (n * 30) + "\n---",
     ],
 )
-def test_hostile_frontmatter_parses_in_linear_time(block):
-    started = time.perf_counter()
-    result = _run(f"{block}\n{BODY}")
-    assert time.perf_counter() - started < 2.0
-    assert result.chunks[0].startswith("Agents")
+def test_hostile_frontmatter_parses_in_linear_time(make_block):
+    # Compare growth instead of a fixed time limit, so slow or traced CI runners
+    # (coverage) do not fail it: 4x the input costs about 4x when linear, 16x when
+    # quadratic.
+    def best_time(n: int) -> float:
+        best = float("inf")
+        for _ in range(3):
+            started = time.perf_counter()
+            result = _run(f"{make_block(n)}\n{BODY}")
+            best = min(best, time.perf_counter() - started)
+        assert result.chunks[0].startswith("Agents")
+        return best
+
+    small, large = best_time(2_500), best_time(10_000)
+    assert large < 8 * small + 0.05
 
 
 def test_toml_table_name_is_trimmed(tmp_path: Path):
