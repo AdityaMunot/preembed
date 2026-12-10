@@ -187,12 +187,12 @@ All sizes in this section are binary MiB (1,048,576 bytes), as `scale.py` report
 
 | corpus | mode | seconds | MiB/s | peak RSS (MiB) | chunks kept | duplicates removed |
 |---|---|---:|---:|---:|---:|---:|
-| synthetic, 100 MiB, 15% duplicate docs | `run` | 1.8 | 56.7 | 362 | | 25,978 | 4,722 |
-| | `stream` | 2.0 | 49.0 | 226 | | 25,978 | 4,722 |
-| | `stream`, no dedupe | 1.6 | 63.1 | 48 | | 30,700 | 0 |
-| synthetic, 1,024 MiB, 101,647 files | `run` | 21.0 | 48.8 | 2,958 | | 267,579 | 46,972 |
-| | `stream` | 28.5 | 36.0 | 1,612 | | 267,579 | 46,972 |
-| | `stream`, no dedupe | 38.8 | 26.4 | 254 | | 314,551 | 0 |
+| synthetic, 100 MiB, 15% duplicate docs | `run` | 1.8 | 56.7 | 362 | 25,978 | 4,722 |
+| | `stream` | 2.0 | 49.0 | 226 | 25,978 | 4,722 |
+| | `stream`, no dedupe | 1.6 | 63.1 | 48 | 30,700 | 0 |
+| synthetic, 1,024 MiB, 101,647 files | `run` | 21.0 | 48.8 | 2,958 | 267,579 | 46,972 |
+| | `stream` | 28.5 | 36.0 | 1,612 | 267,579 | 46,972 |
+| | `stream`, no dedupe | 38.8 | 26.4 | 254 | 314,551 | 0 |
 
 `run` and `stream` keep identical chunks. All but one synthetic chunk score at least 0.8. Every result file also has the full score histogram and the RSS curve after each batch.
 

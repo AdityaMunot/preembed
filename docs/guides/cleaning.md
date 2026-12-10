@@ -47,7 +47,7 @@ An HTML element is dropped as boilerplate when its `class`, `id`, or `aria-label
 
 or when its `role` is `navigation`, `banner`, `contentinfo`, `search`, `dialog`, or `alertdialog`. Attribute values are compared in lowercase. An `<aside>` is dropped unless one of these tokens marks it as a callout: `note`, `notice`, `tip`, `tips`, `hint`, `info`, `important`, `warning`, `caution`, `danger`, `alert`, `callout`, `admonition`, `example`. `<html>`, `<body>`, `<main>`, and `<article>` are never dropped for their attributes.
 
-An element matched only by its attributes is dropped only when it spans at most half of the document's characters (markup included), so the rest of the page has at least as much text as the element. A page-level wrapper such as `<div class="has-sidebar">` around the whole article, or a banner on an otherwise almost empty page, is kept:
+An element matched only by its attributes is dropped only when it spans at most half of the document's length in UTF-8 bytes, markup included. This compares raw bytes, not visible text, so on pages with multi-byte characters an element shorter than half the characters can still be kept. A page-level wrapper such as `<div class="has-sidebar">` around the whole article, or a banner on an otherwise almost empty page, is kept:
 
 ```python
 from preembed import clean_text
