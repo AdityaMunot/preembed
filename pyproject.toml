@@ -92,3 +92,7 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 pythonpath = ["python"]
 markers = ["slow: large-input smoke tests (opt in with -m slow)"]
+
+[tool.ruff.lint]
+# Pin the rule set so ruff upgrades do not change what CI enforces.
+select = ["E4", "E7", "E9", "F"]
