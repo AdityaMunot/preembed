@@ -540,11 +540,24 @@ fn prefix_length(set_size: usize, threshold: f64) -> usize {
 /// far more than float error (relative 1e-16) so it never rejects a pair whose computed
 /// similarity reaches `threshold`; the result is the same as a full merge.
 fn jaccard_at_least(left: &[u64], right: &[u64], threshold: f64) -> Option<f64> {
+    jaccard_at_least_counting(left, right, threshold, &mut 0)
+}
+
+/// `jaccard_at_least`, also counting merge steps in `steps` so tests can check the early
+/// exit without timing. The unused counter compiles away in `jaccard_at_least`.
+#[inline(always)]
+fn jaccard_at_least_counting(
+    left: &[u64],
+    right: &[u64],
+    threshold: f64,
+    steps: &mut usize,
+) -> Option<f64> {
     let total = left.len() + right.len();
     let needed = threshold * total as f64 / (1.0 + threshold) - 1e-9 * total as f64 - 1e-9;
     let needed = needed.ceil().max(0.0) as usize;
     let (mut i, mut j, mut intersection) = (0, 0, 0usize);
     while i < left.len() && j < right.len() {
+        *steps += 1;
         match left[i].cmp(&right[j]) {
             std::cmp::Ordering::Less => {
                 i += 1;
@@ -1203,24 +1216,16 @@ mod tests {
 
     #[test]
     fn jaccard_at_least_stops_early_on_dissimilar_sets() {
-        // Without the early exit both merges walk every element; with it the disjoint pair
-        // stops after about 5% of them at threshold 0.9.
+        // Without the early exit both merges take one step per element; with it the
+        // disjoint pair stops after about a tenth of those steps at threshold 0.9.
         let size = 200_000u64;
         let left: Vec<u64> = (0..size).map(|i| i * 2).collect();
         let disjoint: Vec<u64> = (0..size).map(|i| i * 2 + 1).collect();
-        let best = |right: &[u64]| {
-            (0..5)
-                .map(|_| {
-                    let started = std::time::Instant::now();
-                    std::hint::black_box(jaccard_at_least(&left, right, 0.9));
-                    started.elapsed()
-                })
-                .min()
-                .unwrap()
-        };
-        let similar = best(&left);
-        let dissimilar = best(&disjoint);
-        assert!(dissimilar * 4 < similar, "{dissimilar:?} vs {similar:?}");
+        let (mut similar, mut dissimilar) = (0, 0);
+        assert!(jaccard_at_least_counting(&left, &left, 0.9, &mut similar).is_some());
+        assert!(jaccard_at_least_counting(&left, &disjoint, 0.9, &mut dissimilar).is_none());
+        assert_eq!(similar, size as usize);
+        assert!(dissimilar * 5 < similar, "{dissimilar} vs {similar} steps");
     }
 
     #[test]
