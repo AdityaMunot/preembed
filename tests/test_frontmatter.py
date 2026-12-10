@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+import tracemalloc
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -317,3 +318,19 @@ def test_toml_table_name_is_trimmed(tmp_path: Path):
 def test_multiline_description_is_kept_whole(block, expected):
     result = _run(f"---\n{block}\n---\n{BODY}")
     assert result.chunks[0].startswith(expected)
+
+
+def test_frontmatter_check_does_not_copy_the_document():
+    from preembed.frontmatter import split_frontmatter
+
+    # Leading blanks past one scan window, with the opener straddling its end.
+    lead = " \u3000\n" * 1365
+    assert split_frontmatter(f"\ufeff{lead}---\na: 1\n---\nbody")[0] == {"a": "1"}
+    document = "\ufeff \n" + "word " * 2_000_000
+    tracemalloc.start()
+    try:
+        assert split_frontmatter(document) == ({}, document)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < len(document) // 10

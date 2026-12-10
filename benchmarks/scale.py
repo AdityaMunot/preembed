@@ -18,7 +18,9 @@ Results print as a markdown table and are written to ``benchmarks/results/``.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import io
+import os
 import json
 import platform
 import random
@@ -32,7 +34,7 @@ import tracemalloc
 import urllib.request
 import zipfile
 from collections import deque
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from itertools import accumulate
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,6 +63,63 @@ MB = 1024 * 1024
 def peak_rss_bytes() -> int:
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return peak if sys.platform == "darwin" else peak * 1024
+
+
+def _psutil_rss() -> int:
+    import psutil
+
+    return int(psutil.Process().memory_info().rss)
+
+
+def _statm_rss() -> int:
+    with open("/proc/self/statm") as statm:
+        return int(statm.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+
+
+class _MachTaskBasicInfo(ctypes.Structure):
+    _fields_ = [
+        ("virtual_size", ctypes.c_uint64),
+        ("resident_size", ctypes.c_uint64),
+        ("resident_size_max", ctypes.c_uint64),
+        ("user_time", ctypes.c_int32 * 2),
+        ("system_time", ctypes.c_int32 * 2),
+        ("policy", ctypes.c_int32),
+        ("suspend_count", ctypes.c_int32),
+    ]
+
+
+def _mach_rss() -> int:
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+    libc.mach_task_self.restype = ctypes.c_uint32
+    info = _MachTaskBasicInfo()
+    count = ctypes.c_uint32(ctypes.sizeof(info) // 4)
+    # MACH_TASK_BASIC_INFO = 20
+    status = libc.task_info(
+        libc.mach_task_self(), 20, ctypes.byref(info), ctypes.byref(count)
+    )
+    if status != 0:
+        raise OSError(f"task_info failed with {status}")
+    return int(info.resident_size)
+
+
+def current_rss_reader() -> tuple[str, Callable[[], int]]:
+    """``(source, read)`` for the current RSS in bytes, the best way available.
+
+    Falls back to the ``ru_maxrss`` peak, which only rises, so the growth fit then
+    follows step spikes in the peak rather than steady growth.
+    """
+    candidates: list[tuple[str, Callable[[], int]]] = [("psutil", _psutil_rss)]
+    if sys.platform.startswith("linux"):
+        candidates.append(("statm", _statm_rss))
+    elif sys.platform == "darwin":
+        candidates.append(("mach", _mach_rss))
+    for source, read in candidates:
+        try:
+            read()
+        except (ImportError, OSError, AttributeError, ValueError):
+            continue
+        return source, read
+    return "ru_maxrss (peak)", peak_rss_bytes
 
 
 # --- corpus ------------------------------------------------------------------
@@ -207,6 +266,13 @@ class _Summary:
             self.histogram[bucket] += 1
 
 
+def warmup_text(paths: Iterable[Path]) -> str:
+    """The documents at ``paths``, decoded as the pipeline's text reader does."""
+    from preembed.readers import read_text
+
+    return "\n\n".join(read_text(path) for path in paths)
+
+
 def measure(
     folder: Path,
     mode: str,
@@ -214,20 +280,26 @@ def measure(
     trace: bool,
     total_bytes: int,
     workers: int = 1,
+    warmup: bool = True,
 ) -> dict[str, Any]:
     from preembed import Pipeline
     from preembed.pipeline import _list_folder
 
     # Bytes read after the first n documents, in the order the pipeline reads them.
-    read_after = list(
-        accumulate((path.stat().st_size for path in _list_folder(folder)[0]), initial=0)
-    )
-    baseline = peak_rss_bytes()
+    paths = _list_folder(folder)[0]
+    read_after = list(accumulate((path.stat().st_size for path in paths), initial=0))
+    pipeline = Pipeline(dedupe=mode != "stream-nodedupe", max_workers=workers)
+    if warmup:
+        # Imports, regex compilation and native setup, outside the timed run.
+        pipeline.run(warmup_text(paths[:20]))
+    # The pipeline lists the folder again; one inventory is enough in the peak.
+    del paths
+    rss_source, current_rss = current_rss_reader()
+    baseline = current_rss()
     if trace:
         tracemalloc.start()
-    pipeline = Pipeline(dedupe=mode != "stream-nodedupe", max_workers=workers)
     summary = _Summary()
-    # (MiB read so far, peak RSS MiB) after each stream batch.
+    # (MiB read so far, current RSS MiB) after each stream batch.
     growth: list[tuple[float, float]] = []
     started = time.perf_counter()
     if mode == "run":
@@ -237,7 +309,7 @@ def measure(
         for result in pipeline.stream(str(folder), batch_size=batch_size):
             summary.add(result)
             documents += result.stats.total_documents
-            growth.append((read_after[documents] / MB, peak_rss_bytes() / MB))
+            growth.append((read_after[documents] / MB, current_rss() / MB))
     seconds = time.perf_counter() - started
     traced_peak = tracemalloc.get_traced_memory()[1] if trace else None
     produced = summary.chunks + summary.duplicates
@@ -255,19 +327,31 @@ def measure(
         "low_quality": summary.low_quality,
         "score_histogram": dict(zip(map(str, SCORE_BUCKETS), summary.histogram)),
         "rss_growth": growth[:: max(1, len(growth) // 20)] + growth[-1:],
+        "rss_growth_per_mb": growth_per_mb(growth),
+        "rss_source": rss_source,
+        "warmup": warmup,
     }
 
 
-def growth_per_mb(points: list[list[float]]) -> float | None:
-    """Peak-RSS slope (MiB per input MiB) over the last three quarters of the input."""
-    if len(points) < 2:
+def growth_per_mb(points: Iterable[Iterable[float]]) -> float | None:
+    """RSS slope (MiB per input MiB) over the last three quarters of the input.
+
+    A least-squares fit over every ``(input MiB, RSS MiB)`` point, so one allocation
+    spike or release at either end does not set the slope.
+    """
+    pairs = [(float(x), float(y)) for x, y in points]
+    if len(pairs) < 2:
         return None
-    total = points[-1][0]
-    start = next((p for p in points if p[0] >= total / 4), points[0])
-    end = points[-1]
-    if end[0] <= start[0]:
+    total = pairs[-1][0]
+    pairs = [p for p in pairs if p[0] >= total / 4] or pairs
+    n = len(pairs)
+    mean_x = sum(x for x, _ in pairs) / n
+    mean_y = sum(y for _, y in pairs) / n
+    spread = sum((x - mean_x) ** 2 for x, _ in pairs)
+    if spread == 0:
         return None
-    return round((end[1] - start[1]) / (end[0] - start[0]), 3)
+    slope = sum((x - mean_x) * (y - mean_y) for x, y in pairs) / spread
+    return round(slope, 3)
 
 
 # --- driver ------------------------------------------------------------------
@@ -301,13 +385,19 @@ def report(corpus: dict[str, Any], rows: list[dict[str, Any]]) -> str:
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in rows:
-        slope = growth_per_mb(row["rss_growth"])
+        slope = row.get("rss_growth_per_mb", growth_per_mb(row["rss_growth"]))
         lines.append(
             f"| {row['mode']} | {row['seconds']} | {row['mb_per_s']} "
             f"| {row['peak_rss_mb']} | {row['python_peak_mb'] or '-'} "
             f"| {row['chunks']} | {row['duplicates_removed']} "
             f"| {row['low_quality']} | {'-' if slope is None else slope} |"
         )
+    sources = sorted({row.get("rss_source", "ru_maxrss (peak)") for row in rows})
+    lines.append("")
+    lines.append(
+        f"RSS growth: least-squares slope of RSS ({', '.join(sources)}) after each "
+        "stream batch, over the last three quarters of the input."
+    )
     lines.append("")
     lines.append("Score histogram (upper bound: chunks):")
     for row in rows:
@@ -330,6 +420,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="also report peak Python allocations (slows the run down)",
     )
+    parser.add_argument(
+        "--warmup",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="run the pipeline once on the first 20 documents before measuring",
+    )
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.workers < 1:
@@ -351,6 +447,7 @@ def main(argv: list[str] | None = None) -> int:
             args.tracemalloc,
             corpus["bytes"],
             args.workers,
+            args.warmup,
         )
         print(json.dumps(result))
         return 0

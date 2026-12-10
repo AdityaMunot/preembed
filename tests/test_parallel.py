@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import logging
 import threading
 import time
@@ -228,12 +229,13 @@ def test_small_documents_are_processed_in_groups(tmp_path):
     assert result.stats.total_documents == 32
 
 
-def test_stream_reuses_one_thread_pool_and_shuts_it_down(tmp_path, monkeypatch):
+@pytest.fixture
+def stream_pools(monkeypatch):
+    """Every thread pool the pipeline creates, in creation order."""
     import concurrent.futures
 
     import preembed.pipeline as pipeline_module
 
-    source = _corpus(tmp_path)
     # Strong references: shutdown must not depend on the pool being collected.
     pools = []
 
@@ -243,6 +245,12 @@ def test_stream_reuses_one_thread_pool_and_shuts_it_down(tmp_path, monkeypatch):
             pools.append(self)
 
     monkeypatch.setattr(pipeline_module, "ThreadPoolExecutor", RecordingPool)
+    return pools
+
+
+def test_stream_reuses_one_thread_pool_and_shuts_it_down(tmp_path, stream_pools):
+    source = _corpus(tmp_path)
+    pools = stream_pools
     results = list(_pipeline(max_workers=2).stream(source, batch_size=3))
     assert len(results) == 3
     assert len(pools) == 1 and pools[0]._shutdown
@@ -254,6 +262,51 @@ def test_stream_reuses_one_thread_pool_and_shuts_it_down(tmp_path, monkeypatch):
 
     assert pools[1]._shutdown
     assert not any(thread.is_alive() for thread in pools[1]._threads)
+
+
+def test_astream_closes_the_stream_when_the_consumer_breaks(tmp_path, stream_pools):
+    source = _corpus(tmp_path)
+
+    async def first_batch():
+        stream = _pipeline(max_workers=2).astream(source, batch_size=3)
+        async with contextlib.aclosing(stream) as batches:
+            async for _ in batches:
+                break
+        return stream_pools[0]._shutdown
+
+    assert asyncio.run(first_batch())
+
+
+def test_astream_closes_the_stream_when_cancelled_mid_batch(tmp_path, stream_pools):
+    source = _corpus(tmp_path)
+    reading, release = threading.Event(), threading.Event()
+
+    def reader(path):
+        if path.name == "d4.md":
+            reading.set()
+            release.wait(10)
+        return path.read_text()
+
+    pipeline = Pipeline(
+        chunk_size=40, overlap=5, readers={".md": reader}, max_workers=2
+    )
+
+    async def consume():
+        async for _ in pipeline.astream(source, batch_size=3):
+            pass
+
+    async def cancel_during_second_batch():
+        task = asyncio.create_task(consume())
+        while not reading.is_set():
+            await asyncio.sleep(0.001)
+        task.cancel()
+        # The batch finishes after the cancellation; the stream must still close.
+        asyncio.get_running_loop().call_later(0.05, release.set)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return stream_pools[0]._shutdown
+
+    assert asyncio.run(cancel_during_second_batch())
 
 
 def test_raise_stops_the_failing_group_at_the_failure(tmp_path):

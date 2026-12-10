@@ -1,5 +1,7 @@
 import importlib
 import json
+import mmap
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -325,6 +327,55 @@ def test_scale_wikitext_parser_converts_padded_headings(
     assert articles[0][1] == (
         "# Valkyria Chronicles\nIntro text .\n\n## Gameplay\nBody .\n\n### Combat\n"
     )
+
+
+def test_scale_growth_fit_ignores_a_spike_at_the_end(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    scale = importlib.import_module("scale")
+    # 2 MiB of RSS per input MiB, with a transient 50 MiB allocation in the last batch.
+    points = [[x, 100 + 2 * x] for x in range(0, 100, 5)] + [[100, 300 + 50]]
+
+    assert 1.9 < scale.growth_per_mb(points) < 2.6
+    assert scale.growth_per_mb([[0, 10], [50, 10], [100, 10]]) == 0
+    assert scale.growth_per_mb([[10, 1]]) is None
+
+
+def test_scale_warmup_reads_utf8_like_the_pipeline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+):
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    scale = importlib.import_module("scale")
+    (tmp_path / "a.md").write_bytes("Caf\u00e9 \u2014 na\u00efve".encode())
+    (tmp_path / "b.md").write_bytes(b"latin-1 \xe9")
+
+    text = scale.warmup_text([tmp_path / "a.md", tmp_path / "b.md"])
+
+    assert text == "Caf\u00e9 \u2014 na\u00efve\n\nlatin-1 \ufffd"
+
+
+def test_scale_current_rss_falls_when_memory_is_freed(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    scale = importlib.import_module("scale")
+    source, current_rss = scale.current_rss_reader()
+    if source.startswith("ru_maxrss"):
+        pytest.skip("no current RSS reader on this platform")
+
+    # An anonymous mapping: unmapping returns it, unlike memory malloc may cache.
+    block = mmap.mmap(-1, 128 * 1024 * 1024)
+    for _ in range(128):
+        block.write(b"x" * 1024 * 1024)
+    held = current_rss()
+    block.close()
+    assert current_rss() < held - 64 * 1024 * 1024 <= scale.peak_rss_bytes()
+
+
+def test_scale_rss_reader_falls_back_to_the_peak(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    scale = importlib.import_module("scale")
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    monkeypatch.setattr(scale.sys, "platform", "sunos5")
+
+    assert scale.current_rss_reader() == ("ru_maxrss (peak)", scale.peak_rss_bytes)
 
 
 def test_real_docs_loader_lists_folder_with_default_readers(
