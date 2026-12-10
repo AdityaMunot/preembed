@@ -57,7 +57,7 @@ bench = [
     "datasketch==2.0.0",
 ]
 lint = [
-    "ruff==0.15.12",
+    "ruff==0.17.6",
     "mypy>=1.9",
 ]
 langchain = [
