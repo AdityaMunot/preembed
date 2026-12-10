@@ -22,7 +22,7 @@ for dup in result.duplicates:
 
 Shingles are built from whitespace-separated words, so text written without spaces (Chinese, Japanese, Thai) has too few of them: near-duplicate detection is effectively off for it until a character-based mode exists. Exact and normalized dedupe still apply.
 
-`near_duplicate_threshold` (`--near-threshold`, default 0.9, in (0, 1]; the same for `Pipeline`, `dedupe_chunks`, and the LangChain and LlamaIndex adapters) sets how similar two chunks must be to count as near-duplicates; lower it to remove more loosely matching copies. `near_duplicates=False` (`--no-near-dupes`) removes only exact and normalized duplicates. Then no shingles are kept, so the dedupe index stays small: on the 100 MiB synthetic scale corpus, `stream()` peaked at 40 MiB RSS instead of 216 MiB.
+`near_duplicate_threshold` (`--near-threshold`, default 0.9, in (0, 1]; the same for `Pipeline`, `dedupe_chunks`, and the LangChain and LlamaIndex adapters) sets how similar two chunks must be to count as near-duplicates; lower it to remove more loosely matching copies. `near_duplicates=False` (`--no-near-dupes`) removes only exact and normalized duplicates. Then no shingles are kept, so the dedupe index stays small: on the 100 MiB synthetic scale corpus, `stream()` peaked at 40 MiB RSS instead of 226 MiB.
 
 ```python
 Pipeline(near_duplicate_threshold=0.8)  # also remove chunks about 80% similar

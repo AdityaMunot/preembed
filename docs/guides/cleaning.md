@@ -4,7 +4,7 @@
 
 - replaces a leading YAML (`---`) or TOML (`+++`) frontmatter block with its `title`, `description`, and `summary` values as plain text, dropping other keys such as `abstract` or `excerpt` (see [Frontmatter](#frontmatter));
 - strips HTML tags, and drops `script`, `style`, `nav`, `footer`, `noscript`, `template`, and `svg` blocks entirely;
-- drops elements whose class, id, or role mark them as cookie banners, newsletters, share or related links, or sidebars (`<aside>` unless it is a note or warning);
+- drops elements whose class, id, `aria-label`, or role mark them as page chrome such as cookie banners, newsletters, share or related links, ads, or sidebars, and `<aside>` elements unless they are notes or warnings (see [Boilerplate elements](#boilerplate-elements));
 - keeps text that only looks like a tag (`a<b`, `List<T>`) and markdown code;
 - decodes HTML entities after tags are stripped, so `&lt;div&gt;` survives as text;
 - normalizes whitespace and Unicode (NFKC), keeping code indentation and paragraph boundaries.
@@ -35,7 +35,31 @@ clean_text("Intro text. Page 3 of 9 More text.")  # 'Intro text.  More text.'
 clear_cleaners()
 ```
 
+Rules run after the built-in cleaning has normalized whitespace, so removing text from between two spaces leaves both, as in the example above. Include the surrounding whitespace in the pattern to avoid that: `register_cleaner(r" ?Page \d+ of \d+")` gives `'Intro text. More text.'`.
+
 Rules are process-wide: they apply to every `Pipeline` in the process, are not saved by `to_config()`, and `clear_cleaners()` removes them all.
+
+## Boilerplate elements
+
+An HTML element is dropped as boilerplate when its `class`, `id`, or `aria-label`, split into words at any character other than an ASCII letter or digit (so `cookie-banner` gives `cookie` and `banner`), contains one of these tokens:
+
+`cookie`, `cookies`, `consent`, `gdpr`, `newsletter`, `subscribe`, `related`, `share`, `sharing`, `social`, `advert`, `advertisement`, `ad`, `ads`, `sponsor`, `sponsored`, `promo`, `popup`, `modal`, `breadcrumb`, `breadcrumbs`, `sidebar`, `toc`
+
+or when its `role` is `navigation`, `banner`, `contentinfo`, `search`, `dialog`, or `alertdialog`. Attribute values are compared in lowercase. An `<aside>` is dropped unless one of these tokens marks it as a callout: `note`, `notice`, `tip`, `tips`, `hint`, `info`, `important`, `warning`, `caution`, `danger`, `alert`, `callout`, `admonition`, `example`. `<html>`, `<body>`, `<main>`, and `<article>` are never dropped for their attributes.
+
+An element matched only by its attributes is dropped only when it spans at most half of the document's characters (markup included), so the rest of the page has at least as much text as the element. A page-level wrapper such as `<div class="has-sidebar">` around the whole article, or a banner on an otherwise almost empty page, is kept:
+
+```python
+from preembed import clean_text
+
+clean_text('<div class="cookie-banner">Accept cookies</div><p>The Team plan costs 12 dollars per user per month.</p>')
+# 'The Team plan costs 12 dollars per user per month.'
+
+clean_text('<div class="cookie-banner">Accept cookies</div><p>Short.</p>')
+# 'Accept cookies Short.'
+```
+
+`script`, `style`, `nav`, `footer`, `noscript`, `template`, and `svg` blocks are always dropped, whatever their size.
 
 ## Frontmatter
 

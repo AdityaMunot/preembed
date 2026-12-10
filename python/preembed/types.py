@@ -119,7 +119,8 @@ class ScoreConfig:
     ideal_max: int = 700
     # "low_information_density" below this density component.
     low_density_threshold: float = 0.45
-    # Case-insensitive substrings; "boilerplate" needs boilerplate_min_matches distinct hits.
+    # Case-insensitive whole words or phrases; "boilerplate" needs
+    # boilerplate_min_matches distinct hits.
     boilerplate_terms: tuple[str, ...] = _DEFAULT_BOILERPLATE_TERMS
     boilerplate_min_matches: int = 4
     boilerplate_penalty: float = 0.25

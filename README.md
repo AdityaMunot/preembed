@@ -14,7 +14,7 @@ preembed is a Python library and CLI with a Rust core. It sits between your raw 
 
 ## Why
 
-How much preembed helps depends on how much repeated text your corpus has. Versioned docs folders, scraped sites, and exports often have a lot. For example, the crewAI docs keep a copy of every page for each of 65 releases. Split with a standard LangChain, LlamaIndex, or chonkie splitter, they produce about 65,000 chunks, 78% of top-5 search results repeat a higher-ranked result, and only 74 to 82% of queries find the current release's page in the top 5. A plain content hash or MinHash dedupe already fixes most of this on this test (99 to 100% of queries find the current page, since the queries are the pages' own descriptions). What preembed adds: keeping one version of each page, the newest available (`keep` + `group`), gives 1,118 chunks with no redundant top-5 results in 1.4 s, and even without that it keeps about 1,900 chunks, fewer than hash or MinHash dedupe (2,190 to 2,370) ([benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)). On clean single-version docs such as FastAPI's and pydantic's, dedupe removes 0 to 3% of chunks, and preembed mainly cleans and scores ([generalization](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#generalization-clean-single-version-docs)).
+How much preembed helps depends on how much repeated text your corpus has. Versioned docs folders, scraped sites, and exports often have a lot. For example, the crewAI docs keep a copy of every page for each of 65 releases. Split with a standard LangChain, LlamaIndex, or chonkie splitter, they produce about 65,000 chunks, 78% of top-5 search results repeat a higher-ranked result, and only 74 to 82% of queries find the current release's page in the top 5. A plain content hash or MinHash dedupe already fixes most of this on this test (99 to 100% of queries find the current page, since the queries are the pages' own descriptions). What preembed adds: keeping one version of each page, the newest available (`keep` + `group`), gives 1,118 chunks with no redundant top-5 results in 1.5 s, and even without that it keeps about 1,900 chunks, fewer than hash or MinHash dedupe (2,190 to 2,370) ([benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)). On clean single-version docs such as FastAPI's and pydantic's, dedupe removes 0 to 3% of chunks, and preembed mainly cleans and scores ([generalization](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#generalization-clean-single-version-docs)).
 
 ## Install
 
@@ -29,7 +29,7 @@ Documentation: [adityamunot.github.io/preembed](https://adityamunot.github.io/pr
 ## Command line
 
 ```bash
-preembed check path/to/docs
+preembed check examples/sample_corpus --chunk-size 128 --overlap 16
 ```
 
 ```text
@@ -40,14 +40,25 @@ duplicate ratio:    25.00%
 low quality:        0 (0.00%, score < 0.5)
 top warnings:       low_information_density=2
 duplicates removed: 2 exact, 0 formatting-only, 0 near (content differs)
+chunk chars:        min 243, p50 724, p95 1142, max 1142
+time:               0.00s elapsed (stages: load 0.00s, clean 0.00s, chunk 0.00s, dedupe 0.00s, score 0.00s)
 
 worst chunks:
   0.63  logs/worker.log#1  [low_information_density]
         heartbeat ok 2026-11-25T10:19:00Z worker-1 status ok heartbeat ok 2026-11-25T...
-  ...
+  0.63  logs/worker.log#0  [low_information_density]
+        2026-11-25T10:00:00Z worker-1 status ok heartbeat ok 2026-11-25T10:01:00Z wor...
+  0.83  guides/account-recovery-copy.md#1  [-]
+        and never by email. Tokens expire after twenty-four hours if they are not use...
+  0.90  web/pricing.html#0  [-]
+        Pricing Pricing The Team plan costs 12 dollars per user per month and include...
+  0.94  guides/account-recovery-copy.md#0  [-]
+        # Account Recovery Administrators can rotate recovery tokens after confirming...
 
 PASS
 ```
+
+`examples/sample_corpus` is a small messy corpus in this repository; replace it with your own folder.
 
 `check` reads `.md`, `.mdx`, `.rst`, `.adoc`, `.txt`, `.html`, `.log`, `.json`, `.csv`, and similar text files; other files are counted in a warning. It exits `0` on pass, `1` when a threshold fails, and `2` on bad input, so it can gate CI:
 
@@ -57,26 +68,36 @@ preembed check docs/ --format json --report report.html
 preembed export docs/ -o chunks.jsonl --min-score 0.5
 ```
 
-Run `preembed check --help` for all options. The [`examples/`](https://github.com/AdityaMunot/preembed/tree/main/examples) folder has a small messy corpus to try.
+Run `preembed check --help` for all options. The sample corpus is in [`examples/`](https://github.com/AdityaMunot/preembed/tree/main/examples).
 
 ### Compare retrieval before and after
 
 `compare` shows what preembed changes for a retriever on your own corpus. It indexes two chunk sets with a built-in BM25 (lexical, no embedder) and retrieves the top `k` per query: a baseline of fixed-size windows over the files (read by the same readers, so CSV and JSON become `key: value` text) with no cleaning or dedupe, and the chunks your configured pipeline keeps.
 
+With a `queries.jsonl` such as:
+
+```json
+{"query": "how long do recovery tokens last", "relevant": ["expire after twenty-four hours"]}
+{"query": "team plan price", "relevant": ["pricing.html"]}
+{"query": "requests per minute per API key", "relevant": ["rate-limits.md"]}
+```
+
 ```bash
-preembed compare docs/ --queries queries.jsonl --top-k 5 [--json]
+preembed compare examples/sample_corpus --queries queries.jsonl --top-k 5 --chunk-size 128 --overlap 16
 ```
 
 ```text
+3 queries (3 labeled), BM25 top-5; baseline = fixed --chunk-size windows of raw text, no clean or dedupe
+
                             baseline  preembed
-chunks                            16         3
+chunks                            10         6
 hit@5                           100%      100%
 MRR@5                           1.00      1.00
-redundant in top-5              3.33      0.00
-unique sources in top-5         1.67      1.00
+redundant in top-5              1.00      0.00
+unique sources in top-5         3.00      2.33
 ```
 
-`queries.jsonl` has one `{"query": "...", "relevant": ["..."]}` per line. A result is relevant when an entry is its source path (or ends it, such as `agents.md` for `v2/agents.md`) or appears in its text, ignoring case and whitespace. Without `relevant`, a query only counts redundancy: results whose 5-word shingle overlap with an earlier result is 80% or more. All pipeline options (`--chunk-size`, `--keep`, `--group`, ...) apply to the preembed side.
+Add `--json` for machine-readable output. Each line of `queries.jsonl` is a `{"query": "...", "relevant": ["..."]}` object. A result is relevant when an entry is its source path (or ends it, such as `agents.md` for `v2/agents.md`) or appears in its text, ignoring case and whitespace. Without `relevant`, a query only counts redundancy: results whose 5-word shingle overlap with an earlier result is 80% or more. All pipeline options (`--chunk-size`, `--keep`, `--group`, ...) apply to the preembed side.
 
 ### Docker
 
@@ -99,7 +120,7 @@ for chunk in result.scored_chunks:
 print(result.stats.duplicate_ratio)
 ```
 
-`Pipeline.stream(source, batch_size=50)` yields results batch by batch for large corpora. It removes exact, formatting-only and near duplicates across batches, as does `preembed export`, and keeps the same chunks as `run()`. Memory grows with the unique content kept: 1.57 GiB peak for a 1 GiB synthetic corpus in [our scale benchmark](benchmarks/README.md#scale-and-memory), against 2.89 GiB for `run()`; `near_duplicates=False` keeps it near flat. The stages are also available separately:
+`Pipeline.stream(source, batch_size=50)` yields results batch by batch for large corpora. It removes exact, formatting-only and near duplicates across batches, as does `preembed export`, and keeps the same chunks as `run()`. Memory grows with the unique content kept: 1,612 MiB peak RSS for a 1,024 MiB synthetic corpus in [the scale benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#scale-and-memory), against 2,958 MiB for `run()`; `near_duplicates=False` keeps it near flat. The stages are also available separately:
 
 ```python
 from preembed import chunk_text, clean_text, dedupe_chunks, score_chunks
@@ -115,7 +136,7 @@ scored = score_chunks(chunks)
 
 ## Versioned and duplicated sources
 
-When the same page exists in several places, dedupe keeps one copy. `keep` chooses which: `"first"` (input order, the default), `"newest"`, `"oldest"` (file modification time), or a function that returns a sort key, highest wins. `group` marks files as versions of one document so that only the preferred version is processed:
+When the same page exists in several places, dedupe keeps one copy. `keep` chooses which: `"first"` (input order, the default), `"newest"`, `"oldest"` (a frontmatter date such as `updated`, `lastmod`, `last_modified`, or `date`, otherwise the file modification time), or a function that returns a sort key, highest wins. `group` marks files as versions of one document so that only the preferred version is processed:
 
 ```python
 import re
@@ -134,7 +155,7 @@ result.superseded   # skipped versions -> version kept
 result.duplicates   # removed chunks: kind (exact, normalized, near_duplicate) and the copy kept
 ```
 
-On the CLI: `--keep newest` or `--keep policy.py:release`, and `--group policy.py:page`. `newest` and `oldest` prefer a frontmatter date (`updated`, `lastmod`, `last_modified`, or `date`) over the modification time. Files from a fresh git clone share nearly the same modification time, so without frontmatter dates they fall back to input order and add a warning; use a function instead. Functions can read parsed frontmatter from `DocumentInfo.frontmatter`. `FILE.py:FUNCTION` runs that file's code, so only pass files you trust.
+On the CLI: `--keep newest` or `--keep policy.py:release`, and `--group policy.py:page`. Files from a fresh git clone share nearly the same modification time, so without frontmatter dates they fall back to input order and add a warning; use a function instead. Functions can read parsed frontmatter from `DocumentInfo.frontmatter`. `FILE.py:FUNCTION` runs that file's code, so only pass files you trust.
 
 One unreadable file aborts a run by default. `Pipeline(on_error="skip")` (`--on-error skip` on the CLI) skips failing documents and adds a `skipped_failed_documents` warning; `on_error="collect"` also lists them in `result.errors` as `DocumentError(name, error_type, message)`. `stats.total_documents` counts only documents that were processed.
 
@@ -152,7 +173,7 @@ Pipeline(readers={".eml": lambda path: parse_email(path.read_bytes())}).run("inb
 | Chunks that end on sentence boundaries | `Pipeline(chunk_mode="semantic")`, `chunk_text(text, mode="semantic")`, or `--chunk-mode semantic`: paragraphs first, then sentences (skipping abbreviations like "e.g." and "Dr."), then words, packed up to `chunk_size` words; overlap repeats whole trailing sentences or paragraphs. Not combinable with a tokenizer. |
 | Remove site-specific boilerplate | `register_cleaner(r"Page \d+ of \d+")` (Rust regex, compiled once) |
 | Penalize or label content | `register_score_rule(r"(?i)cookie policy", -0.3, warning="boilerplate")` |
-| Tune near-duplicate removal | `Pipeline(near_duplicate_threshold=0.8)` or `--near-threshold 0.8` (default 0.9) removes looser copies; `Pipeline(near_duplicates=False)` or `--no-near-dupes` keeps only exact and formatting-only dedupe and cuts dedupe memory (40 MiB vs 216 MiB peak RSS streaming 100 MiB of synthetic documents) |
+| Tune near-duplicate removal | `Pipeline(near_duplicate_threshold=0.8)` or `--near-threshold 0.8` (default 0.9) removes looser copies; `Pipeline(near_duplicates=False)` or `--no-near-dupes` keeps only exact and formatting-only dedupe and cuts dedupe memory (40 MiB vs 226 MiB peak RSS streaming 100 MiB of synthetic documents) |
 | Add your own quality signal | `@register_scorer("relevance", weight=0.15)` on a `str -> float` function |
 | Tune scoring weights, length limits, or boilerplate terms | `Pipeline(score_config=ScoreConfig(length_weight=0.4, ...))` or `ScoreConfig().with_extra_boilerplate(["subscribe"])`; defaults match the built-in scores |
 | Score code, legal, or medical content | `ScoreConfig.code()`, `.legal()`, `.medical()`, or `--score-preset code\|legal\|medical`. `code` relaxes length and density for short, symbol-heavy code and flags license headers; `legal` and `medical` flag chunks with two or more disclaimer phrases ("all rights reserved", "not medical advice", ...). Adjust with `dataclasses.replace` |

@@ -24,7 +24,7 @@ uvx preembed check path/to/docs
 
 ## Command line quickstart
 
-`preembed check` runs the pipeline on a file or folder and prints a quality summary:
+`preembed check` runs the pipeline on a file or folder and prints a quality summary. `examples/sample_corpus` is a small messy corpus in the [repository](https://github.com/AdityaMunot/preembed/tree/main/examples); run from a clone, or replace it with your own folder:
 
 ```bash
 preembed check examples/sample_corpus --chunk-size 128 --overlap 16
@@ -38,7 +38,21 @@ duplicate ratio:    25.00%
 low quality:        0 (0.00%, score < 0.5)
 top warnings:       low_information_density=2
 duplicates removed: 2 exact, 0 formatting-only, 0 near (content differs)
-...
+chunk chars:        min 243, p50 724, p95 1142, max 1142
+time:               0.00s elapsed (stages: load 0.00s, clean 0.00s, chunk 0.00s, dedupe 0.00s, score 0.00s)
+
+worst chunks:
+  0.63  logs/worker.log#1  [low_information_density]
+        heartbeat ok 2026-11-25T10:19:00Z worker-1 status ok heartbeat ok 2026-11-25T...
+  0.63  logs/worker.log#0  [low_information_density]
+        2026-11-25T10:00:00Z worker-1 status ok heartbeat ok 2026-11-25T10:01:00Z wor...
+  0.83  guides/account-recovery-copy.md#1  [-]
+        and never by email. Tokens expire after twenty-four hours if they are not use...
+  0.90  web/pricing.html#0  [-]
+        Pricing Pricing The Team plan costs 12 dollars per user per month and include...
+  0.94  guides/account-recovery-copy.md#0  [-]
+        # Account Recovery Administrators can rotate recovery tokens after confirming...
+
 PASS
 ```
 
@@ -62,7 +76,7 @@ Each line has `text`, `score`, `tokens`, `warnings`, `source_document`, `chunk_i
 ```python
 from preembed import Pipeline
 
-result = Pipeline(chunk_size=512, overlap=64).run("path/to/docs")
+result = Pipeline(chunk_size=128, overlap=16).run("examples/sample_corpus")  # or your own folder
 
 for chunk in result.scored_chunks:
     print(chunk.source_document, chunk.chunk_index, chunk.score, chunk.warnings)

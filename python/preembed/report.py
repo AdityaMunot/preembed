@@ -28,7 +28,9 @@ def save_report(result, path: str) -> None:
     suffix = Path(path).suffix.lower() or ".json"
     handler = _FORMAT_HANDLERS.get(suffix)
     if handler is None:
-        raise ValueError(f"Unsupported report format: {suffix}")
+        raise ValueError(
+            f"unsupported report format '{suffix}': use .json, .md, or .html"
+        )
     handler(result, path)
 
 

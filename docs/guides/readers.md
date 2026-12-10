@@ -14,7 +14,7 @@ Folders are walked up to 8 levels deep in sorted path order. Hidden files and fo
 
 Files with any other suffix are skipped and counted in a `skipped_unsupported_files` warning.
 
-Structured records keep their column names in every chunk, so a row is never split from its header. Chunks never split a record that fits in `chunk_size`, and overlap repeats only whole records. Records larger than `chunk_size` are still split. A record line starting with ` ``` ` or `~~~` gets a leading `\` so it is not read as a code fence. Malformed CSV or JSON raises `ValueError`, handled by `on_error`. CSV/TSV files parse with the process-wide `csv.field_size_limit()`; only a file with a longer cell is parsed again with the limit raised, which is restored afterwards (other threads using the `csv` module see the raised limit meanwhile).
+Structured records keep their column names in every chunk, so a row is never split from its header. Chunks never split a record that fits in `chunk_size`, and overlap repeats only whole records. Records larger than `chunk_size` are still split, and when a single value is too long for one chunk, the chunks that continue it do not repeat its `column:` or `key.path:` label. A record line starting with ` ``` ` or `~~~` gets a leading `\` so it is not read as a code fence. Malformed CSV or JSON raises `ValueError`, handled by `on_error`. CSV/TSV files parse with the process-wide `csv.field_size_limit()`; only a file with a longer cell is parsed again with the limit raised, which is restored afterwards (other threads using the `csv` module see the raised limit meanwhile).
 
 ## Custom readers
 

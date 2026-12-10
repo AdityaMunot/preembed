@@ -6,7 +6,7 @@ Please report vulnerabilities privately through GitHub: **Security → Report a 
 
 ## Threat model
 
-preembed runs locally, inside your ingestion pipeline. It has no network access and no server.
+preembed runs locally, inside your ingestion pipeline, and has no server. Core processing needs no network access; the optional tiktoken tokenizer may download its encoding files on first use.
 
 **Untrusted:** document contents (HTML, Markdown, frontmatter, any text), file and folder names in a corpus, and the layout of a corpus folder (symlinks, hidden files, depth). Hostile documents must not crash the process with anything other than a Python exception, run code, read files outside the corpus folder, take super-linear time in the length of a document while cleaning (O(n log n) for HTML), chunking, frontmatter parsing, or scoring, or inject markup into HTML reports. Exact and normalized dedupe are linear in total chunk text.
 
@@ -21,7 +21,7 @@ Near-duplicate dedupe (on by default) is the exception: it is worst-case quadrat
 Fixed:
 
 - Folder loading followed symlinks: a corpus could include e.g. `notes.md -> ~/.ssh/id_rsa` and export it. Symlinked directories are now skipped and symlinked files are read only if they resolve inside the folder.
-- Quadratic or worse time on hostile input in the HTML cleaner: unclosed noise blocks (`<nav>`, `<aside>`, …), unclosed quoted attributes, nested `<pre>` tags, unmatched code spans, and `<!`/`<?` with no `>`. The cleaner now builds sorted indexes of tag delimiters, quotes, tags by name, and backtick runs once per document, so finding the end of a tag, a noise block, or a code span is an O(log n) lookup and cleaning is O(n log n). Nested `<pre>` blocks get one fence sized over the whole outer block.
+- Quadratic or worse time on hostile input in the HTML cleaner: unclosed noise blocks (`<nav>`, `<aside>`, and similar), unclosed quoted attributes, nested `<pre>` tags, unmatched code spans, and `<!`/`<?` with no `>`. The cleaner now builds sorted indexes of tag delimiters, quotes, tags by name, and backtick runs once per document, so finding the end of a tag, a noise block, or a code span is an O(log n) lookup and cleaning is O(n log n). Nested `<pre>` blocks get one fence sized over the whole outer block.
 - In frontmatter: a cubic backtracking regex for TOML table headers and a quadratic escape check on long quoted lines.
 - Lone surrogates in a Python `str` made `clean_text`/`chunk_text` raise; they are now replaced with U+FFFD before reaching Rust.
 - Markdown reports used a fixed ```` ``` ```` fence, so chunk text containing backticks could break out of its code block.

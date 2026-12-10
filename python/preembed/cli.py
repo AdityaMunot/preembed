@@ -180,8 +180,9 @@ def _add_pipeline_args(parser: argparse.ArgumentParser, source: bool = True) -> 
         metavar="POLICY",
         default=None,
         help=(
-            "which copy dedupe keeps: first (input order), newest or oldest (file "
-            "modification time), or a custom function as FILE.py:FUNCTION or "
+            "which copy dedupe keeps: first (input order), newest or oldest "
+            "(frontmatter date: updated, lastmod, last_modified, or date; otherwise "
+            "file modification time), or a custom function as FILE.py:FUNCTION or "
             "MODULE:FUNCTION that takes a preembed.DocumentInfo and returns a "
             "sort key, highest kept; FILE.py is executed (default: first)"
         ),

@@ -1,16 +1,16 @@
 # API stability
 
-preembed's public API is the names in `preembed.__all__`, the names in the `__all__` of the adapter modules `preembed.integrations.langchain` and `preembed.integrations.llamaindex` and of `preembed.progress` (listed below), and the `preembed` CLI (`check`, `export`, their flags and exit codes; `--config` and `config dump` are experimental). Anything starting with `_`, and every other module (including `preembed.pipeline`, `preembed.text`, `preembed.types`, and `preembed.integrations._common`), is internal and can change in any release; import public names from the package root or the adapter modules.
+preembed's public API is the names in `preembed.__all__`, the names in the `__all__` of the adapter modules `preembed.integrations.langchain` and `preembed.integrations.llamaindex` and of `preembed.progress` (listed below), and the `preembed` CLI (`check`, `export`, their flags and exit codes; `--config`, `config dump`, and `compare` are experimental). Anything starting with `_`, and every other module (including `preembed.pipeline`, `preembed.text`, `preembed.types`, and `preembed.integrations._common`), is internal and can change in any release; import public names from the package root or the adapter modules.
 
 ## Public names
 
 **Stable** names keep their signatures and meaning across minor releases; changes follow the deprecation policy below. **Experimental** names are new and may still change in a minor release without a deprecation period; the change is listed in the changelog.
 
-`tests/test_api_stability.py` checks that these tables match `preembed.__all__` and the adapter modules' `__all__`, so a new public name must be added here.
+`tests/test_api_stability.py` checks that these tables match `preembed.__all__` and the `__all__` of the adapter modules and `preembed.progress`, so a new public name must be added here.
 
 | Name | Status | Since | Notes |
 |---|---|---|---|
-| `Pipeline` | stable | 0.1.0 | `run()`, `stream()`, and the `clean`, `chunk_size`, `overlap`, `dedupe`, `score`, `tokenizer` fields. The `keep`, `group`, `on_error`, `score_config`, `frontmatter`, `max_workers`, `near_duplicate_threshold`, and `near_duplicates` fields and the `to_config()`, `from_config()`, `save_config()`, `arun()`, and `astream()` methods are experimental. |
+| `Pipeline` | stable | 0.1.0 | `run()`, `stream()`, and the `clean`, `chunk_size`, `overlap`, `dedupe`, `score`, `tokenizer` fields. The `keep`, `group`, `on_error`, `score_config`, `frontmatter`, `chunk_mode`, `readers`, `max_workers`, `near_duplicate_threshold`, and `near_duplicates` fields and the `to_config()`, `from_config()`, `save_config()`, `arun()`, and `astream()` methods are experimental. |
 | `PipelineResult` | stable | 0.1.0 | `duplicates`, `superseded`, `errors`, and `metrics` are experimental. |
 | `PipelineStats` | stable | 0.1.0 | |
 | `PipelineMetrics` | experimental | Unreleased | Per-stage timings and chunk size distribution. |
@@ -22,7 +22,7 @@ preembed's public API is the names in `preembed.__all__`, the names in the `__al
 | `Scorer` | stable | 0.1.0 | |
 | `OffsetTokenizer` | stable | 0.3.0 | |
 | `clean_text` | stable | 0.1.0 | |
-| `chunk_text` | stable | 0.1.0 | |
+| `chunk_text` | stable | 0.1.0 | `mode="semantic"` is experimental. |
 | `chunk_spans` | stable | 0.2.0 | |
 | `dedupe_chunks` | stable | 0.1.0 | |
 | `score_chunks` | stable | 0.1.0 | `config=` is experimental. |
