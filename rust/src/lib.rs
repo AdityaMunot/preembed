@@ -9,7 +9,7 @@ pub mod score;
 use error::PreembedError;
 use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyList, PyString};
 
 #[pyfunction]
 fn normalize_whitespace(py: Python<'_>, text: &str) -> String {
@@ -151,63 +151,79 @@ fn dedupe_chunks(
             },
         )
     });
+    // Every chunk is retained or removed exactly once: build each Python string once and share
+    // it between the lists, groups and metadata.
+    let strings: Vec<Bound<'_, PyString>> = chunks
+        .iter()
+        .map(|chunk| PyString::new(py, chunk))
+        .collect();
     let output = PyDict::new(py);
 
-    output.set_item("retained_chunks", result.retained_chunks)?;
-    output.set_item("retained_indices", result.retained_indices)?;
-    output.set_item("removed_chunks", result.removed_chunks)?;
-    output.set_item("duplicate_count", result.duplicate_count)?;
-    output.set_item("duplicate_ratio", result.duplicate_ratio)?;
     output.set_item(
-        "duplicate_groups",
-        duplicate_groups_to_py(py, result.duplicate_groups)?,
+        "retained_chunks",
+        PyList::new(py, result.retained_indices.iter().map(|&i| &strings[i]))?,
     )?;
+    output.set_item("retained_indices", &result.retained_indices)?;
     output.set_item(
-        "duplicate_metadata",
-        duplicate_metadata_to_py(py, result.duplicate_metadata)?,
+        "removed_chunks",
+        PyList::new(py, result.duplicates.iter().map(|m| &strings[m.index]))?,
     )?;
+    let duplicate_count = result.duplicates.len();
+    output.set_item("duplicate_count", duplicate_count)?;
+    let duplicate_ratio = if chunks.is_empty() {
+        0.0
+    } else {
+        duplicate_count as f64 / chunks.len() as f64
+    };
+    output.set_item("duplicate_ratio", duplicate_ratio)?;
 
-    Ok(output.into_any().unbind())
-}
-
-fn duplicate_groups_to_py(
-    py: Python<'_>,
-    groups: Vec<dedupe::DuplicateGroup>,
-) -> PyResult<Py<PyAny>> {
-    let output = PyList::empty(py);
-
-    for group in groups {
+    let groups = PyList::empty(py);
+    for group in &result.duplicate_groups {
         let item = PyDict::new(py);
         item.set_item("retained_index", group.retained_index)?;
-        item.set_item("retained_chunk", group.retained_chunk)?;
-        item.set_item(
-            "duplicates",
-            duplicate_metadata_to_py(py, group.duplicates)?,
-        )?;
-        output.append(item)?;
+        item.set_item("retained_chunk", &strings[group.retained_index])?;
+        let duplicates = group
+            .duplicates
+            .iter()
+            .map(|&position| duplicate_to_py(py, &strings, &result.duplicates[position]));
+        item.set_item("duplicates", collect_list(py, duplicates)?)?;
+        groups.append(item)?;
     }
+    output.set_item("duplicate_groups", groups)?;
+    let metadata = result
+        .duplicates
+        .iter()
+        .map(|duplicate| duplicate_to_py(py, &strings, duplicate));
+    output.set_item("duplicate_metadata", collect_list(py, metadata)?)?;
 
     Ok(output.into_any().unbind())
 }
 
-fn duplicate_metadata_to_py(
-    py: Python<'_>,
-    metadata: Vec<dedupe::DuplicateMetadata>,
-) -> PyResult<Py<PyAny>> {
+fn collect_list<'py>(
+    py: Python<'py>,
+    items: impl Iterator<Item = PyResult<Bound<'py, PyDict>>>,
+) -> PyResult<Bound<'py, PyList>> {
     let output = PyList::empty(py);
-
-    for duplicate in metadata {
-        let item = PyDict::new(py);
-        item.set_item("index", duplicate.index)?;
-        item.set_item("chunk", duplicate.chunk)?;
-        item.set_item("retained_index", duplicate.retained_index)?;
-        item.set_item("retained_chunk", duplicate.retained_chunk)?;
-        item.set_item("kind", duplicate.kind)?;
-        item.set_item("similarity", duplicate.similarity)?;
-        output.append(item)?;
+    for item in items {
+        output.append(item?)?;
     }
+    Ok(output)
+}
 
-    Ok(output.into_any().unbind())
+/// A fresh dict per call, so the group and metadata entries stay independent objects.
+fn duplicate_to_py<'py>(
+    py: Python<'py>,
+    strings: &[Bound<'py, PyString>],
+    duplicate: &dedupe::DuplicateMetadata,
+) -> PyResult<Bound<'py, PyDict>> {
+    let item = PyDict::new(py);
+    item.set_item("index", duplicate.index)?;
+    item.set_item("chunk", &strings[duplicate.index])?;
+    item.set_item("retained_index", duplicate.retained_index)?;
+    item.set_item("retained_chunk", &strings[duplicate.retained_index])?;
+    item.set_item("kind", duplicate.kind)?;
+    item.set_item("similarity", duplicate.similarity)?;
+    Ok(item)
 }
 
 /// Scoring parameters as passed from Python (a dict keyed by `ScoreConfig` field names).
@@ -504,9 +520,9 @@ mod tests {
         let chunks = vec!["Hello   world".to_string(), "hello world".to_string()];
         let result = dedupe::dedupe_chunks(&chunks, 0.9);
 
-        assert_eq!(result.retained_chunks, vec!["Hello   world".to_string()]);
-        assert_eq!(result.duplicate_count, 1);
-        assert_eq!(result.duplicate_metadata[0].kind, "normalized");
+        assert_eq!(result.retained_indices, vec![0]);
+        assert_eq!(result.duplicates.len(), 1);
+        assert_eq!(result.duplicates[0].kind, "normalized");
     }
 
     #[test]
@@ -522,8 +538,8 @@ mod tests {
             },
         );
 
-        assert_eq!(result.retained_chunks, chunks);
-        assert_eq!(result.duplicate_count, 0);
+        assert_eq!(result.retained_indices, vec![0, 1]);
+        assert!(result.duplicates.is_empty());
     }
 
     #[test]
@@ -551,9 +567,9 @@ mod tests {
             },
         );
 
-        assert_eq!(permissive.retained_chunks, vec![chunks[0].clone()]);
-        assert_eq!(permissive.duplicate_metadata[0].kind, "near_duplicate");
-        assert_eq!(strict.retained_chunks, chunks);
+        assert_eq!(permissive.retained_indices, vec![0]);
+        assert_eq!(permissive.duplicates[0].kind, "near_duplicate");
+        assert_eq!(strict.retained_indices, vec![0, 1]);
     }
 
     #[test]
@@ -657,15 +673,13 @@ mod proptest_fuzz {
         #[test]
         fn dedupe_never_adds(chunks in proptest::collection::vec("\\PC{1,200}", 0..30)) {
             let result = dedupe::dedupe_chunks_with_config(&chunks, dedupe::DedupeConfig::default());
-            prop_assert!(result.retained_chunks.len() <= chunks.len());
+            prop_assert!(result.retained_indices.len() <= chunks.len());
         }
 
         #[test]
         fn dedupe_retained_subset(chunks in proptest::collection::vec("\\PC{1,200}", 1..30)) {
             let result = dedupe::dedupe_chunks_with_config(&chunks, dedupe::DedupeConfig::default());
-            for r in &result.retained_chunks {
-                prop_assert!(chunks.contains(r));
-            }
+            prop_assert!(result.retained_indices.iter().all(|&i| i < chunks.len()));
         }
 
         #[test]
