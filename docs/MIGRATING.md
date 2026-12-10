@@ -59,24 +59,51 @@ result.save_report("report.html")
 
 No code changes are needed.
 
-## 0.4 to Unreleased
+## 0.4 to 0.5
 
-**Re-index if your Markdown has frontmatter, or if you use `stream()` / `preembed export`.**
+**Re-index** if your corpus has Markdown frontmatter, CSV, TSV, or JSON files, or if you stream (`stream()` / `preembed export`). Re-score (or re-apply `min_score` gates) everywhere, since some scores change.
 
-- Changed default: leading YAML (`---`) or TOML (`+++`) frontmatter is replaced by its `title`, `description`, and `summary` values as plain text before cleaning (`Pipeline(frontmatter="text")`), so chunks no longer start with metadata syntax. `frontmatter="strip"` drops the block entirely. Offsets still index the cleaned text.
-- `Pipeline.stream()` and `preembed export` remove near duplicates across batches, keeping exactly the chunks `run()` keeps, so they can return fewer chunks than in 0.4.
-- `keep="newest"` / `"oldest"` rank documents by frontmatter dates (`updated`, `lastmod`, `last_modified`, `date`) before file modification time, so the copy kept can change.
+### Output changes
+
+- **Frontmatter is replaced by text by default.** A leading YAML (`---`) or TOML (`+++`) block becomes its `title`, `description`, and `summary` values as plain paragraphs (`Pipeline(frontmatter="text")`); other keys such as `abstract` or `excerpt` are dropped. Chunk text and offsets change for every file with frontmatter. `frontmatter="strip"` drops the block entirely; `frontmatter="keep"` (`--frontmatter keep`) restores 0.4 output:
+
+    ```python
+    # 0.4
+    result = Pipeline().run("docs/")
+
+    # 0.5, same chunks as 0.4
+    result = Pipeline(frontmatter="keep").run("docs/")
+    ```
+
+- **CSV, TSV, and JSON are read as records.** CSV and TSV rows become one paragraph of `column: value` lines each; JSON becomes `key.path[0]: value` lines with one paragraph per top-level array item. Chunks of these files change completely, and malformed files now raise `ValueError` (handled by `on_error`). To read them as plain text as in 0.4:
+
+    ```python
+    # 0.5, 0.4-style plain text for data files
+    plain = lambda path: path.read_text(encoding="utf-8")
+    result = Pipeline(readers={".csv": plain, ".tsv": plain, ".json": plain}).run("data/")
+    ```
+
+- **`stream()` and `preembed export` dedupe across batches.** Exact, formatting-only, and near duplicates of chunks from earlier batches are removed, so a stream keeps exactly the chunks `run()` keeps, which can be fewer than in 0.4. `duplicate_likelihood` is also flagged for chunks repeating an earlier batch. Memory now grows with the unique content kept; `near_duplicates=False` (`--no-near-dupes`) keeps it near flat.
+- **Scores change for some chunks.** Boilerplate terms match whole words only (`home` no longer matches "homework"), and a heading needs its `#` marker at the start of a line (`issue # 5` is not a heading). Re-check any `min_score` or `--min-score` threshold you tuned on 0.4 scores.
+- **`keep="newest"` / `"oldest"` prefer frontmatter dates** (`updated`, `lastmod`, `last_modified`, `date`) over file modification time, so the copy kept can change.
 - The HTML report is a standalone dashboard and lists at most 200 chunks; JSON and Markdown reports are unchanged.
-- New, with defaults that keep 0.4 behavior: `Pipeline(on_error="raise")` / `--on-error`, `PipelineResult.errors` and `DocumentError`, `ScoreConfig` (with `code()`, `legal()`, `medical()` presets and `--score-preset`) via `score_chunks(config=...)` and `Pipeline(score_config=...)`, `Chunk.code_language` and `ChunkMetadata.code_language`.
 
-To keep frontmatter in chunk text as before:
+### New options and behavior to know
 
-```python
-# 0.4
-result = Pipeline().run("docs/")
+- `Pipeline(near_duplicate_threshold=...)` / `--near-threshold` (new) accepts values in (0, 1] and raises `ValueError` for `0`, while `dedupe_chunks` and the LangChain and LlamaIndex filters still accept [0, 1]. Copy a threshold of `0` from those into a `Pipeline` config and it fails. The default 0.9 is the 0.4 behavior.
+- `PipelineResult.metrics.wall_seconds` is the elapsed time of a run or streamed batch. The per-stage seconds are summed across threads with `max_workers`, so their sum can exceed the elapsed time: use `wall_seconds` for timing.
 
-# Unreleased
-result = Pipeline(frontmatter="keep").run("docs/")
-```
+    ```python
+    result = Pipeline(max_workers=4).run("docs/")
+    elapsed = result.metrics.wall_seconds  # not the sum of stage seconds
+    ```
 
-On the CLI, pass `--frontmatter keep`.
+- `on_error` defaults to `"raise"`, as in 0.4. `"skip"` (`--on-error skip`) skips failing documents with a `skipped_failed_documents` warning but leaves `PipelineResult.errors` empty; use `"collect"` to get each failure as a `DocumentError`. With either, `stats.total_documents` counts only the documents actually processed.
+
+    ```python
+    result = Pipeline(on_error="collect").run("docs/")
+    for error in result.errors:
+        print(error.name, error.message)
+    ```
+
+- Also new, with defaults that keep 0.4 behavior: `ScoreConfig` (with `code()`, `legal()`, `medical()` presets and `--score-preset`), `Chunk.code_language` and `ChunkMetadata.code_language`, `Pipeline(readers=...)`, `chunk_mode="semantic"`, `max_workers`, `arun()` / `astream()`, and config files (`to_config()`, `from_config()`, `--config`).

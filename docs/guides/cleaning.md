@@ -2,7 +2,7 @@
 
 `Pipeline` cleans every document before chunking (`Pipeline(clean=False)` or `--no-clean` skips it). Cleaning:
 
-- removes a leading YAML (`---`) or TOML (`+++`) frontmatter block (see [Frontmatter](#frontmatter));
+- replaces a leading YAML (`---`) or TOML (`+++`) frontmatter block with its `title`, `description`, and `summary` values as plain text, dropping other keys such as `abstract` or `excerpt` (see [Frontmatter](#frontmatter));
 - strips HTML tags, and drops `script`, `style`, `nav`, `footer`, `noscript`, `template`, and `svg` blocks entirely;
 - drops elements whose class, id, or role mark them as cookie banners, newsletters, share or related links, or sidebars (`<aside>` unless it is a note or warning);
 - keeps text that only looks like a tag (`a<b`, `List<T>`) and markdown code;
