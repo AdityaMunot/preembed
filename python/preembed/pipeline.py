@@ -28,12 +28,18 @@ from collections.abc import (
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass, field, fields
 from functools import partial
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Protocol, cast
 
 from . import preembed_core as _core
 from ._config import VERSION_KEY, load_function, read_config, write_config
-from .frontmatter import HEAD_BYTES, frontmatter_time, split_frontmatter
+from .frontmatter import (
+    HEAD_CHARS,
+    MAX_HEADER_CHARS,
+    frontmatter_is_open,
+    frontmatter_time,
+    split_frontmatter,
+)
 from .readers import (
     DEFAULT_READERS,
     RECORD_READERS,
@@ -48,6 +54,7 @@ from .text import (
     _native_text_call,
     _score,
     _token_count,
+    _validate_threshold,
     chunk_spans,
     clean_text,
 )
@@ -287,6 +294,7 @@ class Pipeline:
             ranks = [ranks[i] for i in selected]
         all_chunks: list[str] = []
         all_metadata: list[ChunkMetadata] = []
+        # Each chunk's document, only needed to order chunks by keep rank.
         chunk_document: list[int] = []
         failures: list[DocumentError] = []
 
@@ -301,7 +309,8 @@ class Pipeline:
                 report("clean", doc_index + 1, len(documents), doc_index + 1)
                 all_chunks.extend(chunks)
                 all_metadata.extend(metadata)
-                chunk_document.extend([doc_index] * len(chunks))
+                if ranks is not None:
+                    chunk_document.extend([doc_index] * len(chunks))
 
         produced_count = len(all_chunks)
         duplicate_ratio = 0.0
@@ -309,21 +318,28 @@ class Pipeline:
         if self.dedupe:
             report("dedupe", 0, 1, len(documents))
             started = time.perf_counter()
-            # Dedupe keeps the earliest copy, so feed preferred documents first and
-            # restore input order afterwards.
-            order = list(range(len(all_chunks)))
-            if ranks is not None:
-                order.sort(key=lambda i: ranks[chunk_document[i]])
+            # Dedupe keeps the earliest copy, so with a keep policy feed preferred
+            # documents first and restore input order afterwards.
+            order: Sequence[int]
+            if ranks is None:
+                order = range(len(all_chunks))
+                ordered_chunks = all_chunks
+            else:
+                document_ranks = ranks
+                order = sorted(
+                    range(len(all_chunks)),
+                    key=lambda i: document_ranks[chunk_document[i]],
+                )
+                ordered_chunks = [all_chunks[i] for i in order]
+            chunk_document = []
             # The index returns only ids, unlike dedupe_chunks, which also copies every
             # chunk's text back to Python (several times the corpus at peak).
             dedupe_index = self._dedupe_index()
             matches = _native_call(
-                dedupe_index.add,
-                [all_chunks[i] for i in order],
-                context="dedupe_chunks",
+                dedupe_index.add, ordered_chunks, context="dedupe_chunks"
             )
             # Free the native index before scoring; it can outweigh the chunks.
-            del dedupe_index
+            del dedupe_index, ordered_chunks
             # Input position of each retained chunk, indexed by its retained id.
             retained: list[int] = []
             for position, match in zip(order, matches):
@@ -341,9 +357,13 @@ class Pipeline:
                 )
             if all_chunks:
                 duplicate_ratio = len(duplicates) / len(all_chunks)
-            kept = sorted(retained)
-            all_metadata = [all_metadata[i] for i in kept]
-            all_chunks = [all_chunks[i] for i in kept]
+            # Input order: retained ids follow `order`, which only a keep policy changes.
+            kept = retained if ranks is None else sorted(retained)
+            if duplicates:
+                all_metadata = [all_metadata[i] for i in kept]
+                all_chunks = [all_chunks[i] for i in kept]
+            # Release dedupe temporaries (one entry per chunk) before scoring.
+            del order, matches, retained, kept
             metrics.dedupe_seconds = time.perf_counter() - started
             _log_duplicates(duplicates)
 
@@ -442,7 +462,7 @@ class Pipeline:
             raise FileNotFoundError(f"source path does not exist: {source}")
         skipped: Counter[str] = Counter()
         if path.is_file():
-            file_list = [(path, path.name)]
+            file_list = [(str(path), path.name)]
         elif path.is_dir():
             file_list, skipped = _list_documents(path, readers)
         else:
@@ -456,7 +476,7 @@ class Pipeline:
         ranks, pending_superseded, selected = self._apply_keep(
             len(file_list),
             lambda: [
-                _file_info(name, file, self._needs_frontmatter(), readers)
+                _file_info(name, Path(file), self._needs_frontmatter(), readers)
                 for file, name in file_list
             ],
             pending_warnings,
@@ -505,7 +525,7 @@ class Pipeline:
             jobs = [
                 (
                     name,
-                    partial(_read_file, file, readers),
+                    partial(_read_path, file, readers),
                     _file_size(file) if executor is not None else 0,
                 )
                 for file, name in batch_files
@@ -583,14 +603,11 @@ class Pipeline:
                 )
                 finished = True
             _finish_metrics(metrics, batch_chunks, produced_count)
-            metrics.wall_seconds = time.perf_counter() - clock
-            _log_finished("batch_finished", metrics)
             low_quality_count = sum(
                 1 for c in scored_chunks if c.score is not None and c.score < 0.5
             )
             average_chunk_size = _average_words(batch_chunks, words)
-
-            yield PipelineResult(
+            result = PipelineResult(
                 chunks=batch_chunks,
                 scored_chunks=scored_chunks,
                 stats=PipelineStats(
@@ -607,6 +624,11 @@ class Pipeline:
                 errors=batch_failures if self.on_error == "collect" else [],
                 metrics=metrics,
             )
+            # Taken last, so the batch's stats and result count in its wall time.
+            metrics.wall_seconds = time.perf_counter() - clock
+            _log_finished("batch_finished", metrics)
+            yield result
+            del result
             _add_metrics(totals, metrics)
             metrics = PipelineMetrics()
             clock = time.perf_counter()
@@ -665,7 +687,10 @@ class Pipeline:
     ) -> AsyncIterator[PipelineResult]:
         """Like ``stream()``, computing each batch in a worker thread.
 
-        ``progress`` is called from that worker thread.
+        ``progress`` is called from that worker thread. To stop early, close the
+        iterator (``async with contextlib.aclosing(pipeline.astream(...)) as batches:``
+        or ``await batches.aclose()``) so the stream shuts down at once; after a bare
+        ``break`` that is left to garbage collection.
         """
         results = cast(
             Generator[PipelineResult, None, None],
@@ -907,13 +932,7 @@ class Pipeline:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int):
                 raise TypeError(f"{name} must be an integer")
-        threshold = self.near_duplicate_threshold
-        if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
-            raise TypeError("near_duplicate_threshold must be a number")
-        if not 0 < threshold <= 1:
-            raise ValueError(
-                f"near_duplicate_threshold must be in (0, 1], got {threshold!r}"
-            )
+        _validate_threshold(self.near_duplicate_threshold)
         if self.chunk_size <= 0:
             raise ValueError("chunk_size must be greater than 0")
         if self.overlap < 0:
@@ -1133,13 +1152,14 @@ class _Document:
     name: str
     # None for files; read on demand so superseded versions are never loaded.
     text: str | None = None
-    path: Path | None = None
+    # A str, not a Path: a folder run holds one per file, and Path objects are larger.
+    path: str | None = None
 
     def read(self, readers: Mapping[str, Reader]) -> tuple[str, bool]:
         if self.text is not None:
             return self.text, False
         assert self.path is not None
-        return _read_file(self.path, readers)
+        return _read_path(self.path, readers)
 
     def info(
         self, readers: Mapping[str, Reader], with_frontmatter: bool = True
@@ -1147,7 +1167,7 @@ class _Document:
         if self.path is None:
             values = split_frontmatter(self.text or "")[0] if with_frontmatter else {}
             return DocumentInfo(name=self.name, frontmatter=values)
-        return _file_info(self.name, self.path, with_frontmatter, readers)
+        return _file_info(self.name, Path(self.path), with_frontmatter, readers)
 
     def size(self) -> int:
         return len(self.text) if self.text is not None else _file_size(self.path)
@@ -1173,15 +1193,31 @@ def _file_info(
 
 
 def _read_frontmatter(path: Path) -> dict[str, Any]:
-    # Reads only the file head so superseded versions are never loaded in full.
+    """Frontmatter values of a file, reading only as far as its header goes, so
+    superseded versions are never loaded in full."""
     try:
-        with path.open("rb") as handle:
-            head = handle.read(HEAD_BYTES)
+        # Text mode translates \r\n and \r like read_text, so ranking parses the same
+        # header the document read does.
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            head = handle.read(HEAD_CHARS)
+            # An open block is read on to its closing delimiter, up to a cap.
+            while frontmatter_is_open(head):
+                if len(head) >= MAX_HEADER_CHARS:
+                    warnings.warn(
+                        f"frontmatter of {path} is not closed within "
+                        f"{MAX_HEADER_CHARS} characters; ranking ignores it",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                    return {}
+                more = handle.read(min(len(head), MAX_HEADER_CHARS - len(head)))
+                if not more:
+                    break
+                head += more
     except OSError:
         return {}
-    text = head.decode("utf-8", errors="replace")
-    # A block that does not close within the head yields no values, like the full parser.
-    return split_frontmatter(text)[0]
+    # A block that never closes yields no values, like the full parser.
+    return split_frontmatter(head)[0]
 
 
 def _effective_time(
@@ -1205,7 +1241,7 @@ def _load_documents(
         exists = False
 
     if exists and path.is_file():
-        return [_Document(name=path.name, path=path)], Counter()
+        return [_Document(name=path.name, path=str(path))], Counter()
 
     if exists and path.is_dir():
         files, skipped = _list_documents(path, readers)
@@ -1221,25 +1257,20 @@ def _reject_unknown(data: Mapping[str, Any], cls: type, what: str) -> None:
         raise ValueError(f"unknown {what} keys: {', '.join(unknown)}")
 
 
-def _list_folder(
-    root: Path, readers: Mapping[str, Reader] | None = None
-) -> tuple[list[Path], Counter[str]]:
-    """Supported files under root, plus a count of skipped files by suffix."""
-    files, skipped = _list_documents(root, readers)
-    return [file for file, _ in files], skipped
-
-
 def _list_documents(
     root: Path, readers: Mapping[str, Reader] | None = None
-) -> tuple[list[tuple[Path, str]], Counter[str]]:
-    """Supported files under root with their root-relative POSIX names, in path
-    order, plus a count of skipped files by suffix."""
+) -> tuple[list[tuple[str, str]], Counter[str]]:
+    """Supported files under root as ``(path, root-relative POSIX name)``, in path
+    order, plus a count of skipped files by suffix.
+
+    Paths are strings: a large folder holds one per file, and Path objects are several
+    times larger. Build a Path only to read a file."""
     if readers is None:
         readers = DEFAULT_READERS
-    files: list[tuple[Path, str]] = []
+    files: list[tuple[str, str]] = []
     skipped: Counter[str] = Counter()
     for file, name in _iter_files(root, max_depth=_MAX_FOLDER_DEPTH):
-        suffix = file.suffix.lower()
+        suffix = PurePath(name).suffix.lower()
         if suffix in readers:
             files.append((file, name))
         else:
@@ -1255,7 +1286,7 @@ def _list_documents(
     return files, skipped
 
 
-def _file_size(path: Path | None) -> int:
+def _file_size(path: str | Path | None) -> int:
     # Only a hint for grouping documents into jobs; a failing stat fails the read.
     try:
         return os.stat(path).st_size if path is not None else 0
@@ -1424,7 +1455,7 @@ def _failed_warning(failures: list[DocumentError]) -> str:
     return f"skipped_failed_documents: {len(failures)} ({examples}{more})"
 
 
-def _iter_files(root: Path, *, max_depth: int) -> Iterator[tuple[Path, str]]:
+def _iter_files(root: Path, *, max_depth: int) -> Iterator[tuple[str, str]]:
     """``(path, root-relative POSIX name)`` of each file under root, unordered."""
     # Bounded DFS that skips hidden files/dirs to avoid scanning caches and dotfolders.
     # Symlinked directories are not followed (no loops or escapes), and symlinked files
@@ -1460,7 +1491,7 @@ def _iter_files(root: Path, *, max_depth: int) -> Iterator[tuple[Path, str]]:
                 if depth < max_depth:
                     stack.append((entry.path, f"{prefix}{entry.name}/", depth + 1))
             elif is_file:
-                yield Path(entry.path), prefix + entry.name
+                yield entry.path, prefix + entry.name
 
 
 def _log_skipped_symlink(link: Path) -> None:
@@ -1483,6 +1514,10 @@ def _inside(path: Path, real_root: Path) -> bool:
         return path.resolve().is_relative_to(real_root)
     except (OSError, RuntimeError):
         return False
+
+
+def _read_path(path: str, readers: Mapping[str, Reader]) -> tuple[str, bool]:
+    return _read_file(Path(path), readers)
 
 
 def _read_file(path: Path, readers: Mapping[str, Reader]) -> tuple[str, bool]:

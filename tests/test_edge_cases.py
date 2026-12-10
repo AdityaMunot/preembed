@@ -97,10 +97,21 @@ def test_clean_text_handles_zero_width_characters():
     assert "hello" in cleaned and "world" in cleaned
 
 
-def test_dedupe_threshold_zero_collapses_overlapping_chunks():
-    chunks = ["alpha beta gamma delta", "alpha beta gamma omega"]
-    result = dedupe_chunks(chunks, near_duplicate_threshold=0.0, return_stats=True)
-    assert len(result.retained_chunks) == 1
+@pytest.mark.parametrize(
+    "threshold, error",
+    [
+        # 0 never meant "everything": pairs with Jaccard 0 were never compared.
+        (0, ValueError),
+        (0.0, ValueError),
+        (-0.1, ValueError),
+        (float("nan"), ValueError),
+        (True, TypeError),
+        ("0.5", TypeError),
+    ],
+)
+def test_dedupe_chunks_threshold_must_be_a_number_in_zero_one(threshold, error):
+    with pytest.raises(error, match="near_duplicate_threshold"):
+        dedupe_chunks(["a", "b"], near_duplicate_threshold=threshold)
 
 
 def test_dedupe_threshold_one_keeps_distinct():

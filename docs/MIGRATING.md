@@ -85,12 +85,12 @@ No code changes are needed.
 
 - **`stream()` and `preembed export` dedupe across batches.** Exact, formatting-only, and near duplicates of chunks from earlier batches are removed, so a stream keeps exactly the chunks `run()` keeps, which can be fewer than in 0.4. `duplicate_likelihood` is also flagged for chunks repeating an earlier batch. Memory now grows with the unique content kept; `near_duplicates=False` (`--no-near-dupes`) keeps it near flat.
 - **Scores change for some chunks.** Boilerplate terms match whole words only (`home` no longer matches "homework"), and a heading needs its `#` marker at the start of a line (`issue # 5` is not a heading). Re-check any `min_score` or `--min-score` threshold you tuned on 0.4 scores.
-- **`keep="newest"` / `"oldest"` prefer frontmatter dates** (`updated`, `lastmod`, `last_modified`, `date`) over file modification time, so the copy kept can change.
+- **`keep="newest"` / `"oldest"` prefer frontmatter dates** (`updated`, `lastmod`, `last_modified`, `date`) over file modification time, so the copy kept can change. Ranking reads the whole frontmatter block, up to 1 MiB (a longer one is ignored with a `UserWarning`).
 - The HTML report is a standalone dashboard and lists at most 200 chunks; JSON and Markdown reports are unchanged.
 
 ### New options and behavior to know
 
-- `Pipeline(near_duplicate_threshold=...)` / `--near-threshold` (new) accepts values in (0, 1] and raises `ValueError` for `0`, while `dedupe_chunks` and the LangChain and LlamaIndex filters still accept [0, 1]. Copy a threshold of `0` from those into a `Pipeline` config and it fails. The default 0.9 is the 0.4 behavior.
+- `near_duplicate_threshold` must be a number in (0, 1] everywhere: `Pipeline` / `--near-threshold` (new), `dedupe_chunks`, and the LangChain and LlamaIndex filters. `dedupe_chunks` and the filters accepted `0` in 0.4; it now raises `ValueError` (as does NaN), and booleans or strings such as `"0.5"` raise `TypeError`. `0` never removed everything, since chunks sharing no shingle were never compared; use a small positive value instead. The default 0.9 is the 0.4 behavior.
 - `PipelineResult.metrics.wall_seconds` is the elapsed time of a run or streamed batch. The per-stage seconds are summed across threads with `max_workers`, so their sum can exceed the elapsed time: use `wall_seconds` for timing.
 
     ```python

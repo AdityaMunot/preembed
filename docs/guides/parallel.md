@@ -59,5 +59,6 @@ asyncio.run(main())
 ```
 
 - `astream()` computes each batch in a worker thread and yields it to the event loop.
+- To stop an `astream()` early, close it so its thread pool shuts down right away: wrap it in `contextlib.aclosing()` (`async with aclosing(pipeline.astream("docs/")) as batches:`) or `await batches.aclose()`. A bare `break` leaves cleanup to garbage collection.
 - A `progress` callback passed to `arun()` or `astream()` is called from the worker thread, not the event loop thread. To update loop-bound state from it, use `loop.call_soon_threadsafe`.
 - `max_workers` combines with both: the worker thread then uses its own thread pool for documents.

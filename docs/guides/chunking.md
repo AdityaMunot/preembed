@@ -12,6 +12,8 @@ There are three ways to measure `chunk_size`:
 | `semantic` | words, split at paragraph then sentence boundaries | `Pipeline(chunk_mode="semantic")`, `chunk_text(text, mode="semantic")` | `--chunk-mode semantic` |
 | token | tokens of your tokenizer | `Pipeline(tokenizer=...)`, `chunk_text(text, mode="token", tokenizer=...)` | `--tokenizer tiktoken:cl100k_base` |
 
+Word and semantic modes split on whitespace, so text written without spaces (Chinese, Japanese, Thai) counts as one "word" per run of characters. Such a run is never cut, so chunks can be far larger than `chunk_size`. Until a character-based mode exists, use token mode for this text.
+
 ## Word mode
 
 Packs words up to `chunk_size`, preferring structural boundaries. A paragraph larger than the budget is cut between words, which can split a sentence.

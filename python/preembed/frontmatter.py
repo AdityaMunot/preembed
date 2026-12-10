@@ -6,8 +6,10 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-# Frontmatter lives at the top of a file, so ranking only needs this much of it.
-HEAD_BYTES = 8192
+# Frontmatter lives at the top of a file, so ranking reads this much of it first, then
+# more only while a block is open, up to MAX_HEADER_CHARS.
+HEAD_CHARS = 8192
+MAX_HEADER_CHARS = 1 << 20
 # Checked in order; the first key holding a parseable date wins.
 DATE_KEYS = ("updated", "lastmod", "last_modified", "date")
 
@@ -60,6 +62,30 @@ def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     values = _parse_toml(block) if toml else _parse_yaml(block)
     offset = start + sum(len(line) + 1 for line in lines[: end + 1])
     return values, text[min(offset, len(text)) :]
+
+
+def frontmatter_is_open(text: str) -> bool:
+    """Whether ``text``, the head of a document, opens a frontmatter block whose
+    closing delimiter is not among its complete lines, so more may close it."""
+    start = 1 if text.startswith("\ufeff") else 0
+    first = _skip_blank(text, start)
+    if not text.startswith(("---", "+++"), first):
+        return False
+    # The opener's whole line: indentation or trailing text means no block.
+    line_start = max(start, text.rfind("\n", 0, first) + 1)
+    line_end = text.find("\n", first)
+    if line_end == -1:
+        return text[line_start:].rstrip() in ("---", "+++")
+    opener = text[line_start:line_end].rstrip()
+    closers = {"---": ("---", "..."), "+++": ("+++",)}.get(opener)
+    if closers is None:
+        return False
+    # Only complete lines count: a partial last line may be the start of a longer one.
+    lines = text[line_end + 1 : text.rfind("\n")].split("\n")
+    if any(line.rstrip() in closers for line in lines):
+        return False
+    # Prose after a leading thematic break is not worth reading on for.
+    return opener == "+++" or all(_is_yaml_line(line) for line in lines)
 
 
 def _skip_blank(text: str, start: int) -> int:

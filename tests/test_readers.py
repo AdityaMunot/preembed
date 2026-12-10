@@ -178,8 +178,9 @@ def test_csv_cell_longer_than_csv_default_limit_is_chunked(tmp_path):
     assert result.chunks[0].startswith("id: 1\nnote: word word")
 
 
-def test_csv_field_size_limit_is_restored_after_reading(tmp_path):
-    (tmp_path / "notes.csv").write_text("id,note\n1,short\n", encoding="utf-8")
+@pytest.mark.parametrize("note", ["short", "word " * 40_000])
+def test_csv_field_size_limit_is_restored_after_reading(tmp_path, note):
+    (tmp_path / "notes.csv").write_text(f'id,note\n1,"{note}"\n', encoding="utf-8")
     original = csv.field_size_limit(131_072)
     try:
         Pipeline().run(str(tmp_path))
@@ -355,3 +356,59 @@ def test_record_readers_do_not_hold_the_file_several_times(tmp_path, suffix):
 
     # Parsing everything up front (rows, or the whole JSON document) peaked at 9-13x.
     assert peak < 6 * len(text)
+
+
+def test_csv_read_keeps_a_limit_other_code_sets_meanwhile(tmp_path, monkeypatch):
+    import preembed.readers as readers
+
+    path = tmp_path / "notes.csv"
+    path.write_text("id,note\n1,short\n", encoding="utf-8")
+    inline = readers._inline
+
+    def other_thread_sets_limit(value: str) -> str:
+        # Another thread changes the process-wide limit while the file parses.
+        csv.field_size_limit(54_321)
+        return inline(value)
+
+    monkeypatch.setattr(readers, "_inline", other_thread_sets_limit)
+    original = csv.field_size_limit()
+    try:
+        assert DEFAULT_READERS[".csv"](path) == "id: 1\nnote: short"
+        assert csv.field_size_limit() == 54_321
+    finally:
+        csv.field_size_limit(original)
+
+
+@pytest.mark.parametrize(
+    "name", ["array.json", "object.json", "numbers.json", "invalid.json"]
+)
+def test_json_parses_the_same_across_read_boundaries(tmp_path, monkeypatch, name):
+    import preembed.readers as readers
+
+    if name in ("numbers.json", "invalid.json"):
+        path = tmp_path / name
+        body = (
+            "[1, 22, 333.5, -4444e1, 1.25e+2, true]"
+            if name == "numbers.json"
+            else "[1, 2 3]"
+        )
+        path.write_text(f"\ufeff {body} \n", encoding="utf-8")
+    else:
+        path = READER_FIXTURES / name
+
+    def read() -> str:
+        try:
+            return readers.read_json(path)
+        except ValueError as error:
+            return f"error: {error}"
+
+    whole = read()
+    if name != "invalid.json":
+        # Valid input must parse from the pieces, never via the whole-file fallback.
+        monkeypatch.setattr(readers, "_read_structured", None)
+    # Pieces of a few characters split numbers, literals, and strings mid-value.
+    for size in (1, 2, 3, 4, 5, 6, 7):
+        monkeypatch.setattr(readers, "_JSON_READ_CHARS", size)
+        assert read() == whole
+    if name == "numbers.json":
+        assert whole == "1\n\n22\n\n333.5\n\n-44440.0\n\n125.0\n\ntrue"

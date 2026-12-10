@@ -47,19 +47,16 @@ _DESCRIPTION = re.compile(r"^description:\s*[\"']?(.+?)[\"']?\s*$", re.M)
 def load_docs(root: Path, lang: str) -> list[tuple[str, str]]:
     # Select with Pipeline's own traversal (hidden paths, depth limit) so every
     # recipe, including preembed, gets exactly the same files.
-    from preembed.pipeline import _list_folder
+    from preembed.pipeline import _list_documents
 
     files = [
-        p
-        for p in _list_folder(root)[0]
-        if p.suffix == ".mdx" and p.relative_to(root).parts[1:2] == (lang,)
+        (Path(path), name)
+        for path, name in _list_documents(root)[0]
+        if name.endswith(".mdx") and name.split("/")[1:2] == [lang]
     ]
     return [
-        (
-            p.relative_to(root).as_posix(),
-            p.read_text(encoding="utf-8", errors="replace"),
-        )
-        for p in files
+        (name, path.read_text(encoding="utf-8", errors="replace"))
+        for path, name in files
     ]
 
 

@@ -279,3 +279,27 @@ def test_cli_export_prints_keep_fallback_warning(tmp_path: Path, capsys):
 
     assert code == 0
     assert "warning: keep_policy_unreliable" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("keep", ["first", "newest"])
+def test_run_releases_dedupe_temporaries_before_scoring(tmp_path, monkeypatch, keep):
+    import inspect
+
+    for name, age in (("a.md", 0), ("b.md", 1)):
+        (tmp_path / name).write_text(BASE)
+        os.utime(tmp_path / name, (1_700_000_000 + age * DAY,) * 2)
+    score = Pipeline._score
+    alive: list[str] = []
+
+    def checking_score(self, *args):
+        run_frame = inspect.currentframe().f_back
+        temporaries = {"order", "matches", "retained", "kept", "ordered_chunks"}
+        alive.extend(sorted(temporaries & set(run_frame.f_locals)))
+        alive.extend(["chunk_document"] * bool(run_frame.f_locals["chunk_document"]))
+        return score(self, *args)
+
+    monkeypatch.setattr(Pipeline, "_score", checking_score)
+    result = Pipeline(keep=keep).run(str(tmp_path))
+
+    assert len(result.duplicates) == 1
+    assert alive == []

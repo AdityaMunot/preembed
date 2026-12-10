@@ -46,6 +46,7 @@ def test_toml_bom_and_dots_closer_are_recognised():
     bom = _run(f"\ufeff\n---\ntitle: Setup\n...\n{BODY}")
     for result in (toml, bom):
         assert "title" not in result.chunks[0]
+        assert result.chunks[0].startswith("Setup\n\nAgents coordinate")
 
 
 @pytest.mark.parametrize(
@@ -183,9 +184,50 @@ def test_trailing_comments_are_stripped_outside_quotes(tmp_path: Path):
     }
 
 
-def test_frontmatter_unclosed_within_head_gives_no_values(tmp_path: Path):
+def test_frontmatter_never_closed_gives_no_values(tmp_path: Path):
     padding = "\n".join(f"key{i}: value" for i in range(1500))
-    values = _parsed(tmp_path, f"---\nupdated: 2025-01-05\n{padding}\n---")
+    values = _parsed(tmp_path, f"---\nupdated: 2025-01-05\n{padding}")
+    assert values == {}
+
+
+# A long header that closes past the first 8,192 bytes, and a CR-only header: both
+# parse when the document is read, so ranking must see the same values.
+_LONG_HEADER = "---\nupdated: 2025-01-05\n{}\n---\n".format(
+    "\n".join(f"key{i:04d}: value" for i in range(568))
+)
+_CR_HEADER = "---\rupdated: 2025-01-05\r---\r"
+
+
+@pytest.mark.parametrize("header", [_LONG_HEADER, _CR_HEADER], ids=["long", "cr"])
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("workers", [1, 2])
+def test_keep_newest_ranks_by_header_the_document_read_parses(
+    tmp_path: Path, header: str, streaming: bool, workers: int
+):
+    if header is _LONG_HEADER:
+        assert 8192 < len(header.encode()) < 8700
+    (tmp_path / "a.md").write_text(header + BODY, newline="")
+    (tmp_path / "b.md").write_text(f"---\nupdated: 2020-01-01\n---\n{BODY}")
+    # Equal, older file times: only a.md's frontmatter date can make it newest.
+    old = datetime(2015, 1, 1, tzinfo=timezone.utc).timestamp()
+    for name in ("a.md", "b.md"):
+        os.utime(tmp_path / name, (old, old))
+
+    pipeline = Pipeline(keep="newest", frontmatter="strip", max_workers=workers)
+    if streaming:
+        results = list(pipeline.stream(str(tmp_path), batch_size=1))
+    else:
+        results = [pipeline.run(str(tmp_path))]
+
+    duplicates = [d for result in results for d in result.duplicates]
+    assert duplicates
+    assert {d.kept.source_document for d in duplicates} == {"a.md"}
+
+
+def test_frontmatter_longer_than_the_cap_is_ignored_with_a_warning(tmp_path: Path):
+    padding = "\n".join(f"key{i:06d}: value" for i in range(70_000))
+    with pytest.warns(UserWarning, match="not closed within 1048576 characters"):
+        values = _parsed(tmp_path, f"---\nupdated: 2025-01-05\n{padding}\n---")
     assert values == {}
 
 
