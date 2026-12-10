@@ -1,4 +1,6 @@
 import json
+import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -961,3 +963,41 @@ def test_native_errors_are_usage_errors_not_tracebacks(tmp_path, capsys, monkeyp
 
     assert code == 2
     assert "unsupported input" in capsys.readouterr().err
+
+
+def test_cleaning_repairs_a_lone_surrogate_instead_of_failing(tmp_path, capsys):
+    corpus = _good_corpus(tmp_path)
+    (corpus / "odd.json").write_text(
+        '{"text": "Surrogate \\ud800 inside an otherwise normal sentence."}',
+        encoding="utf-8",
+    )
+
+    code = main(["check", str(corpus), "--format", "json"])
+
+    summary = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert summary["documents"] == 5
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_export_refuses_a_non_regular_destination(tmp_path, capsys):
+    corpus = _good_corpus(tmp_path)
+    pipe = tmp_path / "out.jsonl"
+    os.mkfifo(pipe)
+
+    code = main(["export", str(corpus), "-o", str(pipe)])
+
+    assert code == 2
+    assert "not a regular file" in capsys.readouterr().err
+    assert stat.S_ISFIFO(os.lstat(pipe).st_mode)
+
+
+def test_export_writes_a_destination_with_a_maximal_name(tmp_path, capsys):
+    corpus = _good_corpus(tmp_path)
+    output = tmp_path / ("x" * 249 + ".jsonl")
+
+    code = main(["export", str(corpus), "-o", str(output)])
+
+    capsys.readouterr()
+    assert code == 0
+    assert output.read_text(encoding="utf-8")

@@ -48,7 +48,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Added `SECURITY.md` (reporting, threat model, audit notes), cargo-fuzz targets in `rust/fuzz/`, and a weekly fuzz workflow.
 
 ### Fixed
-- `preembed export` writes to a temporary file beside the destination and replaces it only on success, so a failed run no longer leaves an existing output empty. `-o -` writes JSONL to stdout instead of a file named `-`.
+- `preembed export` writes to a temporary file beside the destination and replaces it only on success, so a failed run no longer leaves an existing output empty; a destination that is not a regular file (such as a pipe) is a usage error. `-o -` writes JSONL to stdout instead of a file named `-`.
 - `check --report` and `export --output` refuse to overwrite the `--config` file, including through a symlink or hardlink.
 - CLI flags now override `--config` values before validation and function imports: `{"chunk_size": 32}` with `--overlap 0` is accepted, and `--keep first` no longer imports the config's `keep` function.
 - `preembed export` honors `score: false` from `--config` (`score` is `null`) unless `--min-score` is given; `check` still always scores.

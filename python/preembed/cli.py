@@ -1307,14 +1307,18 @@ def _replace_when_done(path: Path) -> Iterator[TextIO]:
     """
     target = Path(os.path.realpath(path))
     try:
-        mode = stat.S_IMODE(os.stat(target).st_mode)
+        status = os.stat(target)
     except FileNotFoundError:
         umask = os.umask(0)
         os.umask(umask)
         mode = 0o666 & ~umask
-    fd, temp = tempfile.mkstemp(
-        dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
-    )
+    else:
+        # Replacing a pipe or device would swap it for a regular file.
+        if not stat.S_ISREG(status.st_mode):
+            raise ValueError(f"--output {path} is not a regular file")
+        mode = stat.S_IMODE(status.st_mode)
+    # A short fixed prefix, so any valid destination name stays writable.
+    fd, temp = tempfile.mkstemp(dir=target.parent, prefix=".preembed-", suffix=".tmp")
     try:
         with open(fd, "w", encoding="utf-8") as handle:
             yield handle

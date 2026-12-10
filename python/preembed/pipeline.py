@@ -849,11 +849,12 @@ class Pipeline:
             started = now
         try:
             try:
-                if not text.isascii():
-                    # The native core needs UTF-8: a lone surrogate, such as an
-                    # escaped "\ud800" in JSON, fails this document, not the batch.
-                    text.encode("utf-8")
                 text = self._prepare(text, records)
+                if not text.isascii():
+                    # The native core needs UTF-8. Cleaning replaces lone surrogates;
+                    # uncleaned, one (an escaped "\ud800" in JSON) fails this
+                    # document, not the batch.
+                    text.encode("utf-8")
             finally:
                 now = time.perf_counter()
                 outcome.clean_seconds = now - started

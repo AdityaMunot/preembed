@@ -56,7 +56,7 @@ Exit codes: `0` all thresholds pass, `1` a threshold fails, `2` usage or input e
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--output PATH`, `-o PATH` | required | destination `.jsonl` file, or `-` for stdout; like `--report`, it cannot be an input, the `--config` file, or a readable file inside SOURCE. The file is replaced only when the export succeeds, so a failed run leaves an existing file unchanged |
+| `--output PATH`, `-o PATH` | required | destination `.jsonl` file, or `-` for stdout; like `--report`, it cannot be an input, the `--config` file, or a readable file inside SOURCE. The file is replaced only when the export succeeds, so a failed run leaves an existing file unchanged; an existing pipe or device is a usage error |
 | `--min-score F` | keep all | drop chunks scoring below this; turns scoring on even if the config sets `score: false` |
 
 Each line is a JSON object with `text`, `score`, `tokens`, `warnings`, `source_document`, `chunk_index`, `start_offset`, `end_offset`, and `code_language`. With `score: false` in the config and no `--min-score`, chunks are not scored: `score` is `null` and `warnings` is empty. Warnings and the summary line go to stderr, so `-o -` output can be piped. Export uses `Pipeline.stream()`, so memory grows with the unique content kept rather than the corpus size.
