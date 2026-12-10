@@ -178,6 +178,9 @@ def test_stream_matches_run_on_corpus_with_duplicates(tmp_path: Path, batch_size
     finally:
         sys.path.remove(str(BENCH_DIR))
     corpus.write_corpus(corpus.generate_corpus(60, duplicate_rate=0.4), tmp_path)
+    note = "Rotate the signing keys every quarter and record each rotation."
+    (tmp_path / "zz_note.txt").write_text(note, encoding="utf-8")
+    (tmp_path / "zz_note_shouted.txt").write_text(note.upper(), encoding="utf-8")
     pipeline = Pipeline(chunk_size=96, overlap=16)
 
     expected = pipeline.run(str(tmp_path))

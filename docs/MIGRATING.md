@@ -65,7 +65,7 @@ No code changes are needed.
 
 ## 0.4 to 0.5
 
-**Re-index** if your corpus has Markdown frontmatter, CSV, TSV, or JSON files, or if you stream (`stream()` / `preembed export`). Re-score (or re-apply `min_score` gates) everywhere, since some scores change.
+**Re-index** if your corpus has Markdown headings or frontmatter, HTML code blocks, CSV, TSV, or JSON files, or if you stream (`stream()` / `preembed export`). Re-score (or re-apply `min_score` gates) everywhere, since some scores change.
 
 ### Output changes
 
@@ -90,6 +90,8 @@ No code changes are needed.
 - **`stream()` and `preembed export` dedupe across batches.** Exact, formatting-only, and near duplicates of chunks from earlier batches are removed, so a stream keeps exactly the chunks `run()` keeps, which can be fewer than in 0.4. `duplicate_likelihood` is also flagged for chunks repeating an earlier batch. Memory now grows with the unique content kept; `near_duplicates=False` (`--no-near-dupes`) keeps it near flat.
 - **Scores change for some chunks.** Boilerplate terms match whole words only (`home` no longer matches "homework"), and a heading needs its `#` marker at the start of a line (`issue # 5` is not a heading). Re-check any `min_score` or `--min-score` threshold you tuned on 0.4 scores.
 - **`keep="newest"` / `"oldest"` prefer frontmatter dates** (`updated`, `lastmod`, `last_modified`, `date`) over file modification time, so the copy kept can change. Ranking reads the whole frontmatter block, up to 1 MiB (a longer one is ignored with a `UserWarning`).
+- **Headings start the chunk that holds their body.** With `preserve_headings=True` (the default), a heading is no longer the last line of a chunk whose section continues in the next one; it moves to the next chunk, in every chunk mode. Chunk boundaries change for documents with headings. `preserve_headings=False` does not keep headings with their body.
+- **HTML code blocks keep their language.** `<pre><code class="language-xxx">` (or `lang-xxx`) is cleaned to a ```` ```xxx ```` fence instead of a bare one, so chunk text changes and `code_language` is set for those blocks.
 - The HTML report is a standalone dashboard and lists at most 200 chunks; JSON and Markdown reports are unchanged.
 
 ### New options and behavior to know

@@ -155,6 +155,8 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
     let mut pre_depth = 0usize;
     // (output position of the opening fence, raw content start) of the outermost <pre>.
     let mut pre_open: Option<(usize, usize)> = None;
+    // Language of the outermost <pre>, from its class or the first classed <code> in it.
+    let mut pre_language: Option<String> = None;
 
     while index < text.len() {
         let remaining = &text[index..];
@@ -183,7 +185,8 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                         } else if pre_depth > 0 {
                             output.push('\n');
                         } else if let Some(open) = pre_open.take() {
-                            let fence = insert_pre_fence(&mut output, text, open, index);
+                            let language = pre_language.take().unwrap_or_default();
+                            let fence = insert_pre_fence(&mut output, text, open, index, &language);
                             output.push('\n');
                             push_fence(&mut output, fence);
                             output.push_str("\n\n");
@@ -230,10 +233,14 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                             } else {
                                 output.push_str("\n\n");
                                 pre_open = Some((output.len(), end));
+                                pre_language = code_language(inner);
                                 output.push('\n');
                             }
                             pre_depth += 1;
                         } else {
+                            if name == "code" && pre_open.is_some() && pre_language.is_none() {
+                                pre_language = code_language(inner);
+                            }
                             push_separator(&mut output, &name, keep_blocks, pre_depth > 0);
                         }
                         index = end;
@@ -265,25 +272,102 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
 
     if let Some(open) = pre_open {
         // An unclosed <pre> is code through the end; it keeps only its opening fence.
-        insert_pre_fence(&mut output, text, open, text.len());
+        let language = pre_language.unwrap_or_default();
+        insert_pre_fence(&mut output, text, open, text.len(), &language);
     }
     output
 }
 
-/// Insert the opening fence of the outermost `<pre>` at `fence_at` in `output` and return
-/// its length: three backticks, or one more than the longest backtick run in the block's
-/// raw content or in what was emitted for it (removed markup can join runs).
+/// Language named by a `language-xxx` or `lang-xxx` class, keeping only characters that
+/// are safe in a fence info string.
+fn code_language(inner: &str) -> Option<String> {
+    attributes(inner)
+        .into_iter()
+        .filter(|(name, _)| name == "class")
+        .flat_map(|(_, value)| {
+            decode_char_refs(&value)
+                .split_whitespace()
+                .filter_map(|token| {
+                    token
+                        .strip_prefix("language-")
+                        .or_else(|| token.strip_prefix("lang-"))
+                })
+                .map(|language| {
+                    language
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || "+-_#.".contains(*c))
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+        })
+        .find(|language| !language.is_empty())
+}
+
+/// `value` with numeric character references and the named ones that can appear in a
+/// language name (`&amp;`, `&plus;`, `&num;`, `&period;`, `&lowbar;`, `&hyphen;`)
+/// decoded. Others are kept as written.
+fn decode_char_refs(value: &str) -> String {
+    let mut decoded = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(amp) = rest.find('&') {
+        decoded.push_str(&rest[..amp]);
+        rest = &rest[amp..];
+        // Stopping at the next `&` keeps decoding linear in the value length.
+        let reference = rest[1..]
+            .find([';', '&'])
+            .filter(|&stop| rest.as_bytes()[stop + 1] == b';')
+            .map(|semi| &rest[1..semi + 1]);
+        let character = reference.and_then(|name| {
+            if let Some(number) = name.strip_prefix('#') {
+                match number.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => number.parse().ok(),
+                }
+                .and_then(char::from_u32)
+            } else {
+                match name {
+                    "amp" => Some('&'),
+                    "plus" => Some('+'),
+                    "num" => Some('#'),
+                    "period" => Some('.'),
+                    "lowbar" => Some('_'),
+                    "hyphen" => Some('-'),
+                    _ => None,
+                }
+            }
+        });
+        match (character, reference) {
+            (Some(character), Some(name)) => {
+                decoded.push(character);
+                rest = &rest[name.len() + 2..];
+            }
+            _ => {
+                decoded.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    decoded.push_str(rest);
+    decoded
+}
+
+/// Insert the opening fence of the outermost `<pre>`, followed by `language`, at
+/// `fence_at` in `output` and return its length: three backticks, or one more than the
+/// longest backtick run in the block's raw content or in what was emitted for it (removed
+/// markup can join runs).
 fn insert_pre_fence(
     output: &mut String,
     text: &str,
     (fence_at, content_start): (usize, usize),
     content_end: usize,
+    language: &str,
 ) -> usize {
     let longest = longest_backtick_run(&text[content_start..content_end])
         .max(longest_backtick_run(&output[fence_at..]));
     let fence = longest.max(2) + 1;
     let tail = output.split_off(fence_at);
     push_fence(output, fence);
+    output.push_str(language);
     output.push_str(&tail);
     fence
 }
@@ -1269,6 +1353,49 @@ mod tests {
             code_blocks(text),
             vec![(10, 18, "py".to_string()), (26, 30, String::new())]
         );
+    }
+
+    #[test]
+    fn pre_code_class_sets_the_fence_language() {
+        for (source, fence) in [
+            (
+                "<pre><code class=\"hljs language-python\">x = 1</code></pre>",
+                "```python",
+            ),
+            ("<pre class=\"lang-c++\"><code>x++;</code></pre>", "```c++"),
+            (
+                "<pre><code class=\"language-a`b<c\">x</code></pre>",
+                "```abc",
+            ),
+            ("<pre><code class=\"highlight\">x</code></pre>", "```\n"),
+            (
+                "<pre><code class=\"language-c&#43;&#x2B; lang-x\">x</code></pre>",
+                "```c++\n",
+            ),
+            (
+                "<pre><code class=\"language-c&num;&amp;&bogus;\">x</code></pre>",
+                "```c#bogus\n",
+            ),
+        ] {
+            let cleaned = clean_text_structured(source);
+
+            assert!(cleaned.starts_with(fence), "{cleaned:?}");
+        }
+        let cleaned =
+            clean_text_structured("<pre><code class=\"language-rust\">fn f() {}</code></pre>");
+        assert_eq!(code_blocks(&cleaned)[0].2, "rust");
+    }
+
+    #[test]
+    fn many_ampersands_in_a_class_are_linear() {
+        let source = format!(
+            "<pre><code class=\"language-python {}\">x</code></pre>",
+            "&".repeat(1_000_000)
+        );
+        let start = std::time::Instant::now();
+
+        assert!(clean_text_structured(&source).starts_with("```python"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

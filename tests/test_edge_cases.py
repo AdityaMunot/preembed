@@ -247,6 +247,92 @@ def test_oversized_code_block_splits_on_lines_with_fences_attached(mode):
     assert any("x39 = 39  # value\n```" in chunk for chunk in chunks)
 
 
+@pytest.mark.parametrize("mode", ["word", "semantic", "token"])
+def test_heading_starts_the_next_chunk_with_its_body(mode):
+    intro = " ".join(f"a{i}" for i in range(45))
+    body = " ".join(f"b{i}" for i in range(30))
+    source = f"# Intro\n\n{intro}\n\n## Setup Guide\n\n{body}"
+    tokenizer = str.split if mode == "token" else None
+
+    chunks = chunk_text(source, 50, 0, mode=mode, tokenizer=tokenizer)
+
+    assert len(chunks) == 2
+    assert chunks[0].endswith("a44")
+    assert chunks[1].startswith("## Setup Guide\n\nb0")
+
+
+@pytest.mark.parametrize("overlap", [6, 8])
+def test_token_overlap_does_not_start_inside_a_heading(overlap):
+    first = " ".join(f"a{i}" for i in range(40))
+    second = " ".join(f"b{i}" for i in range(5))
+    third = " ".join(f"c{i}" for i in range(10))
+    source = f"{first}\n\n## Setup Guide\n\n{second}\n\n{third}"
+
+    chunks = chunk_text(source, 50, overlap, mode="token", tokenizer=str.split)
+
+    assert chunks[1].startswith("b0" if overlap == 6 else "## Setup Guide")
+
+
+def test_token_mode_heading_with_trailing_spaces_joins_split_code():
+    source = "Intro words.\n\n## Setup  \n\n```python\nx0 = 0\nx1 = 1\nx2 = 2\n```"
+
+    chunks = chunk_text(source, 6, 0, mode="token", tokenizer=str.split)
+
+    assert not any(c.splitlines()[-1].startswith("#") for c in chunks[:-1]), chunks
+
+
+def test_overlap_after_a_heading_respects_the_token_limit():
+    class StartSensitive:
+        """One token per character, plus 5 when the text starts with "q"."""
+
+        def __call__(self, text):
+            return list(text) + (["!"] * 5 if text.startswith("q") else [])
+
+        def token_spans(self, text):
+            return [(i, i + 1) for i in range(len(text))]
+
+    source = "aaaaaaaaaa\n\n# h\n\nq\n\nbbbbbbbbbbbb"
+
+    chunks = chunk_text(source, 20, 4, mode="token", tokenizer=StartSensitive())
+
+    assert chunks == ["aaaaaaaaaa\n\n# h\n\nq", "bbbbbbbbbbbb"]
+
+    # "q" fits overlap 6, but "q" plus the next section would exceed chunk_size.
+    source = "aaaa\n\n# long h\n\nq\n\n# z\n\nbbbbbbbbb"
+
+    chunks = chunk_text(source, 20, 6, mode="token", tokenizer=StartSensitive())
+
+    assert chunks == ["aaaa\n\n# long h\n\nq", "# z\n\nbbbbbbbbb"]
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        # An oversized unit after the chunk must not skip the over-budget repair.
+        (
+            "qqqqqqqqqq\n\n# h\n\nb\n\n" + "z" * 21,
+            ["qqqqqqqqqq", "# h\n\nb", "z" * 20, "z"],
+        ),
+        # A body word too large to follow its heading is split to join it.
+        (
+            "aaaa\n\n# h\n\n" + "z" * 40,
+            ["aaaa", "# h\n\n" + "z" * 15, "z" * 20, "z" * 5],
+        ),
+    ],
+)
+def test_token_mode_never_leaves_a_heading_before_an_oversized_unit(source, expected):
+    class StartSensitive:
+        def __call__(self, text):
+            return list(text) + (["!"] * 5 if text.startswith("q") else [])
+
+        def token_spans(self, text):
+            return [(i, i + 1) for i in range(len(text))]
+
+    assert (
+        chunk_text(source, 20, 0, mode="token", tokenizer=StartSensitive()) == expected
+    )
+
+
 @pytest.mark.parametrize(
     "text",
     ["if a<b and c>d then", "x < 3 and y > 2", "List<String> or Array<object>"],
@@ -286,6 +372,15 @@ def test_pre_fence_accounts_for_entity_encoded_backticks():
     )
 
     assert cleaned == "````\n```\n    x = 1\n````\n\nAfter"
+
+
+def test_html_code_class_sets_code_language():
+    html = '<p>Intro.</p><pre><code class="language-python">x = 1</code></pre>'
+
+    result = Pipeline(chunk_size=3, overlap=0).run(html)
+
+    assert result.chunks == ["Intro.", "```python\nx =", "1\n```"]
+    assert [c.code_language for c in result.scored_chunks] == [None, None, "python"]
 
 
 def test_shortening_before_a_trailing_fence_respects_the_token_budget():

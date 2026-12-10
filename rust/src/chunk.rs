@@ -30,7 +30,7 @@ pub fn chunk_spans(
     let mut current_words: Vec<Span> = Vec::new();
     // (index into current_words where a unit starts, whether it is a code line)
     let mut current_units: Vec<(usize, bool)> = Vec::new();
-    let mut pending: Vec<(Span, bool)> = split_structural_units(text, preserve_headings)
+    let mut pending: Vec<(Span, bool)> = structural_units(text, preserve_headings)
         .into_iter()
         .map(|unit| (unit, false))
         .rev()
@@ -50,7 +50,7 @@ pub fn chunk_spans(
 
         if unit_words.len() > chunk_size {
             // Oversized code is packed line by line instead of being cut mid-line.
-            if let Some(lines) = code_lines(text, unit) {
+            if let Some(lines) = code_lines(text, unit, preserve_headings) {
                 pending.extend(lines.into_iter().rev().map(|line| (line, true)));
                 continue;
             }
@@ -67,11 +67,14 @@ pub fn chunk_spans(
             let keep = overlap
                 .min(chunk_size - unit_words.len())
                 .min(current_words.len());
-            let cut = whole_line_cut(
+            let mut cut = whole_line_cut(
                 &current_units,
                 current_words.len() - keep,
                 current_words.len(),
             );
+            if preserve_headings {
+                cut = past_partial_heading(text, &current_words, &current_units, cut);
+            }
             let starts_a_unit = current_units.iter().any(|(start, _)| *start == cut);
             current_words.drain(..cut);
             current_units.retain(|(start, _)| *start >= cut);
@@ -103,6 +106,82 @@ fn whole_line_cut(units: &[(usize, bool)], cut: usize, len: usize) -> usize {
         return cut;
     }
     units.get(position + 1).map_or(len, |(next, _)| *next)
+}
+
+/// Move an overlap cut that falls inside a heading line forward past that line, so overlap
+/// never begins with the tail of a heading.
+fn past_partial_heading(
+    text: &str,
+    words: &[Span],
+    units: &[(usize, bool)],
+    mut cut: usize,
+) -> usize {
+    let Some(&(unit_start, _)) = units.iter().rev().find(|(start, _)| *start <= cut) else {
+        return cut;
+    };
+    if unit_start == cut || cut >= words.len() {
+        return cut;
+    }
+    let Some(heading_end) = heading_prefix_end(text, (words[unit_start].0, text.len())) else {
+        return cut;
+    };
+    while cut < words.len() && words[cut].0 < heading_end {
+        cut += 1;
+    }
+    cut
+}
+
+/// Structural units, with each heading-only unit joined to the unit after it when
+/// `preserve_headings` is set, so a heading always travels with its body.
+fn structural_units(text: &str, preserve_headings: bool) -> Vec<Span> {
+    let units = split_structural_units(text, preserve_headings);
+    if !preserve_headings {
+        return units;
+    }
+    let mut joined = Vec::with_capacity(units.len());
+    let mut headings: Option<Span> = None;
+    for unit in units {
+        let slice = &text[unit.0..unit.1];
+        if slice.trim_start().starts_with('#') && !slice.contains('\n') {
+            extend(&mut headings, unit);
+        } else {
+            joined.push((headings.take().map_or(unit.0, |(start, _)| start), unit.1));
+        }
+    }
+    joined.extend(headings);
+    joined
+}
+
+/// End of the heading lines (and blank lines between them) that open `span`, if any.
+fn heading_prefix_end(text: &str, (start, end): Span) -> Option<usize> {
+    let mut heading_end = None;
+    let mut position = start;
+    for raw_line in text[start..end].split_inclusive('\n') {
+        let stripped = raw_line.trim();
+        if stripped.starts_with('#') {
+            heading_end = Some(position + raw_line.trim_end_matches(['\n', '\r']).len());
+        } else if !stripped.is_empty() {
+            break;
+        }
+        position += raw_line.len();
+    }
+    heading_end
+}
+
+/// Join the leading pieces of a split unit that hold only its opening heading lines to the
+/// first piece after them.
+fn glue_heading(text: &str, unit: Span, pieces: &mut Vec<Span>) {
+    let Some(heading_end) = heading_prefix_end(text, unit) else {
+        return;
+    };
+    let heading_pieces = pieces
+        .iter()
+        .take_while(|(_, end)| *end <= heading_end)
+        .count();
+    if heading_pieces > 0 && heading_pieces < pieces.len() {
+        pieces[heading_pieces].0 = pieces[0].0;
+        pieces.drain(..heading_pieces);
+    }
 }
 
 fn split_structural_units(text: &str, preserve_headings: bool) -> Vec<Span> {
@@ -150,8 +229,9 @@ fn split_structural_units(text: &str, preserve_headings: bool) -> Vec<Span> {
 
 /// Non-blank lines of a unit containing a code fence, with each opening fence joined to
 /// the line after it and each closing fence to the line before it, so no piece is a bare
-/// fence. `None` when the unit has no fence or only one line.
-fn code_lines(text: &str, (start, end): Span) -> Option<Vec<Span>> {
+/// fence. With `headings`, opening heading lines join the first code piece too. `None` when
+/// the unit has no fence or only one line.
+fn code_lines(text: &str, (start, end): Span, headings: bool) -> Option<Vec<Span>> {
     #[derive(PartialEq)]
     enum Kind {
         Open,
@@ -218,6 +298,9 @@ fn code_lines(text: &str, (start, end): Span) -> Option<Vec<Span>> {
             merged[index - 1].1 = merged[index].1;
             merged.remove(index);
         }
+    }
+    if headings {
+        glue_heading(text, (start, end), &mut merged);
     }
     (merged.len() > 1).then_some(merged)
 }
@@ -336,7 +419,7 @@ pub fn semantic_chunk_spans(
     // (unit, word count) packed into the chunk being built.
     let mut current: Vec<(Span, usize)> = Vec::new();
     let mut current_words = 0;
-    let mut pending: Vec<(Span, Level)> = split_structural_units(text, preserve_headings)
+    let mut pending: Vec<(Span, Level)> = structural_units(text, preserve_headings)
         .into_iter()
         .filter_map(|unit| trim_span(text, unit))
         .map(|unit| (unit, Level::Paragraph))
@@ -349,7 +432,11 @@ pub fn semantic_chunk_spans(
             continue;
         }
         if words > chunk_size && level != Level::Word {
-            pending.extend(split_unit(text, unit, level, chunk_size).into_iter().rev());
+            pending.extend(
+                split_unit(text, unit, level, chunk_size, preserve_headings)
+                    .into_iter()
+                    .rev(),
+            );
             continue;
         }
 
@@ -378,16 +465,26 @@ pub fn semantic_chunk_spans(
     chunks
 }
 
-/// Pieces of an oversized unit, one level finer than `level`.
-fn split_unit(text: &str, unit: Span, level: Level, chunk_size: usize) -> Vec<(Span, Level)> {
+/// Pieces of an oversized unit, one level finer than `level`. With `headings`, the heading
+/// lines that open the unit stay with the first piece after them.
+fn split_unit(
+    text: &str,
+    unit: Span,
+    level: Level,
+    chunk_size: usize,
+    headings: bool,
+) -> Vec<(Span, Level)> {
     if level == Level::Paragraph {
-        if let Some(lines) = code_lines(text, unit) {
+        if let Some(lines) = code_lines(text, unit, headings) {
             return lines
                 .into_iter()
                 .map(|line| (line, Level::Sentence))
                 .collect();
         }
-        let sentences = sentence_spans(text, unit);
+        let mut sentences = sentence_spans(text, unit);
+        if headings {
+            glue_heading(text, unit, &mut sentences);
+        }
         if sentences.len() > 1 {
             return sentences
                 .into_iter()
@@ -395,7 +492,15 @@ fn split_unit(text: &str, unit: Span, level: Level, chunk_size: usize) -> Vec<(S
                 .collect();
         }
     }
-    let mut words = word_spans(text, unit);
+    let heading = headings
+        .then(|| heading_prefix_end(text, unit))
+        .flatten()
+        .filter(|&end| {
+            !text[end..unit.1].trim().is_empty()
+                && text[unit.0..end].split_whitespace().count() < chunk_size
+        });
+    let body = (heading.unwrap_or(unit.0), unit.1);
+    let mut words = word_spans(text, body);
     // Like word mode, avoid leaving a code fence on its own: the leading fences nearest the
     // code join the first code word and trailing fences the last one, as long as the
     // combined piece still fits in `chunk_size` words.
@@ -420,6 +525,16 @@ fn split_unit(text: &str, unit: Span, level: Level, chunk_size: usize) -> Vec<(S
         words[last_code].1 = words[last_code + attach_trail].1;
         words.drain(last_code + 1..=last_code + attach_trail);
         words.drain(first_code - attach_lead..first_code);
+    }
+    if let Some(heading_end) = heading {
+        // The heading joins the first body piece when both fit in one chunk, and otherwise
+        // stays one piece.
+        let combined = (unit.0, words[0].1);
+        if text[combined.0..combined.1].split_whitespace().count() <= chunk_size {
+            words[0] = combined;
+        } else {
+            words.insert(0, (unit.0, heading_end));
+        }
     }
     words.into_iter().map(|word| (word, Level::Word)).collect()
 }
@@ -794,6 +909,108 @@ mod tests {
         let chunks = semantic_chunks("Ça va très bien. Énorme ñandú 🚀! Fin.", 4, 0, true);
 
         assert_eq!(chunks, vec!["Ça va très bien.", "Énorme ñandú 🚀! Fin."]);
+    }
+
+    fn words(prefix: &str, count: usize) -> String {
+        (0..count)
+            .map(|i| format!("{prefix}{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn ends_with_heading(chunk: &str) -> bool {
+        chunk
+            .lines()
+            .last()
+            .is_some_and(|line| line.trim_start().starts_with('#'))
+    }
+
+    #[test]
+    fn heading_starts_the_chunk_with_its_body() {
+        let text = format!(
+            "# Intro\n\n{}\n\n## Setup Guide\n\n{}",
+            words("a", 45),
+            words("b", 30)
+        );
+
+        let word_chunks = chunk_text(&text, 50, 0, true);
+        let semantic = semantic_chunks(&text, 50, 0, true);
+
+        for chunks in [word_chunks.iter().map(String::as_str).collect(), semantic] {
+            assert_eq!(chunks.len(), 2, "{chunks:?}");
+            assert!(chunks[0].ends_with("a44"), "{chunks:?}");
+            assert!(chunks[1].starts_with("## Setup Guide\n\nb0"), "{chunks:?}");
+        }
+    }
+
+    #[test]
+    fn oversized_section_keeps_heading_with_first_body_words() {
+        let prose = format!("Intro words.\n\n## Usage\n\n{}", words("b", 60));
+        let code = format!(
+            "Intro words.\n\n## Example\n\n```python\n{}\n```",
+            (0..20)
+                .map(|i| format!("x{i} = {i}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+
+        for text in [prose, code] {
+            let word_chunks = chunk_text(&text, 10, 0, true);
+            let semantic = semantic_chunks(&text, 10, 0, true);
+            for chunks in [word_chunks.iter().map(String::as_str).collect(), semantic] {
+                assert!(
+                    chunks[..chunks.len() - 1]
+                        .iter()
+                        .all(|c| !ends_with_heading(c)),
+                    "{chunks:?}"
+                );
+                assert!(chunks.iter().all(|c| text.contains(c)));
+            }
+        }
+    }
+
+    #[test]
+    fn heading_with_trailing_spaces_joins_split_code() {
+        let text = "Intro words.\n\n## Setup  \n\n```python\nx0 = 0\nx1 = 1\nx2 = 2\n```";
+
+        let chunks = chunk_text(text, 6, 0, true);
+
+        assert!(
+            chunks[..chunks.len() - 1]
+                .iter()
+                .all(|c| !ends_with_heading(c)),
+            "{chunks:?}"
+        );
+    }
+
+    #[test]
+    fn semantic_question_heading_is_not_split_from_its_body() {
+        let text = format!(
+            "{}\n\n## Why?\n\nBecause it works. {}.",
+            words("a", 7),
+            words("b", 6)
+        );
+
+        let chunks = semantic_chunks(&text, 10, 0, true);
+
+        assert!(chunks[0].ends_with("a6"), "{chunks:?}");
+        assert!(chunks[1].starts_with("## Why?\n\nBecause"), "{chunks:?}");
+    }
+
+    #[test]
+    fn overlap_does_not_start_inside_a_heading() {
+        let text = format!(
+            "{}\n\n## Setup Guide\n\n{}\n\n{}",
+            words("a", 40),
+            words("b", 5),
+            words("c", 10)
+        );
+
+        let chunks = chunk_text(&text, 50, 6, true);
+
+        assert_eq!(chunks.len(), 2, "{chunks:?}");
+        assert!(chunks[1].starts_with("b0"), "{chunks:?}");
+        assert!(chunk_text(&text, 50, 8, true)[1].starts_with("## Setup Guide"));
     }
 
     #[test]

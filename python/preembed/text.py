@@ -324,6 +324,41 @@ def _split_structural_units(text: str, preserve_headings: bool) -> list[_Span]:
     return units
 
 
+def _structural_units(text: str, preserve_headings: bool) -> list[_Span]:
+    """Structural units, each heading-only unit joined to the unit after it."""
+    units = _split_structural_units(text, preserve_headings)
+    if not preserve_headings:
+        return units
+    joined: list[_Span] = []
+    headings: _Span | None = None
+    for start, end in units:
+        piece = text[start:end]
+        if piece.lstrip().startswith("#") and "\n" not in piece:
+            headings = (start, end) if headings is None else (headings[0], end)
+        else:
+            joined.append((start if headings is None else headings[0], end))
+            headings = None
+    if headings is not None:
+        joined.append(headings)
+    return joined
+
+
+def _heading_prefix_end(text: str, start: int, end: int) -> int | None:
+    """End of the heading lines (and blank lines between them) opening the span."""
+    heading_end = None
+    position = start
+    while position < end:
+        line_end = text.find("\n", position, end)
+        line_end = end if line_end < 0 else line_end
+        line = text[position:line_end]
+        if line.lstrip().startswith("#"):
+            heading_end = line_end
+        elif line.strip():
+            break
+        position = line_end + 1
+    return heading_end
+
+
 def _fence_open(line: str) -> tuple[str, int] | None:
     """Marker and length of a code fence opened by this stripped line."""
     if line[:1] not in ("`", "~"):
@@ -339,11 +374,12 @@ def _closes_fence(line: str, marker: str, length: int) -> bool:
     return len(line) >= length and line == marker * len(line)
 
 
-def _code_lines(text: str, unit: _Span) -> list[_Span] | None:
+def _code_lines(text: str, unit: _Span, headings: bool) -> list[_Span] | None:
     """Non-blank lines of a unit containing a code fence, with fences joined to code.
 
     Opening fences join the line after them and closing fences the line before, so no
-    piece is a bare fence. None when the unit has no fence or only one line.
+    piece is a bare fence. With ``headings``, opening heading lines join the first code
+    piece too. None when the unit has no fence or only one line.
     """
     lines: list[tuple[_Span, str]] = []
     fence: tuple[str, int] | None = None
@@ -390,6 +426,11 @@ def _code_lines(text: str, unit: _Span) -> list[_Span] | None:
         else:
             merged[index - 1] = (merged[index - 1][0], merged[index][1])
             del merged[index]
+    heading_end = _heading_prefix_end(text, *unit) if headings else None
+    if heading_end is not None:
+        count = sum(1 for _, end in merged if end <= heading_end)
+        if 0 < count < len(merged):
+            merged[: count + 1] = [(merged[0][0], merged[count][1])]
     return merged if len(merged) > 1 else None
 
 
@@ -406,20 +447,39 @@ def _whole_line_tail(
     words: list[_Span],
     units: list[tuple[int, bool]],
     cut: int,
+    following: list[_Span],
+    chunk_size: int,
     overlap: int,
     budget: _TokenBudget,
+    *,
+    headings: bool,
 ) -> tuple[list[_Span], list[tuple[int, bool]]]:
-    """Overlap tail ``words[cut:]``, moved forward if it would start inside a code line."""
+    """Overlap tail ``words[cut:]``, moved forward if it would start inside a code line
+    or, with ``headings``, inside a heading line.
+
+    The tail must fit ``overlap`` on its own and ``chunk_size`` with ``following``;
+    whole units are dropped from its front until both hold.
+    """
     starts = [start for start, _ in units]
     index = bisect_right(starts, cut) - 1
-    if index >= 0 and units[index][1] and units[index][0] != cut:
-        later = [start for start in starts if start > cut] + [len(words)]
-        cut = later[0]
-        # A shorter tail can tokenize to more tokens on its own; re-check whole lines.
-        for start in later[1:]:
-            if cut >= len(words) or budget.exact(words[cut:]) <= overlap:
+    if index >= 0 and starts[index] != cut and units[index][1]:
+        cut = starts[index + 1] if index + 1 < len(starts) else len(words)
+    elif headings and index >= 0 and starts[index] != cut:
+        heading_end = _heading_prefix_end(
+            budget.text, words[starts[index]][0], len(budget.text)
+        )
+        while heading_end is not None and cut < len(words):
+            if words[cut][0] >= heading_end:
                 break
-            cut = start
+            cut += 1
+    # A shorter tail can tokenize to more tokens on its own, and offset estimates can
+    # undercount, so check exactly.
+    while cut < len(words) and (
+        budget.exact(words[cut:]) > overlap
+        or budget.exact(words[cut:] + following) > chunk_size
+    ):
+        next_unit = bisect_right(starts, cut)
+        cut = starts[next_unit] if next_unit < len(starts) else len(words)
     tail = words[cut:]
     tail_units = [(start - cut, is_code) for start, is_code in units if start >= cut]
     if tail and (not tail_units or tail_units[0][0] != 0):
@@ -557,13 +617,59 @@ def _chunk_spans_by_tokens(
     # (index into current where a unit starts, whether it is a code line)
     current_units: list[tuple[int, bool]] = []
     current_count = 0
+    # Set when `current` gave units back to `pending`: the next unit then ends the chunk
+    # rather than being re-added on the same (too low) estimate.
+    sealed = False
 
     pending = [
         (start, end, False)
-        for start, end in reversed(_split_structural_units(text, preserve_headings))
+        for start, end in reversed(_structural_units(text, preserve_headings))
     ]
-    while pending:
-        unit_start, unit_end, is_code_line = pending.pop()
+
+    def heading_end(start: int, end: int) -> int | None:
+        return _heading_prefix_end(text, start, end) if preserve_headings else None
+
+    def flush(retry: tuple[int, int, bool] | None) -> bool:
+        """Emit ``current``, the only way a packed chunk is emitted.
+
+        If ``current`` exceeds the budget once tokenized exactly, its trailing units go
+        back to ``pending`` after ``retry`` (the work that caused the flush) and this
+        returns False so the caller retries; the chunk then ends on a unit boundary, so
+        a heading stays with its body. Otherwise ``current`` is emitted, left for the
+        caller to refill, and this returns True.
+        """
+        nonlocal sealed
+        if not current:
+            return True
+        if retry is not None:
+            pending.append(retry)
+        if _return_trailing_units(current, current_units, pending, chunk_size, budget):
+            sealed = True
+            return False
+        if retry is not None:
+            pending.pop()
+        sealed = False
+        if len(current_units) > 1:
+            # _return_trailing_units already verified that it fits.
+            chunks.append((current[0][0], current[-1][1]))
+        else:
+            _emit_token_chunk(
+                chunks,
+                current,
+                chunk_size,
+                overlap,
+                budget,
+                heading_end(current[0][0], current[-1][1]),
+            )
+        return True
+
+    while pending or current:
+        if not pending:
+            if flush(None):
+                break
+            continue
+        unit = pending.pop()
+        unit_start, unit_end, is_code_line = unit
         unit_words = [
             match.span() for match in _WORD.finditer(text, unit_start, unit_end)
         ]
@@ -585,14 +691,21 @@ def _chunk_spans_by_tokens(
             unit_count = budget.exact(unit_words)
         if unit_count > chunk_size:
             # Oversized code is packed line by line instead of being cut mid-line.
-            lines = _code_lines(text, (unit_start, unit_end))
+            lines = _code_lines(text, (unit_start, unit_end), preserve_headings)
             if lines is not None:
                 pending.extend((start, end, True) for start, end in reversed(lines))
                 continue
-            _emit_token_chunk(chunks, current, chunk_size, overlap, budget)
+            if not flush(unit):
+                continue
             current, current_units, current_count = [], [], 0
             chunks.extend(
-                _split_words_by_token_count(unit_words, chunk_size, overlap, budget)
+                _split_words_by_token_count(
+                    unit_words,
+                    chunk_size,
+                    overlap,
+                    budget,
+                    heading_end(unit_start, unit_end),
+                )
             )
             continue
 
@@ -601,32 +714,59 @@ def _chunk_spans_by_tokens(
             current_units = [(0, is_code_line)]
             continue
 
-        estimate = current_count + budget.count_range(current[-1][1], unit_end)
-        if estimate <= chunk_size - slack:
-            current_units.append((len(current), is_code_line))
-            current.extend(unit_words)
-            current_count = estimate
-            continue
+        if not sealed:
+            estimate = current_count + budget.count_range(current[-1][1], unit_end)
+            if (
+                estimate <= chunk_size - slack
+                or (estimate := budget.count(current + unit_words)) <= chunk_size
+            ):
+                current_units.append((len(current), is_code_line))
+                current.extend(unit_words)
+                current_count = estimate
+                continue
 
-        exact = budget.count(current + unit_words)
-        if exact <= chunk_size:
-            current_units.append((len(current), is_code_line))
-            current.extend(unit_words)
-            current_count = exact
+        if not flush(unit):
             continue
-
-        _emit_token_chunk(chunks, current, chunk_size, overlap, budget)
         tail = _trim_front(current, overlap, budget)
         tail = _fit_overlap(tail, unit_words, chunk_size, overlap, budget)
         current, current_units = _whole_line_tail(
-            current, current_units, len(current) - len(tail), overlap, budget
+            current,
+            current_units,
+            len(current) - len(tail),
+            unit_words,
+            chunk_size,
+            overlap,
+            budget,
+            headings=preserve_headings,
         )
         current_units.append((len(current), is_code_line))
         current.extend(unit_words)
         current_count = budget.count(current)
 
-    _emit_token_chunk(chunks, current, chunk_size, overlap, budget)
     return chunks
+
+
+def _return_trailing_units(
+    current: list[_Span],
+    current_units: list[tuple[int, bool]],
+    pending: list[tuple[int, int, bool]],
+    chunk_size: int,
+    budget: _TokenBudget,
+) -> bool:
+    """Move trailing units of an over-budget chunk back to ``pending``.
+
+    Offset estimates can undercount, so a chunk can exceed the budget once tokenized
+    exactly. Dropping whole units keeps it ending on a unit boundary instead of being
+    cut between words (which could leave a heading at its end). Returns whether any
+    unit moved.
+    """
+    moved = False
+    while len(current_units) > 1 and budget.exact(current) > chunk_size:
+        start, is_code_line = current_units.pop()
+        pending.append((current[start][0], current[-1][1], is_code_line))
+        del current[start:]
+        moved = True
+    return moved
 
 
 def _emit_token_chunk(
@@ -635,13 +775,16 @@ def _emit_token_chunk(
     chunk_size: int,
     overlap: int,
     budget: _TokenBudget,
+    heading_end: int | None = None,
 ) -> None:
     if not words:
         return
     if budget.exact(words) <= chunk_size:
         chunks.append((words[0][0], words[-1][1]))
     else:
-        chunks.extend(_split_words_by_token_count(words, chunk_size, overlap, budget))
+        chunks.extend(
+            _split_words_by_token_count(words, chunk_size, overlap, budget, heading_end)
+        )
 
 
 def _split_words_by_token_count(
@@ -649,7 +792,10 @@ def _split_words_by_token_count(
     chunk_size: int,
     overlap: int,
     budget: _TokenBudget,
+    heading_end: int | None = None,
 ) -> list[_Span]:
+    """Chunks of ``words`` cut between words; ``heading_end`` (the end of heading lines
+    opening the words) keeps that heading from filling a chunk on its own."""
     # Binary searches keep tokenizer calls near O(log n) per chunk instead of per word.
     words = list(words)
     chunks: list[_Span] = []
@@ -680,6 +826,12 @@ def _split_words_by_token_count(
                 else:
                     high = middle - 1
             end = low
+        if (
+            heading_end is not None
+            and end < len(words)
+            and words[end - 1][1] <= heading_end
+        ):
+            end = _join_heading_to_body(words, start, end, chunk_size, budget)
 
         # Trailing code fences must not form a chunk on their own: cut before the last
         # code word so they keep it company.
@@ -709,6 +861,28 @@ def _split_words_by_token_count(
         start = end - len(fitted)
 
     return chunks
+
+
+def _join_heading_to_body(
+    words: list[_Span], start: int, end: int, chunk_size: int, budget: _TokenBudget
+) -> int:
+    """New chunk end after splitting ``words[end]``, the body word that did not fit
+    after the heading ``words[start:end]``, so its first piece joins the heading.
+
+    Returns ``end`` unchanged if not even one character fits.
+    """
+    word_start, word_end = words[end]
+    low, high = word_start, word_end - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if budget.exact([(words[start][0], middle)]) <= chunk_size:
+            low = middle
+        else:
+            high = middle - 1
+    if low == word_start:
+        return end
+    words[end : end + 1] = [(word_start, low), (low, word_end)]
+    return end + 1
 
 
 def _fit_overlap(
