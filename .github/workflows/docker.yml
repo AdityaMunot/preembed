@@ -61,7 +61,8 @@ jobs:
           # Prereleases get their version tag only; `latest` follows full releases.
           flavor: latest=false
           tags: |
-            type=semver,pattern={{version}}
+            # pep440 accepts both 0.5.0 and Python-style prerelease tags such as v0.5.0rc1.
+            type=pep440,pattern={{version}}
             type=raw,value=latest,enable=${{ !github.event.release.prerelease }}
 
       - name: Build and push
