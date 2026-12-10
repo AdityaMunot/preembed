@@ -9,10 +9,46 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Imports the installed wheel; shared by the per-OS smoke tests below.
+  WHEEL_SMOKE: 'import preembed; assert "Hello" in preembed.clean_text("<p>Hello</p>"); print("preembed", preembed.__version__)'
 
 jobs:
+  check-version:
+    name: Check tag matches version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Compare release tag with pyproject.toml and rust/Cargo.toml
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          python -m pip install -q packaging
+          python - <<'PY'
+          import os, sys, tomllib
+          from packaging.version import InvalidVersion, Version
+
+          # PEP 440 normalization equates Cargo spellings such as 0.5.0-rc.1 and
+          # 0.5.0-dev.0 with 0.5.0rc1 and 0.5.0.dev0.
+          tag = os.environ["TAG"]
+          project = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          crate = tomllib.load(open("rust/Cargo.toml", "rb"))["package"]["version"]
+          print(f"tag={tag} pyproject={project} cargo={crate}")
+          try:
+              ok = tag.startswith("v") and Version(tag[1:]) == Version(project) == Version(crate)
+          except InvalidVersion as error:
+              sys.exit(f"invalid version: {error}")
+          if not ok:
+              sys.exit(f"release tag {tag} must be v<version> and both manifests must match")
+          PY
+
   build-linux-wheels:
     name: Build Linux ${{ matrix.target }} wheels (Python ${{ matrix.python-version }})
+    needs: check-version
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -35,6 +71,14 @@ jobs:
           args: --profile dist --out dist -i python${{ matrix.python-version }}
           manylinux: auto
 
+      # aarch64 wheels are cross-compiled and cannot run on this runner.
+      - name: Smoke test wheel
+        if: matrix.target == 'x86_64'
+        run: |
+          python -m pip install --pre --no-index --find-links dist preembed
+          python -c "$WHEEL_SMOKE"
+          preembed --version
+
       - uses: actions/upload-artifact@v4
         with:
           name: publish-linux-${{ matrix.target }}-py${{ matrix.python-version }}
@@ -43,6 +87,7 @@ jobs:
 
   build-macos-wheels:
     name: Build macOS ${{ matrix.target }} wheels
+    needs: check-version
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -73,6 +118,17 @@ jobs:
           command: build
           args: --profile dist --out dist -i python3.10 python3.11 python3.12 python3.13 python3.14
 
+      # The runner is Apple Silicon; x86_64 wheels are cross-compiled and not run here.
+      - name: Smoke test wheels
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          for py in python3.10 python3.11 python3.12 python3.13 python3.14; do
+            "$py" -m venv "smoke-$py"
+            "smoke-$py/bin/python" -m pip install -q --pre --no-index --find-links dist preembed
+            "smoke-$py/bin/python" -c "$WHEEL_SMOKE"
+            "smoke-$py/bin/python" -m preembed --version
+          done
+
       - uses: actions/upload-artifact@v4
         with:
           name: publish-macos-${{ matrix.target }}
@@ -81,6 +137,7 @@ jobs:
 
   build-windows-wheels:
     name: Build Windows wheels (Python ${{ matrix.python-version }})
+    needs: check-version
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -102,6 +159,13 @@ jobs:
           command: build
           args: --profile dist --out dist
 
+      - name: Smoke test wheel
+        shell: bash
+        run: |
+          python -m pip install --pre --no-index --find-links dist preembed
+          python -c "$WHEEL_SMOKE"
+          preembed --version
+
       - uses: actions/upload-artifact@v4
         with:
           name: publish-windows-py${{ matrix.python-version }}
@@ -110,6 +174,7 @@ jobs:
 
   build-sdist:
     name: Build source distribution
+    needs: check-version
     runs-on: ubuntu-latest
 
     steps:

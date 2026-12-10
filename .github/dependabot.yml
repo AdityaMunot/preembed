@@ -33,12 +33,21 @@ updates:
     commit-message:
       prefix: fuzz
 
-  # Python: pyproject extras (dev, lint, bench pins, optional integrations).
-  # Benchmark pins match published tables; bumping them means re-running benchmarks.
+  # Python: pyproject extras (dev, lint, optional integrations).
   - package-ecosystem: pip
     directory: /
     schedule:
       interval: monthly
+    # The `bench` extra pins the versions behind the published benchmark tables;
+    # bump them by hand when the benchmarks are rerun. langchain-text-splitters and
+    # tiktoken also appear in other extras as lower bounds, which never need a bump.
+    ignore:
+      - dependency-name: beautifulsoup4
+      - dependency-name: langchain-text-splitters
+      - dependency-name: semchunk
+      - dependency-name: chonkie
+      - dependency-name: tiktoken
+      - dependency-name: datasketch
     groups:
       python:
         patterns: ["*"]

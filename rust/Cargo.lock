@@ -392,7 +392,7 @@ dependencies = [
 
 [[package]]
 name = "preembed_core"
-version = "0.4.0"
+version = "0.5.0-dev.0"
 dependencies = [
  "aho-corasick",
  "criterion",
