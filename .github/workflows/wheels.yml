@@ -1,12 +1,11 @@
 name: Wheels
 
+# Weekly check that wheels still build on every platform. Release wheels are built once,
+# by publish.yml, when a GitHub release is published.
 on:
   workflow_dispatch:
   schedule:
     - cron: "0 6 * * 1"
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: read

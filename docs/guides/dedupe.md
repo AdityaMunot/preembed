@@ -20,7 +20,7 @@ for dup in result.duplicates:
 
 ## Tuning
 
-`near_duplicate_threshold` (`--near-threshold`, default 0.9, in (0, 1]) sets how similar two chunks must be to count as near-duplicates; lower it to remove more loosely matching copies. `near_duplicates=False` (`--no-near-dupes`) removes only exact and normalized duplicates. Then no shingles are kept, so the dedupe index stays small: on the 100 MB synthetic scale corpus, `stream()` peaked at 50 MB RSS instead of 253 MB.
+`near_duplicate_threshold` (`--near-threshold`, default 0.9, in (0, 1]) sets how similar two chunks must be to count as near-duplicates; lower it to remove more loosely matching copies. `near_duplicates=False` (`--no-near-dupes`) removes only exact and normalized duplicates. Then no shingles are kept, so the dedupe index stays small: on the 100 MiB synthetic scale corpus, `stream()` peaked at 46 MiB RSS instead of 238 MiB.
 
 ```python
 Pipeline(near_duplicate_threshold=0.8)  # also remove chunks about 80% similar

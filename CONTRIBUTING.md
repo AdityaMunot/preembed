@@ -35,3 +35,10 @@ CI runs all of these on every pull request.
 ## Scope
 
 preembed prepares documents for embedding. Embedders, retrievers, and vector store integrations are out of scope.
+
+## Release checklist
+
+1. Bump `version` in `pyproject.toml` and `rust/Cargo.toml`.
+2. Rename `## [Unreleased]` in `CHANGELOG.md` to the version and release date, and check `docs/MIGRATING.md` covers the release.
+3. Rerun the benchmarks (`benchmarks/run_benchmarks.py`, `real_docs.py`, `scale.py`; `pip install -e ".[bench]"` for the pinned competitors) and update the numbers and dates in `benchmarks/README.md`, `docs/benchmarks.md`, and `README.md`.
+4. Merge, then publish: `gh release create vX.Y.Z --title vX.Y.Z --notes-file <notes>` (creates the tag). Publishing the release builds and uploads wheels (`publish.yml`) and the Docker image.

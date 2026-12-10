@@ -8,7 +8,7 @@ Three benchmarks compare preembed with common Python alternatives:
 
 How much preembed removes depends on how much duplication the corpus has. Versioned docs folders and scraped sites shrink a lot; clean single-version docs barely change (see [generalization](#generalization-clean-single-version-docs)).
 
-All competitor libraries are optional (`pip install -e ".[bench]"`); missing ones are skipped with a note.
+All competitor libraries are optional; missing ones are skipped with a note. `pip install -e ".[bench]"` installs the exact versions behind the published tables (listed below); the LlamaIndex row of `real_docs.py` also needs `pip install -e ".[llamaindex]"`. Speed ratios and chunk counts depend on these versions, so with other versions expect different numbers.
 
 ## Synthetic corpus
 
@@ -74,16 +74,16 @@ Both datasketch rows use the same normalized 3-word shingles as preembed and bui
 | bs4 + LangChain + exact dedupe | 0.593 | 36.5 | 3372 | 11429 |
 | bs4 (also drops nav/footer) + LangChain + exact dedupe | 0.582 | 37.2 | 3438 | 11402 |
 
-### Quality (synthetic ground truth; 43 duplicate documents of each kind, 42 reordered)
+### Quality (synthetic ground truth; about 43 duplicate documents of each kind)
 
-Share of chunks from injected duplicate documents that each pipeline removed. The first two kinds have the same text as the source apart from whitespace; in the others the chunk text differs.
+Share of chunks from injected duplicate documents that each pipeline removed, rounded to whole percent: with about 43 documents per kind (42 reordered), finer figures would be noise. The first two kinds have the same text as the source apart from whitespace; in the others the chunk text differs.
 
 | pipeline | exact | reformatted | 1% words | 5% words | 15% words | sentences edited | blocks reordered | original chunks removed |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | *text differs from source?* | *no* | *whitespace only* | *yes* | *yes* | *yes* | *yes* | *yes* | |
-| preembed `Pipeline.run` | 100% | 100% | 93.8% | 26.9% | 0% | 38.6% | 2.6% | 0 |
-| bs4 + LangChain + exact dedupe | 100% | 11.9% | 23.1% | 1.4% | 0.4% | 19.4% | 0.8% | 16 |
-| bs4 (also drops nav/footer) + LangChain + exact dedupe | 100% | 11.9% | 22.8% | 0.7% | 0.4% | 20.2% | 0.8% | 0 |
+| preembed `Pipeline.run` | 100% | 100% | 94% | 27% | 0% | 39% | 3% | 0 |
+| bs4 + LangChain + exact dedupe | 100% | 12% | 23% | 1% | <1% | 19% | 1% | 16 |
+| bs4 (also drops nav/footer) + LangChain + exact dedupe | 100% | 12% | 23% | 1% | <1% | 20% | 1% | 0 |
 
 At a 0.9 Jaccard threshold on 3-word shingles, preembed catches light edits but not heavier rewrites: one substituted word in 20 already drops most chunk pairs below the threshold, and reordered blocks produce different chunks. Whether those should count as duplicates depends on the corpus.
 
@@ -95,7 +95,7 @@ Share of output chunks containing a boilerplate marker:
 | bs4 + LangChain + exact dedupe | 6.7% | 6.6% | 2.9% | 3.8% |
 | bs4 (also drops nav/footer) + LangChain + exact dedupe | 0% | 0% | 3.0% | 3.8% |
 
-preembed removes banners whose class or id contains a token such as `cookie`, `consent` or `gdpr`; it keeps every held-out banner, the same as the baselines. No pipeline leaked `<script>` or `<style>` content. With `--unicode` (22.7 MB) preembed removes 95.5%, 40.0%, 0.6%, 40.5% and 5.7% of the five edited kinds and leaks no in-list banner. With about 43 documents per kind, the harder kinds swing by 10 points or more between corpora, so read them as rough levels.
+preembed removes banners whose class or id contains a token such as `cookie`, `consent` or `gdpr`; it keeps every held-out banner, the same as the baselines. No pipeline leaked `<script>` or `<style>` content. With `--unicode` (22.7 MB) preembed removes about 96%, 40%, 1%, 41% and 6% of the five edited kinds and leaks no in-list banner. With about 43 documents per kind, the harder kinds swing by 10 points or more between corpora, so read them as rough levels.
 
 ### Summary
 
@@ -107,7 +107,7 @@ preembed removes banners whose class or id contains a token such as `cookie`, `c
 
 ## Changes since 0.4.0
 
-Same machine, 0.4.0 and the 0.5.0 candidate (commit `0114e9a`) both built from source with `maturin develop --release`, runs interleaved, best of 21 timings, on the 2,000-document synthetic corpus as it was before the harder duplicate kinds were added (21.5 MB) unless noted. Output is identical between the two versions: 10,607 chunks.
+Same machine, 0.4.0 and the 0.5.0 candidate (commit `0114e9a`) both built from source with `maturin develop --release`, runs interleaved, best of 21 timings, on the 2,000-document synthetic corpus as it was before the harder duplicate kinds were added (21.5 MB) unless noted. The 0.5.0 candidate's 100 MiB rows are the single runs of the [scale table](#scale-and-memory) (2026-12-10, commit `0114e9a`). Output is identical between the two versions: 10,607 chunks.
 
 | measurement | 0.4.0 | 0.5.0 candidate | change |
 |---|---:|---:|---:|
@@ -117,8 +117,8 @@ Same machine, 0.4.0 and the 0.5.0 candidate (commit `0114e9a`) both built from s
 | `dedupe_chunks` | 218 ms | 147 ms | 33% faster |
 | `Pipeline.run`, no dedupe or scoring | 278 ms | 235 ms | 16% faster |
 | `Pipeline.run` | 760 ms | 405 ms | 47% faster |
-| `Pipeline.run`, 100 MiB synthetic | 3.95 s, 1,432 MiB peak RSS | 2.12 s, 495 MiB peak RSS | 46% faster, 65% less memory |
-| `Pipeline.stream`, 100 MiB synthetic | 5.05 s, 74 MiB peak RSS, 27,312 chunks | 2.38 s, 241 MiB peak RSS, 25,978 chunks | 53% faster; removes duplicates across batches |
+| `Pipeline.run`, 100 MiB synthetic | 3.95 s, 1,432 MiB peak RSS | 2.1 s, 500 MiB peak RSS | about 47% faster, 65% less memory |
+| `Pipeline.stream`, 100 MiB synthetic | 5.05 s, 74 MiB peak RSS, 27,312 chunks | 2.4 s, 246 MiB peak RSS, 25,978 chunks | about 52% faster; removes duplicates across batches |
 
 - Cleaning: a linear-time scanner (security audit), a memchr search for closing tags and fewer allocations per line.
 - Dedupe: the native index ranks shingles with a fixed array of 8-bit frequency counters, so re-ranking is one linear pass; normalization uses a lookup table and each word is hashed once. `run()` and `stream()` share this index, which returns ids instead of copying chunk text back to Python.
@@ -152,7 +152,7 @@ Every recipe chunks at 512 `cl100k_base` tokens with 64 overlap. The selected fi
 
 - Without dedupe, 78% of top-5 results are copies, so an agent sees about one distinct page per query, and the index holds about 31x more vectors. The copies also crowd out the current release: only 74 to 82% of queries get the `edge` page in the top 5.
 - LangChain's `index()` and the LlamaIndex docstore hash content together with metadata. The source path differs between release folders, so neither removes these copies.
-- A plain content hash removes most of them. preembed keeps about 21% fewer chunks than the hash and 14 to 15% fewer than MinHash, while also cleaning and scoring. The dedupe rows keep the first copy in file order, and `edge` sorts before the `v*` folders, so they keep the current version. Frontmatter syntax is dropped but each page's title and description stay as text; 0.4.0 kept the whole block (2,145 chunks), and stripping it entirely lowers hit@5 to 90% because those descriptions are what the queries ask about.
+- A plain content hash removes most of them, and on this test hash and MinHash dedupe already reach 99 to 100% version-aware hit@5 (the queries are the pages' own descriptions), so hit@5 does not separate them from preembed. preembed keeps about 21% fewer chunks than the hash and 14 to 15% fewer than MinHash, while also cleaning and scoring. The dedupe rows keep the first copy in file order, and `edge` sorts before the `v*` folders, so they keep the current version. Frontmatter syntax is dropped but each page's title and description stay as text; 0.4.0 kept the whole block (2,145 chunks), and stripping it entirely lowers hit@5 to 90% because those descriptions are what the queries ask about.
 - With `keep` and `group`, preembed reads one version of each page, preferring the newest release that has it (212 files here): no redundant results and more distinct pages per query. It is also fastest because it reads only those files.
 
 ## Generalization: clean single-version docs
@@ -214,14 +214,14 @@ Four workers save about 20% end to end. Dedupe and scoring stay sequential, and 
 
 **Where the memory goes.**
 
-- `stream()` without dedupe, or with `near_duplicates=False`, is nearly flat: 49 to 62 MiB at 100 MiB and 173 to 254 MiB at 1,024 MiB, mostly the interpreter, the file list and one batch.
-- With dedupe, the native `DedupeIndex` is nearly all of the rest. It keeps 8 bytes per word of every retained chunk, plus posting lists and up to 64 MiB of shingle frequency counters. RSS grows by about 2.1 MiB per MiB of synthetic input (current RSS fit) and, fitted on the peak in the first scale run, 4.7 to 5.5 MiB per MiB of new WikiText (its vocabulary is larger and chunks repeat less). Duplicates add nothing: the second WikiText pass is removed without growing the index (2,579 MiB peak after 1,024 MiB, of which about 511 MiB is unique). The peak sits above the steady size because the shingle vector grows by doubling. Python's share in `stream()` is small: four integers per retained chunk, rebuilt into a `ChunkMetadata` only when a duplicate refers to it (11 MiB Python peak on 100 MiB of synthetic input, 13 MiB when it kept a `ChunkMetadata` per chunk).
+- `stream()` without dedupe, or with `near_duplicates=False`, is nearly flat: 46 to 62 MiB at 100 MiB (46 MiB with `near_duplicates=False` against 238 MiB with it on, synthetic) and 173 to 254 MiB at 1,024 MiB, mostly the interpreter, the file list and one batch.
+- With dedupe, the native `DedupeIndex` is nearly all of the rest. It costs about 16.5 bytes per retained shingle (roughly one per word), counting posting lists, shingle frequency counters and hash tables: on the 100 MiB synthetic corpus the index held 12.14M shingles in about 191 MiB. RSS grows by about 2.1 MiB per MiB of synthetic input (current RSS fit) and, fitted on the peak in the first scale run, 4.7 to 5.5 MiB per MiB of new WikiText (its vocabulary is larger and chunks repeat less). Duplicates add nothing: the second WikiText pass is removed without growing the index (2,579 MiB peak after 1,024 MiB, of which about 511 MiB is unique). The peak sits above the steady size because the shingle vector grows by doubling. Python's share in `stream()` is small: four integers per retained chunk, rebuilt into a `ChunkMetadata` only when a duplicate refers to it (11 MiB Python peak on 100 MiB of synthetic input, 13 MiB when it kept a `ChunkMetadata` per chunk).
 - `run()` holds every chunk string, its metadata and its scored `Chunk` (about 4.7x the input in Python allocations on WikiText) and builds the dedupe index on top, so it needs about 4 to 10x the corpus size. The index is released before scoring. Use `stream()` above a few hundred MiB.
-- `run()` used to dedupe through `dedupe_chunks`, which copies each chunk into the native core and returns retained and removed text back to Python (removed text twice). It now uses the same `DedupeIndex` as `stream()`, which returns only ids, and releases the index before scoring. Same output; see [changes since 0.4.0](#changes-since-040) for the before and after (1,432 MiB to 495 MiB peak RSS on 100 MiB of synthetic input).
+- `run()` used to dedupe through `dedupe_chunks`, which copies each chunk into the native core and returns retained and removed text back to Python (removed text twice). It now uses the same `DedupeIndex` as `stream()`, which returns only ids, and releases the index before scoring. Same output; see [changes since 0.4.0](#changes-since-040) for the before and after (1,432 MiB to 500 MiB peak RSS on 100 MiB of synthetic input).
 
 ## Caveats
 
-- Absolute timings come from one machine and vary between runs; ratios are more stable.
+- Absolute timings come from one machine and vary between runs; ratios are more stable but depend on the competitor versions pinned in the `bench` extra.
 - Chunkers count size differently (characters, words, or tokens), so chunk counts are not directly comparable.
 - The baselines do less work: preembed also normalizes Unicode, tracks offsets, and scores chunks.
 - `run_benchmarks.py` reports the median of 5 runs after a warmup in these tables (`--repeats 5`); `real_docs.py` the best of 3; `scale.py` (after its warmup) and the parallel table a single run.
