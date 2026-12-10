@@ -28,7 +28,7 @@ preembed is a Python library and CLI with a Rust core. It sits between your raw 
   <div class="pe-stat"><span class="pe-stat__value">0</span><span class="pe-stat__label">required dependencies</span></div>
 </div>
 
-<small>Numbers from the [benchmarks](benchmarks.md) on an Apple M5 Pro. How much preembed removes depends on how much repeated text your corpus has: most of a versioned docs folder, little on clean single-version docs.</small>
+<small>Numbers from the [benchmarks](benchmarks.md). How much preembed removes depends on how much repeated text your corpus has: most of a versioned docs folder, little on clean single-version docs.</small>
 
 ## Quickstart
 

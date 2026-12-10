@@ -24,7 +24,7 @@ preembed export docs/ -o chunks.jsonl --workers 4
 
 ### How much faster
 
-On the 100 MB synthetic corpus of the [scale benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#scale-and-memory) (Apple M5 Pro, one run each):
+On the 100 MB synthetic corpus of the [scale benchmark](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#scale-and-memory) (one run each):
 
 | workers | `run` seconds | `stream` seconds |
 |---:|---:|---:|

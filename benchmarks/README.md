@@ -23,7 +23,7 @@ The report prints to stdout, and full results (every repeat, machine details, li
 
 **Method.** One process, one warmup, median of 5 runs (`--repeats 5`; the script defaults to 3). Chunkers all receive the same cleaned text and target 256 words with 32 overlap (LangChain's character splitter gets the equivalent character count); the token table uses tiktoken `cl100k_base`, with special-token text treated as plain text everywhere. Dedupe rows all receive the same preembed chunks. The quality table compares `Pipeline.run` with BeautifulSoup + LangChain + exact-set dedupe.
 
-Measured on an Apple M5 Pro, macOS 27.2.1, CPython 3.12.2, with preembed `main` after 0.4.0 (the 0.5.0 candidate), beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0, semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, and datasketch 2.0.0. All tables are from the current corpus (2,000 documents, 21.6 MB), measured 2026-12-10 on `main` at commit `240a820`, median of 5 runs.
+Measured on a single arm64 machine with CPython 3.12.2 and preembed `main` after 0.4.0 (the 0.5.0 candidate), beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0, semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, and datasketch 2.0.0. All tables are from the current corpus (2,000 documents, 21.6 MB), measured 2026-12-10 on `main` at commit `240a820`, median of 5 runs.
 
 ### Cleaning (21.6 MB, all documents)
 
@@ -183,7 +183,7 @@ python benchmarks/scale.py --synthetic --size-mb 1024 --duplicate-rate 0.15
 python benchmarks/scale.py --synthetic --size-mb 100 --workers 4
 ```
 
-All sizes in this section are binary MiB (1,048,576 bytes), as `scale.py` reports them. Measured on an Apple M5 Pro (24 GB), macOS 27.2.1, CPython 3.12.2, default `Pipeline()` (512 words, overlap 64, dedupe and scoring on), `batch_size=50`. Synthetic rows were re-measured on 2026-12-10 at commit `240a820`; the WikiText rows are from the first scale run, before the 0.5.0 speedups, so they overstate time and memory. `stream-nodedupe` is `stream()` with `dedupe=False`, the floor without the dedupe index. One run each (not best of N); the Python peak column comes from a separate `--tracemalloc` run.
+All sizes in this section are binary MiB (1,048,576 bytes), as `scale.py` reports them. Measured on a single arm64 machine with 24 GB of RAM and CPython 3.12.2, default `Pipeline()` (512 words, overlap 64, dedupe and scoring on), `batch_size=50`. Synthetic rows were re-measured on 2026-12-10 at commit `240a820`; the WikiText rows are from the first scale run, before the 0.5.0 speedups, so they overstate time and memory. `stream-nodedupe` is `stream()` with `dedupe=False`, the floor without the dedupe index. One run each (not best of N); the Python peak column comes from a separate `--tracemalloc` run.
 
 | corpus | mode | seconds | MiB/s | peak RSS (MiB) | Python peak (MiB) | chunks kept | duplicates removed |
 |---|---|---:|---:|---:|---:|---:|---:|

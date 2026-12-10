@@ -1,6 +1,6 @@
 # Benchmarks
 
-Measured on an Apple M5 Pro with the 0.5.0 candidate (`main`); [changes since 0.4.0](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#changes-since-040) lists what got faster or slower. Methodology, every table, library versions, and how to reproduce the runs are in [benchmarks/README.md](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
+Measured on a single arm64 machine with the 0.5.0 candidate (`main`). Absolute times depend on hardware; compare the ratios. [changes since 0.4.0](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#changes-since-040) lists what got faster or slower. Methodology, every table, library versions, and how to reproduce the runs are in [benchmarks/README.md](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
 
 How much preembed removes depends on how much duplication the corpus has: most of a versioned docs folder, close to nothing on clean single-version docs such as FastAPI's or pydantic's ([generalization](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#generalization-clean-single-version-docs)).
 
