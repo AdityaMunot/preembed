@@ -3,27 +3,30 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import heapq
 import json
 import logging
 import math
 import os
 import re
+import stat
 import sys
+import tempfile
 from array import array
 from bisect import bisect_left
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from collections.abc import Callable, Mapping
-from typing import Any
+from collections.abc import Callable, Iterator, Mapping
+from typing import Any, TextIO
 
 from . import __version__, report
 from . import preembed_core as _core
-from ._config import load_function
+from ._config import load_function, read_config
 from .compare import compare as compare_retrieval
 from .compare import load_queries
-from .text import score_chunks
+from .text import PreembedError, _token_count, score_chunks
 from .pipeline import (
     KEEP_POLICIES,
     KeepPolicy,
@@ -310,14 +313,17 @@ def build_parser() -> argparse.ArgumentParser:
         "-o",
         metavar="PATH",
         required=True,
-        help="destination .jsonl file",
+        help="destination .jsonl file, or - for stdout",
     )
     export.add_argument(
         "--min-score",
         type=_unit_float,
         metavar="F",
         default=None,
-        help="drop chunks scoring below this (default: keep all)",
+        help=(
+            "drop chunks scoring below this; turns scoring on even if --config "
+            "sets score: false (default: keep all)"
+        ),
     )
 
     compare = subparsers.add_parser(
@@ -385,16 +391,36 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else EXIT_USAGE
 
+    settings: dict[str, Any] = {}
+    if args.config:
+        try:
+            settings = read_config(Path(args.config))
+        except (OSError, ValueError, ImportError) as exc:
+            return _usage_error(f"--config {args.config}: {exc}")
+    # Flags replace config values before anything is validated or imported, so a
+    # setting a flag supersedes cannot fail the run.
     try:
-        base = Pipeline.from_config(args.config) if args.config else Pipeline()
-    except (OSError, ValueError, TypeError, ImportError) as exc:
-        return _usage_error(f"--config {args.config}: {exc}")
-    chunk_size = base.chunk_size if args.chunk_size is None else args.chunk_size
-    overlap = base.overlap if args.overlap is None else args.overlap
-    if overlap >= chunk_size:
+        overrides = _flag_settings(args)
+    except ValueError as exc:
+        return _usage_error(str(exc))
+    settings.update(overrides)
+    defaults = Pipeline()
+    chunk_size = settings.get("chunk_size", defaults.chunk_size)
+    overlap = settings.get("overlap", defaults.overlap)
+    if (
+        type(chunk_size) is int
+        and type(overlap) is int
+        and 0 <= overlap
+        and 0 < chunk_size <= overlap
+    ):
         return _usage_error(
             f"--overlap ({overlap}) must be smaller than --chunk-size ({chunk_size})"
         )
+    try:
+        pipeline = Pipeline.from_config(settings)
+    except (ValueError, TypeError) as exc:
+        prefix = f"--config {args.config}: " if args.config and not overrides else ""
+        return _usage_error(f"{prefix}{exc}")
 
     if args.command != "config":
         source = Path(args.source)
@@ -406,12 +432,16 @@ def main(argv: list[str] | None = None) -> int:
         if not (source.is_file() or source.is_dir()):
             return _usage_error(f"source must be a file or folder: {args.source}")
 
-    try:
-        pipeline = _apply_flags(base, args)
-    except ValueError as exc:
-        return _usage_error(str(exc))
     if args.command == "config":
         return _run_config_dump(args, pipeline)
+    # check always scores (its low-quality threshold needs scores); export follows
+    # the config unless --min-score needs scores; compare ranks unscored chunks.
+    if args.command == "check" or (
+        args.command == "export" and args.min_score is not None
+    ):
+        pipeline = replace(pipeline, score=True)
+    elif args.command == "compare":
+        pipeline = replace(pipeline, score=False)
     if pipeline.on_error == "skip":
         # Collect only so the summary can report skipped documents; config stays "skip".
         pipeline = replace(pipeline, on_error="collect")
@@ -429,7 +459,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "compare":
             return _run_compare(args, pipeline)
         return _run_export(args, pipeline)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, PreembedError) as exc:
         return _usage_error(str(exc))
     finally:
         if handler is not None:
@@ -437,8 +467,8 @@ def main(argv: list[str] | None = None) -> int:
             logger.setLevel(previous_level)
 
 
-def _apply_flags(base: Pipeline, args: argparse.Namespace) -> Pipeline:
-    """Return base with every explicitly given pipeline flag applied."""
+def _flag_settings(args: argparse.Namespace) -> dict[str, Any]:
+    """The pipeline settings of every explicitly given pipeline flag."""
     overrides: dict[str, Any] = {}
     if args.chunk_size is not None:
         overrides["chunk_size"] = args.chunk_size
@@ -468,12 +498,7 @@ def _apply_flags(base: Pipeline, args: argparse.Namespace) -> Pipeline:
         overrides["max_workers"] = args.workers
     if args.on_error is not None:
         overrides["on_error"] = args.on_error
-    # check and export report scores; compare ranks unscored chunks.
-    if args.command in ("check", "export"):
-        overrides["score"] = True
-    elif args.command == "compare":
-        overrides["score"] = False
-    return replace(base, **overrides)
+    return overrides
 
 
 def _run_config_dump(args: argparse.Namespace, pipeline: Pipeline) -> int:
@@ -524,7 +549,7 @@ def _usage_error(message: str) -> int:
 def _run_check(args: argparse.Namespace, pipeline: Pipeline) -> int:
     if args.report:
         conflict = _output_conflict(
-            "--report", Path(args.report), Path(args.source), pipeline
+            "--report", Path(args.report), Path(args.source), pipeline, args.config
         )
         if conflict:
             return _usage_error(conflict)
@@ -1203,39 +1228,102 @@ def _run_compare(args: argparse.Namespace, pipeline: Pipeline) -> int:
 
 
 def _run_export(args: argparse.Namespace, pipeline: Pipeline) -> int:
-    output = Path(args.output)
-    conflict = _output_conflict("--output", output, Path(args.source), pipeline)
-    if conflict:
-        return _usage_error(conflict)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    written = 0
-    superseded = 0
-    with output.open("w", encoding="utf-8") as handle:
-        for batch in pipeline.stream(str(args.source), batch_size=50):
-            for warning in batch.warnings:
-                print(f"preembed: warning: {warning}", file=sys.stderr)
-            for error in batch.errors:
-                print(
-                    f"preembed: warning: skipped {error.name}: "
-                    f"{error.error_type}: {error.message}",
-                    file=sys.stderr,
-                )
-            superseded += len(batch.superseded)
-            for chunk in batch.scored_chunks:
-                if (
-                    args.min_score is not None
-                    and chunk.score is not None
-                    and chunk.score < args.min_score
-                ):
-                    _log_below_threshold(chunk, args.min_score)
-                    continue
-                handle.write(json.dumps(_chunk_record(chunk), ensure_ascii=False))
-                handle.write("\n")
-                written += 1
+    if args.output == "-":
+        written, superseded = _write_chunks(args, pipeline, sys.stdout)
+        destination = "stdout"
+    else:
+        output = Path(args.output)
+        conflict = _output_conflict(
+            "--output", output, Path(args.source), pipeline, args.config
+        )
+        if conflict:
+            return _usage_error(conflict)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        with _replace_when_done(output) as handle:
+            written, superseded = _write_chunks(args, pipeline, handle)
+        destination = str(output)
     if superseded:
         print(f"skipped {superseded} superseded documents (--group)", file=sys.stderr)
-    print(f"wrote {written} chunks to {output}", file=sys.stderr)
+    print(f"wrote {written} chunks to {destination}", file=sys.stderr)
     return EXIT_OK
+
+
+def _write_chunks(
+    args: argparse.Namespace, pipeline: Pipeline, handle: TextIO
+) -> tuple[int, int]:
+    """Write the chunks as JSONL; return how many, and the superseded documents."""
+    written = 0
+    superseded = 0
+    for batch in pipeline.stream(str(args.source), batch_size=50):
+        for warning in batch.warnings:
+            print(f"preembed: warning: {warning}", file=sys.stderr)
+        for error in batch.errors:
+            print(
+                f"preembed: warning: skipped {error.name}: "
+                f"{error.error_type}: {error.message}",
+                file=sys.stderr,
+            )
+        superseded += len(batch.superseded)
+        chunks = batch.scored_chunks if pipeline.score else _unscored(batch, pipeline)
+        for chunk in chunks:
+            if (
+                args.min_score is not None
+                and chunk.score is not None
+                and chunk.score < args.min_score
+            ):
+                _log_below_threshold(chunk, args.min_score)
+                continue
+            handle.write(json.dumps(_chunk_record(chunk), ensure_ascii=False))
+            handle.write("\n")
+            written += 1
+    return written, superseded
+
+
+def _unscored(batch: PipelineResult, pipeline: Pipeline) -> list[Chunk]:
+    """The batch's chunks with their metadata and sizes, but no score or warnings."""
+    tokenizer = pipeline.tokenizer
+    return [
+        Chunk(
+            text,
+            tokens=len(text.split())
+            if tokenizer is None
+            else _token_count(text, tokenizer),
+            source_document=meta.source_document,
+            chunk_index=meta.chunk_index,
+            start_offset=meta.start_offset,
+            end_offset=meta.end_offset,
+            code_language=meta.code_language,
+        )
+        for text, meta in zip(batch.chunks, batch.chunk_metadata, strict=True)
+    ]
+
+
+@contextlib.contextmanager
+def _replace_when_done(path: Path) -> Iterator[TextIO]:
+    """Write to a hidden temporary file beside path, moved over it only on success.
+
+    A failed run leaves an existing file as it was. A symlink keeps pointing at
+    its target, which is the file replaced.
+    """
+    target = Path(os.path.realpath(path))
+    try:
+        mode = stat.S_IMODE(os.stat(target).st_mode)
+    except FileNotFoundError:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
+    fd, temp = tempfile.mkstemp(
+        dir=target.parent, prefix=f".{target.name}.", suffix=".tmp"
+    )
+    try:
+        with open(fd, "w", encoding="utf-8") as handle:
+            yield handle
+        os.chmod(temp, mode)
+        os.replace(temp, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        raise
 
 
 def _log_below_threshold(chunk: Chunk, min_score: float) -> None:
@@ -1256,10 +1344,16 @@ def _log_below_threshold(chunk: Chunk, min_score: float) -> None:
 
 
 def _output_conflict(
-    option: str, output: Path, source: Path, pipeline: Pipeline
+    option: str,
+    output: Path,
+    source: Path,
+    pipeline: Pipeline,
+    config: str | None = None,
 ) -> str | None:
     """Why writing ``output`` would overwrite an input or be read on later runs."""
     target = output.resolve()
+    if config and (target == Path(config).resolve() or _same_file(target, config)):
+        return f"{option} {output} is the --config file; write it elsewhere"
     if source.is_file():
         if target == source.resolve() or _same_file(target, source):
             return f"{option} {output} is the input document; write it elsewhere"
@@ -1319,7 +1413,7 @@ def _symlink_to(target: Path, root: Path, readers: Mapping[str, Any]) -> str | N
     return None
 
 
-def _same_file(a: Path, b: Path) -> bool:
+def _same_file(a: Path | str, b: Path | str) -> bool:
     try:
         return os.path.samefile(a, b)
     except OSError:

@@ -23,7 +23,7 @@ Shared by `check`, `export`, `compare`, and `config dump`.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--config FILE` | | load settings from a `.json`, `.yaml` (needs PyYAML), or `.toml` (Python 3.11+) file; flags given override it. A relative `FILE.py` in its `keep`/`group` is found next to the file. See [Configuration](../guides/configuration.md) |
+| `--config FILE` | | load settings from a `.json`, `.yaml` (needs PyYAML), or `.toml` (Python 3.11+) file; flags given override it before the settings are validated, and a `keep`/`group` function a flag replaces is not imported. A relative `FILE.py` in its `keep`/`group` is found next to the file. See [Configuration](../guides/configuration.md) |
 | `--chunk-size N` | 512 | maximum words (or tokens, with `--tokenizer`) per chunk |
 | `--overlap N` | 64 | overlap between chunks; must be smaller than the chunk size |
 | `--chunk-mode {word,semantic}` | `word` | see [Chunking](../guides/chunking.md) |
@@ -44,10 +44,10 @@ Shared by `check`, `export`, `compare`, and `config dump`.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--min-score F` | 0.5 | chunks scoring below this are low quality |
+| `--min-score F` | 0.5 | chunks scoring below this are low quality. `check` always scores chunks, even if the config sets `score: false` |
 | `--max-low-quality-ratio F` | 0.25 | fail if the low-quality chunk ratio exceeds this |
 | `--max-duplicate-ratio F` | unset | fail if the duplicate ratio exceeds this |
-| `--report PATH` | | also write a full report (`.json`, `.md`, or `.html`). The input file itself, or a path inside the SOURCE folder with a suffix preembed reads, is a usage error. Without a report, or with `.html`, `check` streams batches (bounded memory); `.json` and `.md` list every chunk, so they need a full `run()` |
+| `--report PATH` | | also write a full report (`.json`, `.md`, or `.html`). The input file itself, the `--config` file, or a path inside the SOURCE folder with a suffix preembed reads, is a usage error (also through a symlink or hardlink). Without a report, or with `.html`, `check` streams batches (bounded memory); `.json` and `.md` list every chunk, so they need a full `run()` |
 | `--format {text,json}` | `text` | summary output format |
 
 Exit codes: `0` all thresholds pass, `1` a threshold fails, `2` usage or input error.
@@ -56,10 +56,10 @@ Exit codes: `0` all thresholds pass, `1` a threshold fails, `2` usage or input e
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--output PATH`, `-o PATH` | required | destination `.jsonl` file; like `--report`, it cannot be an input or a readable file inside SOURCE |
-| `--min-score F` | keep all | drop chunks scoring below this |
+| `--output PATH`, `-o PATH` | required | destination `.jsonl` file, or `-` for stdout; like `--report`, it cannot be an input, the `--config` file, or a readable file inside SOURCE. The file is replaced only when the export succeeds, so a failed run leaves an existing file unchanged |
+| `--min-score F` | keep all | drop chunks scoring below this; turns scoring on even if the config sets `score: false` |
 
-Each line is a JSON object with `text`, `score`, `tokens`, `warnings`, `source_document`, `chunk_index`, `start_offset`, `end_offset`, and `code_language`. Export uses `Pipeline.stream()`, so memory grows with the unique content kept rather than the corpus size.
+Each line is a JSON object with `text`, `score`, `tokens`, `warnings`, `source_document`, `chunk_index`, `start_offset`, `end_offset`, and `code_language`. With `score: false` in the config and no `--min-score`, chunks are not scored: `score` is `null` and `warnings` is empty. Warnings and the summary line go to stderr, so `-o -` output can be piped. Export uses `Pipeline.stream()`, so memory grows with the unique content kept rather than the corpus size.
 
 ## `compare`
 

@@ -821,3 +821,143 @@ def test_check_ranks_warnings_of_a_rescored_wordless_chunk_like_a_full_run(
     assert list(streamed["warning_counts"].items()) == list(
         full["warning_counts"].items()
     )
+
+
+def test_failed_export_keeps_the_existing_output(tmp_path, capsys):
+    corpus = _good_corpus(tmp_path)
+    (corpus / "broken.json").write_text("{not json", encoding="utf-8")
+    output = tmp_path / "chunks.jsonl"
+    output.write_text("previous export\n", encoding="utf-8")
+
+    code = main(["export", str(corpus), "-o", str(output)])
+
+    capsys.readouterr()
+    assert code == 2
+    assert output.read_text(encoding="utf-8") == "previous export\n"
+    assert [p.name for p in tmp_path.iterdir() if p.is_file()] == ["chunks.jsonl"]
+
+
+def test_export_replaces_the_target_of_a_symlinked_output(tmp_path, capsys):
+    corpus = _good_corpus(tmp_path)
+    target = tmp_path / "real.jsonl"
+    target.write_text("old\n", encoding="utf-8")
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(target)
+
+    assert main(["export", str(corpus), "-o", str(link)]) == 0
+
+    capsys.readouterr()
+    assert link.is_symlink()
+    assert json.loads(target.read_text(encoding="utf-8").splitlines()[0])["text"]
+
+
+def test_export_dash_writes_jsonl_to_stdout(tmp_path, capsys, monkeypatch):
+    corpus = _good_corpus(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    code = main(["export", str(corpus), "-o", "-"])
+
+    captured = capsys.readouterr()
+    records = [json.loads(line) for line in captured.out.splitlines()]
+    assert code == 0
+    assert records
+    assert f"wrote {len(records)} chunks" in captured.err
+    assert not (tmp_path / "-").exists()
+
+
+@pytest.mark.parametrize("alias", ["same", "symlink", "hardlink"])
+@pytest.mark.parametrize("command", ["check", "export"])
+def test_outputs_refuse_to_overwrite_the_config_file(tmp_path, capsys, command, alias):
+    doc = tmp_path / "doc.md"
+    doc.write_text(PROSE, encoding="utf-8")
+    config = tmp_path / "settings.json"
+    config.write_text('{"chunk_size": 100}', encoding="utf-8")
+    output = config
+    if alias == "symlink":
+        output = tmp_path / "out.json"
+        output.symlink_to(config)
+    elif alias == "hardlink":
+        output = tmp_path / "out.json"
+        output.hardlink_to(config)
+    flag = "--report" if command == "check" else "-o"
+
+    code = main([command, str(doc), "--config", str(config), flag, str(output)])
+
+    assert code == 2
+    assert "config" in capsys.readouterr().err
+    assert config.read_text(encoding="utf-8") == '{"chunk_size": 100}'
+
+
+def test_flags_override_config_before_it_is_validated(tmp_path, capsys):
+    doc = tmp_path / "doc.md"
+    doc.write_text(" ".join([PROSE] * 4), encoding="utf-8")
+    config = tmp_path / "settings.json"
+    config.write_text('{"chunk_size": 32}', encoding="utf-8")
+    output = tmp_path / "out.jsonl"
+
+    args = ["export", str(doc), "--config", str(config), "-o", str(output)]
+    code = main([*args, "--overlap", "0"])
+
+    capsys.readouterr()
+    assert code == 0
+    assert max(json.loads(line)["tokens"] for line in output.open()) == 32
+
+
+def test_keep_flag_skips_the_configs_keep_function(tmp_path, capsys):
+    doc = tmp_path / "doc.md"
+    doc.write_text(PROSE, encoding="utf-8")
+    config = tmp_path / "settings.json"
+    config.write_text('{"keep": "missing.py:rank"}', encoding="utf-8")
+
+    code = main(["check", str(doc), "--config", str(config), "--keep", "first"])
+
+    assert code == 0, capsys.readouterr().err
+
+
+def test_skip_drops_a_document_with_a_lone_surrogate_without_cleaning(tmp_path, capsys):
+    corpus = _good_corpus(tmp_path)
+    (corpus / "bad.json").write_text('{"text": "bad \\ud800 text"}', encoding="utf-8")
+    args = ["--no-clean", "--format", "json"]
+
+    skipped = main(["check", str(corpus), "--on-error", "skip", *args])
+    summary = json.loads(capsys.readouterr().out)
+    raised = main(["check", str(corpus), *args])
+
+    assert skipped == 0
+    assert summary["documents"] == 4
+    assert any("bad.json" in w for w in summary["pipeline_warnings"])
+    assert raised == 2
+    assert "surrogate" in capsys.readouterr().err
+
+
+def test_export_honors_config_score_false_unless_min_score_is_given(tmp_path, capsys):
+    doc = tmp_path / "doc.md"
+    doc.write_text(PROSE, encoding="utf-8")
+    config = tmp_path / "settings.json"
+    config.write_text('{"score": false}', encoding="utf-8")
+    output = tmp_path / "out.jsonl"
+    args = ["export", str(doc), "--config", str(config), "-o", str(output)]
+
+    assert main(args) == 0
+    unscored = [json.loads(line)["score"] for line in output.open()]
+    assert main([*args, "--min-score", "0.1"]) == 0
+    scored = [json.loads(line)["score"] for line in output.open()]
+
+    capsys.readouterr()
+    assert unscored == [None]
+    assert scored[0] is not None
+
+
+def test_native_errors_are_usage_errors_not_tracebacks(tmp_path, capsys, monkeypatch):
+    from preembed import Pipeline, PreembedError
+
+    def fail(*args, **kwargs):
+        raise PreembedError("dedupe_chunks: unsupported input")
+
+    monkeypatch.setattr(Pipeline, "stream", fail)
+    corpus = _good_corpus(tmp_path)
+
+    code = main(["export", str(corpus), "-o", str(tmp_path / "out.jsonl")])
+
+    assert code == 2
+    assert "unsupported input" in capsys.readouterr().err

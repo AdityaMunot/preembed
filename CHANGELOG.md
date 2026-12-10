@@ -48,6 +48,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Added `SECURITY.md` (reporting, threat model, audit notes), cargo-fuzz targets in `rust/fuzz/`, and a weekly fuzz workflow.
 
 ### Fixed
+- `preembed export` writes to a temporary file beside the destination and replaces it only on success, so a failed run no longer leaves an existing output empty. `-o -` writes JSONL to stdout instead of a file named `-`.
+- `check --report` and `export --output` refuse to overwrite the `--config` file, including through a symlink or hardlink.
+- CLI flags now override `--config` values before validation and function imports: `{"chunk_size": 32}` with `--overlap 0` is accepted, and `--keep first` no longer imports the config's `keep` function.
+- `preembed export` honors `score: false` from `--config` (`score` is `null`) unless `--min-score` is given; `check` still always scores.
+- A document containing a lone surrogate (such as an escaped `"\ud800"` in JSON) fails on its own and follows `on_error`, also with `--no-clean`, instead of aborting the batch at dedupe. Native `PreembedError`s reaching the CLI exit with code 2 instead of a traceback.
 - `Pipeline.astream()` closes its stream in a worker thread when the consumer stops or is cancelled mid-batch (waiting for that batch), so the stream's thread pool and files are released then rather than at garbage collection.
 - `Pipeline.run` raised `OSError: File name too long` for raw text longer than the operating system's path limit.
 - `Pipeline.run("")`, `preembed.compare.baseline_chunks("")` and `preembed check ""` treated the empty string as the current directory; it is now empty text (a usage error on the CLI, and `ValueError` from `Pipeline.stream("")`).
