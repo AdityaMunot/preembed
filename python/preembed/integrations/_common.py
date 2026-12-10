@@ -68,6 +68,11 @@ def validate_filter_config(
     _validate_threshold(threshold)
 
 
+def validate_threshold(threshold: object) -> None:
+    """Validate near_duplicate_threshold: a number in (0, 1], not a bool."""
+    _validate_threshold(threshold)
+
+
 def split(
     text: str,
     *,

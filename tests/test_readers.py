@@ -387,7 +387,11 @@ def test_json_parses_the_same_across_read_boundaries(tmp_path, monkeypatch, name
 
     if name in ("numbers.json", "invalid.json"):
         path = tmp_path / name
-        body = "[1, 22, 333.5, -4444e1, true]" if name == "numbers.json" else "[1, 2 3]"
+        body = (
+            "[1, 22, 333.5, -4444e1, 1.25e+2, true]"
+            if name == "numbers.json"
+            else "[1, 2 3]"
+        )
         path.write_text(f"\ufeff {body} \n", encoding="utf-8")
     else:
         path = READER_FIXTURES / name
@@ -399,9 +403,12 @@ def test_json_parses_the_same_across_read_boundaries(tmp_path, monkeypatch, name
             return f"error: {error}"
 
     whole = read()
+    if name != "invalid.json":
+        # Valid input must parse from the pieces, never via the whole-file fallback.
+        monkeypatch.setattr(readers, "_read_structured", None)
     # Pieces of a few characters split numbers, literals, and strings mid-value.
-    for size in (1, 2, 3, 7):
+    for size in (1, 2, 3, 4, 5, 6, 7):
         monkeypatch.setattr(readers, "_JSON_READ_CHARS", size)
         assert read() == whole
     if name == "numbers.json":
-        assert whole == "1\n\n22\n\n333.5\n\n-44440.0\n\ntrue"
+        assert whole == "1\n\n22\n\n333.5\n\n-44440.0\n\n125.0\n\ntrue"

@@ -12,11 +12,12 @@ from ._common import (
     select,
     split,
     validate_filter_config,
+    validate_threshold,
     validate_split_config,
 )
 
 try:
-    from llama_index.core.bridge.pydantic import Field, model_validator
+    from llama_index.core.bridge.pydantic import Field, field_validator, model_validator
     from llama_index.core.node_parser import TextSplitter
     from llama_index.core.schema import BaseNode, MetadataMode, TransformComponent
 except ImportError as error:
@@ -77,6 +78,13 @@ class PreembedFilter(TransformComponent):
     near_duplicate_threshold: float = Field(
         default=0.9, description="Similarity at which nodes count as duplicates."
     )
+
+    @field_validator("near_duplicate_threshold", mode="before")
+    @classmethod
+    def _check_threshold(cls, value: Any) -> Any:
+        # Before coercion: Pydantic would turn True or "0.5" into a valid float.
+        validate_threshold(value)
+        return value
 
     @model_validator(mode="after")
     def _check_config(self) -> PreembedFilter:

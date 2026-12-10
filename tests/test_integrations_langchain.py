@@ -252,6 +252,7 @@ def test_from_huggingface_tokenizer_rejects_objects_without_tokenize():
             "near_duplicate_threshold",
         ),
         ({"near_duplicate_threshold": True}, TypeError, "near_duplicate_threshold"),
+        ({"near_duplicate_threshold": "0.5"}, TypeError, "near_duplicate_threshold"),
     ],
 )
 def test_transformer_rejects_bad_config(kwargs, error, message):

@@ -63,6 +63,7 @@ _JSON_DECODER = json.JSONDecoder()
 # The whitespace json.loads skips between tokens.
 _JSON_SPACE = re.compile(r"[ \t\n\r]*")
 _JSON_READ_CHARS = 1 << 20
+_NUMBER_TAIL = re.compile(r"[0-9.eE+-]*")
 
 
 class _JsonStream:
@@ -108,8 +109,9 @@ class _JsonStream:
                 if self.read_more():
                     continue
                 raise
-            # A value ending where the text read so far ends (e.g. a number) may go on.
-            if end == len(self.text) and self.read_more():
+            # A number cut by the end of what was read ("1." or "1e" decodes as 1) may
+            # go on: refill while only number characters follow it.
+            if _NUMBER_TAIL.fullmatch(self.text, end) and self.read_more():
                 continue
             self.position = end
             return item
