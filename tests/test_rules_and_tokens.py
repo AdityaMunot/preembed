@@ -388,3 +388,28 @@ def test_custom_scorer_that_raises_counts_as_neutral():
 def test_dedupe_chunks_rejects_non_boolean_flags(flag):
     with pytest.raises(TypeError, match=f"{flag} must be a boolean"):
         dedupe_chunks(["a", "a"], **{flag: 1})
+
+
+def test_clearing_score_rules_while_scoring_uses_the_rules_matched(monkeypatch):
+    import preembed.preembed_core as core
+
+    native = core.PatternSet
+
+    class ClearsWhileMatching:
+        """Runs clear_score_rules() between matching and applying, like a thread."""
+
+        def __init__(self, patterns: list[str]) -> None:
+            self.inner = native(patterns)
+
+        def matches(self, texts: list[str]) -> list[list[int]]:
+            found = self.inner.matches(texts)
+            clear_score_rules()
+            return found
+
+    monkeypatch.setattr(core, "PatternSet", ClearsWhileMatching)
+    register_score_rule("recovery tokens", -0.5, warning="matched")
+    baseline = score_chunks([PROSE])[0]  # the call that clears the rules
+
+    [chunk] = score_chunks([PROSE])
+    assert "matched" in baseline.warnings
+    assert "matched" not in chunk.warnings

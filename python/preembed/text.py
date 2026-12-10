@@ -28,10 +28,14 @@ def _native_call(fn, *args, context: str = ""):
 
 # --- Regex rules (compiled and executed in Rust) ---
 
-_clean_rules: list[tuple[str, str]] = []
+# Each registry is one immutable snapshot, replaced whole on register/clear, so a call
+# that reads it once sees compiled patterns and rule metadata that belong together.
+_clean_rules: tuple[tuple[str, str], ...] = ()
 _clean_rule_set: _core.CleanRuleSet | None = None
-_score_rules: list[tuple[str, float, str | None]] = []
-_score_pattern_set: _core.PatternSet | None = None
+# (compiled patterns, (pattern, weight, warning) per pattern), or None without rules.
+_score_rules: (
+    tuple[_core.PatternSet, tuple[tuple[str, float, str | None], ...]] | None
+) = None
 
 
 def register_cleaner(pattern: str, replacement: str = "") -> None:
@@ -43,19 +47,19 @@ def register_cleaner(pattern: str, replacement: str = "") -> None:
     The registry is process-wide: it applies to every ``Pipeline`` in this process
     and is not saved by ``Pipeline.to_config()``.
     """
-    global _clean_rule_set
+    global _clean_rules, _clean_rule_set
     if not isinstance(pattern, str) or not isinstance(replacement, str):
         raise TypeError("pattern and replacement must be strings.")
-    rules = [*_clean_rules, (pattern, replacement)]
-    _clean_rule_set = _core.CleanRuleSet(rules)
-    _clean_rules.append((pattern, replacement))
+    rules = (*_clean_rules, (pattern, replacement))
+    _clean_rule_set = _core.CleanRuleSet(list(rules))
+    _clean_rules = rules
 
 
 def clear_cleaners() -> None:
     """Remove all registered regex cleaning rules."""
-    global _clean_rule_set
-    _clean_rules.clear()
+    global _clean_rules, _clean_rule_set
     _clean_rule_set = None
+    _clean_rules = ()
 
 
 def register_score_rule(
@@ -69,7 +73,7 @@ def register_score_rule(
     The registry is process-wide: it applies to every ``Pipeline`` in this process
     and is not saved by ``Pipeline.to_config()``.
     """
-    global _score_pattern_set
+    global _score_rules
     if not isinstance(pattern, str):
         raise TypeError("pattern must be a string.")
     if isinstance(weight, bool) or not isinstance(weight, (int, float)):
@@ -78,16 +82,17 @@ def register_score_rule(
         raise ValueError("weight must be non-zero and between -1 and 1.")
     if warning is not None and not isinstance(warning, str):
         raise TypeError("warning must be a string or None.")
-    patterns = [rule[0] for rule in _score_rules] + [pattern]
-    _score_pattern_set = _core.PatternSet(patterns)
-    _score_rules.append((pattern, float(weight), warning))
+    rules = (
+        *(_score_rules[1] if _score_rules else ()),
+        (pattern, float(weight), warning),
+    )
+    _score_rules = (_core.PatternSet([rule[0] for rule in rules]), rules)
 
 
 def clear_score_rules() -> None:
     """Remove all registered regex score rules."""
-    global _score_pattern_set
-    _score_rules.clear()
-    _score_pattern_set = None
+    global _score_rules
+    _score_rules = None
 
 
 # --- Custom scorers (Python functions) ---
@@ -159,8 +164,9 @@ def clean_text(text: str, *, preserve_structure: bool = False) -> str:
         )
         result = renormalize(unicodedata.normalize("NFKC", unescaped))
 
-    if _clean_rule_set is not None:
-        result = _clean_rule_set.apply(result)
+    rule_set = _clean_rule_set
+    if rule_set is not None:
+        result = rule_set.apply(result)
 
     return result
 
@@ -784,8 +790,7 @@ def dedupe_chunks(
 ):
     """Remove duplicate and near-duplicate chunks."""
     chunk_texts = _validate_chunk_iterable(chunks, "dedupe_chunks")
-    if not 0 <= near_duplicate_threshold <= 1:
-        raise ValueError("near_duplicate_threshold must be between 0 and 1.")
+    _validate_threshold(near_duplicate_threshold)
     for name, value in {
         "exact": exact,
         "normalized": normalized,
@@ -812,10 +817,21 @@ def dedupe_chunks(
         removed_chunks=result["removed_chunks"],
         duplicate_count=result["duplicate_count"],
         duplicate_ratio=result["duplicate_ratio"],
-        duplicate_groups=result.get("duplicate_groups", []),
-        duplicate_metadata=result.get("duplicate_metadata", []),
+        duplicate_groups=result["duplicate_groups"],
+        duplicate_metadata=result["duplicate_metadata"],
         retained_indices=result["retained_indices"],
     )
+
+
+def _validate_threshold(threshold: object) -> None:
+    """The one near_duplicate_threshold contract: a number in (0, 1]."""
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)):
+        raise TypeError("near_duplicate_threshold must be a number.")
+    # Written so NaN fails too: every comparison with NaN is False.
+    if not 0 < threshold <= 1:
+        raise ValueError(
+            f"near_duplicate_threshold must be in (0, 1], got {threshold!r}."
+        )
 
 
 def _validate_chunk_iterable(chunks, function_name: str) -> list[str]:
@@ -879,8 +895,10 @@ def _score(
             chunk.tokens = _token_count(chunk.text, tokenizer)
     if _custom_scorers:
         _blend_custom_scorers(scored)
-    if _score_pattern_set is not None and scored:
-        _apply_score_rules(scored, _score_pattern_set.matches(chunk_texts))
+    score_rules = _score_rules
+    if score_rules is not None and scored:
+        patterns, rules = score_rules
+        _apply_score_rules(scored, patterns.matches(chunk_texts), rules)
 
     return scored, words
 
@@ -903,13 +921,17 @@ def _blend_custom_scorers(scored: list[Chunk]) -> None:
         chunk.score = round(max(0.0, min(1.0, blended)), 3)
 
 
-def _apply_score_rules(scored: list[Chunk], matches: list[list[int]]) -> None:
+def _apply_score_rules(
+    scored: list[Chunk],
+    matches: list[list[int]],
+    rules: tuple[tuple[str, float, str | None], ...],
+) -> None:
     for chunk, matched in zip(scored, matches, strict=True):
         if not matched:
             continue
-        adjustment = sum(_score_rules[index][1] for index in matched)
+        adjustment = sum(rules[index][1] for index in matched)
         chunk.score = round(max(0.0, min(1.0, (chunk.score or 0.0) + adjustment)), 3)
         for index in matched:
-            warning = _score_rules[index][2]
+            warning = rules[index][2]
             if warning and warning not in chunk.warnings:
                 chunk.warnings.append(warning)

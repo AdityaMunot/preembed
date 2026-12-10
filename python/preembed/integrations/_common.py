@@ -5,7 +5,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from ..text import chunk_text, clean_text, dedupe_chunks, score_chunks
+from ..text import (
+    _validate_threshold,
+    chunk_text,
+    clean_text,
+    dedupe_chunks,
+    score_chunks,
+)
 from ..types import Tokenizer
 
 SCORE_KEY = "preembed_score"
@@ -59,8 +65,7 @@ def validate_filter_config(
             raise ValueError("min_score must be between 0 and 1.")
         if not score:
             raise ValueError("min_score requires score=True.")
-    if not 0 <= threshold <= 1:
-        raise ValueError("near_duplicate_threshold must be between 0 and 1.")
+    _validate_threshold(threshold)
 
 
 def split(

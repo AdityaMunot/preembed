@@ -114,6 +114,12 @@ def test_filter_toggles_disable_dedupe_and_scoring():
     assert all("preembed_score" not in n.metadata for n in result)
 
 
+@pytest.mark.parametrize("threshold", [0, -0.1, float("nan")])
+def test_filter_rejects_threshold_outside_zero_one(threshold):
+    with pytest.raises(ValueError, match="near_duplicate_threshold"):
+        PreembedFilter(near_duplicate_threshold=threshold)
+
+
 def test_filter_rejects_min_score_without_scoring():
     with pytest.raises(ValueError):
         PreembedFilter(score=False, min_score=0.5)

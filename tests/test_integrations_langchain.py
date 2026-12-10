@@ -245,6 +245,13 @@ def test_from_huggingface_tokenizer_rejects_objects_without_tokenize():
         ({"min_score": "0.5"}, TypeError, "min_score must be a number"),
         ({"min_score": 1.5}, ValueError, "min_score must be between 0 and 1"),
         ({"near_duplicate_threshold": -0.1}, ValueError, "near_duplicate_threshold"),
+        ({"near_duplicate_threshold": 0}, ValueError, "near_duplicate_threshold"),
+        (
+            {"near_duplicate_threshold": float("nan")},
+            ValueError,
+            "near_duplicate_threshold",
+        ),
+        ({"near_duplicate_threshold": True}, TypeError, "near_duplicate_threshold"),
     ],
 )
 def test_transformer_rejects_bad_config(kwargs, error, message):

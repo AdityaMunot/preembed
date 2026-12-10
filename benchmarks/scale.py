@@ -283,10 +283,10 @@ def measure(
     warmup: bool = True,
 ) -> dict[str, Any]:
     from preembed import Pipeline
-    from preembed.pipeline import _list_folder
+    from preembed.pipeline import _list_documents
 
     # Bytes read after the first n documents, in the order the pipeline reads them.
-    paths = _list_folder(folder)[0]
+    paths = [Path(path) for path, _ in _list_documents(folder)[0]]
     read_after = list(accumulate((path.stat().st_size for path in paths), initial=0))
     pipeline = Pipeline(dedupe=mode != "stream-nodedupe", max_workers=workers)
     if warmup:

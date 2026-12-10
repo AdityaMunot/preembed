@@ -34,6 +34,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Pipeline.run` dedupes with the native index `stream()` uses instead of `dedupe_chunks`, so chunk text is no longer copied back to Python. Output is unchanged; peak memory on 1 GB of synthetic documents fell from 11.6 GB to 6.2 GB.
 - Scoring: boilerplate terms match whole words only (`home` no longer matches "homework", nor `login` "logins"), and a heading needs its `#` marker at the start of a line (`issue # 5` is not a heading). Default scores on the benchmark corpora are unchanged.
 - `Pipeline.stream` flags `duplicate_likelihood` for a chunk that repeats one from an earlier batch, not only within its batch. The earlier copy, already yielded, stays unflagged (`run()` flags every copy).
+- `near_duplicate_threshold` has one contract everywhere (`Pipeline`, `dedupe_chunks`, the LangChain and LlamaIndex adapters): a number in (0, 1]. `dedupe_chunks` and the adapters now raise `ValueError` for 0 and NaN and `TypeError` for booleans and non-numbers; 0 never meant "remove everything", since chunks sharing no shingle were never compared.
 
 ### Security
 - Folder loading no longer follows symlinked directories, and reads a symlinked file only if it resolves inside the folder, so a corpus cannot pull in files such as `~/.ssh` keys.
@@ -53,7 +54,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `--on-error skip` is kept as `on_error="skip"`; `preembed config dump --on-error skip` wrote `"collect"`.
 - `Pipeline.stream` counts documents with no chunks in `stats.total_documents`, so batch totals match `run()`.
 - The `pipeline_finished` log, `preembed check` and reports show elapsed time (`PipelineMetrics.wall_seconds`, new) instead of the sum of stage times, which double counted with `max_workers` and missed time between stages.
-- CSV/TSV reading raises `csv.field_size_limit` only while parsing and restores it, instead of changing it for the whole process.
+- `keep="newest"`/`"oldest"` read frontmatter dates from only the first 8,192 bytes without newline translation, so a header ending past that point or using CR-only line breaks was ignored (a 2025 page lost to a 2020 one). Ranking now decodes like document reads and reads an open header to its closing delimiter, up to 1 MiB (beyond that it is ignored with a `UserWarning`).
+- `clear_score_rules()` or `register_score_rule()` running while another thread scored chunks could raise `IndexError` or apply the wrong rule; compiled patterns and rule metadata are now one immutable snapshot read once per call (likewise for cleaners).
+- CSV/TSV reading no longer changes `csv.field_size_limit` for the whole process: files parse with the current limit, which is raised (then restored) only to re-read a file with a longer cell, so the common path never overwrites a limit other code sets meanwhile.
+- `stream()` batches' `metrics.wall_seconds` now include building the batch stats and result.
 - `Pipeline.to_config()` raises `ValueError` (warns with `strict=False`) while process-wide `register_cleaner`/`register_score_rule`/`register_scorer` rules are active, since a saved config cannot reproduce them.
 
 ### Performance
@@ -62,6 +66,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Dedupe keys use one 128-bit XXH3 pass (new `xxhash-rust` dependency) instead of two SipHash passes, and `dedupe_chunks` builds each chunk's Python string once instead of copying it into every removed entry and group.
 - Frontmatter detection no longer copies the document to find its first non-blank character (a 50 MiB document with leading blank lines allocated 50 MiB), and `stream()` keeps four integers per retained chunk instead of a `ChunkMetadata` to report the kept chunk of later duplicates.
 - Code-block language detection (`code_language`) runs in Rust and frontmatter detection exits early for documents without it; published wheels and the Docker image use fat LTO (`--profile dist`), while local and CI `--release` builds use thin LTO to build about twice as fast.
+- Lower peak memory, same output: folder runs keep each file's path as a string instead of a `Path`, `run()` with `keep="first"` skips the keep-order bookkeeping and frees dedupe temporaries before scoring, the JSON reader parses from the file in pieces instead of reading it whole, and record readers write their output incrementally.
 - `benchmarks/scale.py`: a warmup run before measuring (`--no-warmup` to skip), and the RSS growth column fits the current RSS instead of the `ru_maxrss` peak.
 - Native core: near-duplicate checks stop comparing a candidate once it can no longer reach the threshold (about 3.5x faster `dedupe_chunks` and `DedupeIndex` on 6,000 templated 400-word chunks); one-pass ASCII word statistics in scoring; `memchr` scanning of plain text in cleaning; `dedupe_chunks` and custom cleaners return the caller's string objects instead of copies. Output is unchanged.
 

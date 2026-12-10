@@ -20,7 +20,9 @@ for dup in result.duplicates:
 
 ## Tuning
 
-`near_duplicate_threshold` (`--near-threshold`, default 0.9, in (0, 1]) sets how similar two chunks must be to count as near-duplicates; lower it to remove more loosely matching copies. `near_duplicates=False` (`--no-near-dupes`) removes only exact and normalized duplicates. Then no shingles are kept, so the dedupe index stays small: on the 100 MiB synthetic scale corpus, `stream()` peaked at 46 MiB RSS instead of 238 MiB.
+Shingles are built from whitespace-separated words, so text written without spaces (Chinese, Japanese, Thai) has too few of them: near-duplicate detection is effectively off for it until a character-based mode exists. Exact and normalized dedupe still apply.
+
+`near_duplicate_threshold` (`--near-threshold`, default 0.9, in (0, 1]; the same for `Pipeline`, `dedupe_chunks`, and the LangChain and LlamaIndex adapters) sets how similar two chunks must be to count as near-duplicates; lower it to remove more loosely matching copies. `near_duplicates=False` (`--no-near-dupes`) removes only exact and normalized duplicates. Then no shingles are kept, so the dedupe index stays small: on the 100 MiB synthetic scale corpus, `stream()` peaked at 46 MiB RSS instead of 238 MiB.
 
 ```python
 Pipeline(near_duplicate_threshold=0.8)  # also remove chunks about 80% similar
@@ -56,7 +58,7 @@ When chunks from different documents duplicate each other, `keep` chooses which 
 | `keep` | Kept copy |
 |---|---|
 | `"first"` (default) | earliest in input order (files are sorted by path) |
-| `"newest"` / `"oldest"` | latest / earliest date: a frontmatter `updated`, `lastmod`, `last_modified`, or `date` value, else the file modification time |
+| `"newest"` / `"oldest"` | latest / earliest date: a frontmatter `updated`, `lastmod`, `last_modified`, or `date` value, else the file modification time. Ranking reads a file only up to the end of its frontmatter; a block not closed within 1 MiB is ignored with a `UserWarning` |
 | a function | `DocumentInfo -> sort key`; the highest key wins, ties keep input order |
 
 On the CLI: `--keep first|newest|oldest`, or `--keep policy.py:function` / `--keep module:function`. These import and run that code, so only pass files you trust.

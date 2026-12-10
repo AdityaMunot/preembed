@@ -288,3 +288,18 @@ def test_stream_completion_callback_counts_in_last_batch(tmp_path):
 
     assert batches[-1].chunks
     assert batches[-1].metrics.wall_seconds >= 0.05
+
+
+def test_stream_wall_seconds_include_building_the_batch_stats(tmp_path, monkeypatch):
+    import preembed.pipeline as pipeline_module
+
+    average_words = pipeline_module._average_words
+
+    def slow_average_words(*args):
+        time.sleep(0.05)
+        return average_words(*args)
+
+    monkeypatch.setattr(pipeline_module, "_average_words", slow_average_words)
+    [batch] = Pipeline().stream(str(_corpus(tmp_path)))
+
+    assert batch.metrics.wall_seconds >= 0.05

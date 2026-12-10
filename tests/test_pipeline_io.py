@@ -626,3 +626,24 @@ def test_looping_symlinks_are_skipped_and_logged(tmp_path: Path, caplog):
         if getattr(r, "event", "") == "document_symlink"
     ]
     assert sorted(skipped) == ["loop.txt"] * 2 + ["ping.md"] * 2 + ["pong.md"] * 2
+
+
+def test_folder_listing_holds_compact_paths(tmp_path):
+    import tracemalloc
+
+    from preembed.pipeline import _list_documents
+
+    for i in range(2000):
+        (tmp_path / f"document_{i:04d}.md").write_text("x", encoding="utf-8")
+
+    tracemalloc.start()
+    try:
+        files, _ = _list_documents(tmp_path)
+        retained = tracemalloc.get_traced_memory()[0]
+    finally:
+        tracemalloc.stop()
+
+    path, name = files[0]
+    assert (Path(path), name) == (tmp_path / "document_0000.md", "document_0000.md")
+    # Two strings and a tuple per file; a Path object per file took ~400 bytes more.
+    assert retained / len(files) < 250 + len(path) + len(name)
