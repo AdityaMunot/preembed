@@ -26,7 +26,9 @@ class OffsetTokenizer(Protocol):
 
     def __call__(self, text: str, /) -> Iterable[object]: ...
 
-    def token_spans(self, text: str, /) -> Sequence[tuple[int, int]]: ...
+    def token_spans(self, text: str, /) -> Sequence[tuple[int, int]]:
+        """Return the ``(start, end)`` character span of each token in ``text``."""
+        ...
 
 
 @runtime_checkable
@@ -106,28 +108,38 @@ class ScoreConfig:
     """
 
     length_weight: float = 0.30
+    """Weight of the length component."""
     density_weight: float = 0.30
+    """Weight of the information density component."""
     duplicate_weight: float = 0.20
+    """Weight of the duplicate component."""
     structure_weight: float = 0.20
-    # Duplicate component for a chunk whose normalized text appears more than once.
+    """Weight of the structure component (headings and code fences)."""
     duplicate_score: float = 0.35
-    # "too_short" below this many words, "too_long" above that many.
+    """Duplicate component for a chunk whose normalized text appears more than once."""
     too_short_below: int = 20
+    """Chunks with fewer words get the ``too_short`` warning."""
     too_long_above: int = 900
-    # Chunks within [ideal_min, ideal_max] words get the full length component.
+    """Chunks with more words get the ``too_long`` warning."""
     ideal_min: int = 80
+    """Lower bound in words of the range that gets the full length component."""
     ideal_max: int = 700
-    # "low_information_density" below this density component.
+    """Upper bound in words of the range that gets the full length component."""
     low_density_threshold: float = 0.45
-    # Case-insensitive whole words or phrases; "boilerplate" needs
-    # boilerplate_min_matches distinct hits.
+    """Density component below which a chunk gets ``low_information_density``."""
     boilerplate_terms: tuple[str, ...] = _DEFAULT_BOILERPLATE_TERMS
+    """Case-insensitive terms that indicate boilerplate. A term matches only as whole
+    words: ``home`` matches "Home page" but not "homework"."""
     boilerplate_min_matches: int = 4
+    """Distinct ``boilerplate_terms`` a chunk must contain to get ``boilerplate``."""
     boilerplate_penalty: float = 0.25
+    """Score subtracted for the ``boilerplate`` warning."""
     duplicate_penalty: float = 0.15
+    """Score subtracted for the ``duplicate_likelihood`` warning."""
     low_density_penalty: float = 0.15
-    # Shared by "too_short" and "too_long".
+    """Score subtracted for the ``low_information_density`` warning."""
     length_penalty: float = 0.05
+    """Score subtracted for ``too_short`` or ``too_long``."""
 
     def __post_init__(self) -> None:
         if isinstance(self.boilerplate_terms, str):
@@ -261,29 +273,47 @@ def _require_float(
 
 @dataclass(slots=True)
 class Chunk:
+    """A scored chunk of text with its position in the source document."""
+
     text: str
+    """Chunk text, an exact slice of the cleaned document text."""
     tokens: int | None = None
+    """Length in tokens with a tokenizer, otherwise in whitespace-separated words."""
     score: float | None = None
+    """Quality score from 0 to 1; ``None`` if the chunk was not scored."""
     warnings: list[str] = field(default_factory=list)
+    """Quality warning labels such as ``too_short`` or ``boilerplate``."""
     source_document: str | None = None
+    """Name of the document the chunk came from; ``None`` outside a pipeline."""
     chunk_index: int | None = None
-    # Offsets into the cleaned text (the text passed to the chunker), not the raw file.
+    """Position of the chunk within its document."""
     start_offset: int | None = None
+    """Start offset into the cleaned text (the text passed to the chunker), not the raw
+    file."""
     end_offset: int | None = None
-    # Language of the fenced code block this chunk starts inside: the first word of the
-    # fence's info string ("" if there is none), or None outside code. Chunks are exact
-    # slices of the cleaned text, so a piece from the middle of a split code block carries its
-    # language here instead of in its text.
+    """End offset (exclusive) into the cleaned text."""
     code_language: str | None = None
+    """Language of the fenced code block the chunk starts inside: the first word of the
+    fence's info string (``""`` if there is none), or ``None`` outside code. A piece
+    from the middle of a split code block carries its language here instead of in its
+    text."""
 
 
 @dataclass(slots=True)
 class ChunkMetadata:
+    """Where a chunk came from; one entry per chunk in ``PipelineResult.chunks``."""
+
     source_document: str
+    """Name of the document the chunk came from."""
     chunk_index: int
+    """Position of the chunk within its document."""
     start_offset: int
+    """Start offset into the cleaned text."""
     end_offset: int
+    """End offset (exclusive) into the cleaned text."""
     code_language: str | None = None
+    """Language of the fenced code block the chunk starts inside; see
+    ``Chunk.code_language``."""
 
 
 @dataclass(slots=True)
@@ -291,24 +321,30 @@ class DocumentInfo:
     """What a custom ``keep`` policy sees about each document."""
 
     name: str
-    # None for raw-text input.
+    """Document name, as used in ``Chunk.source_document``."""
     path: str | None = None
-    # File modification time (POSIX seconds); None for raw-text input.
+    """File path; ``None`` for raw-text input."""
     modified: float | None = None
-    # Leading YAML/TOML frontmatter: scalars as strings, lists as lists of strings,
-    # anything more complex as its raw text. Empty if there is none.
+    """File modification time (POSIX seconds); ``None`` for raw-text input."""
     frontmatter: dict[str, Any] = field(default_factory=dict)
+    """Leading YAML/TOML frontmatter: scalars as strings, lists as lists of strings,
+    anything more complex as its raw text. Empty if there is none."""
 
 
 @dataclass(slots=True)
 class DuplicateInfo:
     """A chunk removed by dedupe and the chunk kept in its place."""
 
-    # "exact", "normalized" (formatting only), or "near_duplicate" (content differs)
     kind: str
+    """``"exact"``, ``"normalized"`` (formatting only), or ``"near_duplicate"``
+    (content differs)."""
     similarity: float
+    """Shingle similarity to the kept chunk; 1.0 for exact and normalized
+    duplicates."""
     removed: ChunkMetadata
+    """The chunk that was removed."""
     kept: ChunkMetadata
+    """The chunk kept in its place."""
 
 
 @dataclass(slots=True)
@@ -316,18 +352,27 @@ class DocumentError:
     """A document skipped because reading or processing it failed."""
 
     name: str
-    # Exception class name, e.g. "PermissionError".
+    """Document name."""
     error_type: str
+    """Exception class name, e.g. ``"PermissionError"``."""
     message: str
+    """Exception message."""
 
 
 @dataclass(slots=True)
 class PipelineStats:
+    """Summary counts for a run, or for one batch of ``Pipeline.stream``."""
+
     total_documents: int = 0
+    """Documents processed, excluding failed ones."""
     total_chunks: int = 0
+    """Chunks kept after dedupe."""
     average_chunk_size: float = 0.0
+    """Mean kept chunk size in whitespace-separated words."""
     duplicate_ratio: float = 0.0
+    """Share of produced chunks that dedupe removed."""
     low_quality_chunk_count: int = 0
+    """Kept chunks with a score below 0.5."""
 
 
 @dataclass(slots=True)
@@ -340,27 +385,35 @@ class PipelineMetrics:
     elapsed time end to end, including work outside the timed stages.
     """
 
-    # Reading files (and frontmatter for keep/group), cleaning (including frontmatter
-    # stripping), chunking, dedupe, and scoring.
     load_seconds: float = 0.0
+    """Time reading files (and frontmatter for ``keep`` and ``group``)."""
     clean_seconds: float = 0.0
+    """Time cleaning, including frontmatter stripping."""
     chunk_seconds: float = 0.0
+    """Time chunking."""
     dedupe_seconds: float = 0.0
+    """Time removing duplicates."""
     score_seconds: float = 0.0
-    # Documents found in the source, including superseded and failed ones.
+    """Time scoring."""
     input_documents: int = 0
+    """Documents found in the source, including superseded and failed ones."""
     output_chunks: int = 0
-    # Share of produced chunks that dedupe removed.
+    """Chunks in the result."""
     dedupe_removal_rate: float = 0.0
-    # Output chunk sizes in characters; all 0 when there are no chunks.
+    """Share of produced chunks that dedupe removed."""
     chunk_chars_min: int = 0
+    """Smallest output chunk in characters; 0 when there are no chunks."""
     chunk_chars_max: int = 0
+    """Largest output chunk in characters; 0 when there are no chunks."""
     chunk_chars_mean: float = 0.0
+    """Mean output chunk size in characters; 0 when there are no chunks."""
     chunk_chars_p50: int = 0
+    """Median output chunk size in characters; 0 when there are no chunks."""
     chunk_chars_p95: int = 0
-    # Elapsed time of the run, or of the batch for Pipeline.stream (excluding time the
-    # caller spends between batches).
+    """95th percentile output chunk size in characters; 0 when there are no chunks."""
     wall_seconds: float = 0.0
+    """Elapsed time of the run, or of the batch for ``Pipeline.stream`` (excluding
+    time the caller spends between batches)."""
 
     @property
     def total_seconds(self) -> float:
@@ -376,31 +429,56 @@ class PipelineMetrics:
 
 @dataclass(slots=True)
 class DedupeResult:
+    """Detailed output of ``dedupe_chunks(..., return_stats=True)``."""
+
     retained_chunks: list[str]
+    """Chunks kept, in input order."""
     removed_chunks: list[str]
+    """Chunks removed as duplicates, in input order."""
     duplicate_count: int
+    """Number of removed chunks."""
     duplicate_ratio: float
+    """Share of input chunks that were removed."""
     duplicate_groups: list[dict[str, Any]] = field(default_factory=list)
+    """One dict per kept chunk that has duplicates: ``retained_index``,
+    ``retained_chunk``, and ``duplicates`` (entries as in ``duplicate_metadata``)."""
     duplicate_metadata: list[dict[str, Any]] = field(default_factory=list)
-    # Input positions of retained_chunks, in order.
+    """One dict per removed chunk, in input order: ``index``, ``chunk``,
+    ``retained_index``, ``retained_chunk``, ``kind``, and ``similarity``."""
     retained_indices: list[int] = field(default_factory=list)
+    """Input positions of ``retained_chunks``, in order."""
 
 
 @dataclass(slots=True)
 class PipelineResult:
+    """Output of ``Pipeline.run``, or of one batch of ``Pipeline.stream``."""
+
     chunks: list[str]
+    """Kept chunk texts. ``run()`` keeps input order; ``stream()`` with a ``keep``
+    policy processes preferred documents first, so batches follow that order."""
     scored_chunks: list[Chunk]
+    """Kept chunks with scores and metadata; empty with ``Pipeline(score=False)``."""
     stats: PipelineStats
+    """Summary counts."""
     chunk_metadata: list[ChunkMetadata] = field(default_factory=list)
+    """Source and offsets for each entry in ``chunks``."""
     warnings: list[str] = field(default_factory=list)
+    """Run-level warnings such as ``skipped_unsupported_files``."""
     duplicates: list[DuplicateInfo] = field(default_factory=list)
-    # Superseded document name -> name of the version kept (Pipeline.group).
+    """Each chunk removed by dedupe and the chunk kept in its place."""
     superseded: dict[str, str] = field(default_factory=dict)
-    # Documents skipped under Pipeline(on_error="collect"); empty otherwise.
+    """Superseded document name -> name of the version kept (``Pipeline.group``)."""
     errors: list[DocumentError] = field(default_factory=list)
+    """Documents skipped under ``Pipeline(on_error="collect")``; empty otherwise."""
     metrics: PipelineMetrics = field(default_factory=PipelineMetrics)
+    """Stage timings and output chunk sizes."""
 
     def save_report(self, path: str) -> None:
+        """Write a report of this result to ``path``, creating parent folders.
+
+        The format follows the suffix: ``.json`` (or no suffix), ``.md`` or
+        ``.markdown``, ``.html`` or ``.htm``. Other suffixes raise ``ValueError``.
+        """
         from pathlib import Path
 
         from .report import save_report

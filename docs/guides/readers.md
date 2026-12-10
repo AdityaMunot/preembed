@@ -1,3 +1,7 @@
+---
+description: Which file types preembed reads, how to add custom readers, and how to skip or collect failing documents.
+---
+
 # File readers and errors
 
 `Pipeline.run()` accepts a file path, a folder, or raw text (any non-empty string that is not an existing path; `""` is empty text). `Pipeline.stream()` and the CLI accept a file or folder.

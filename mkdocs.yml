@@ -4,12 +4,15 @@ site_url: https://adityamunot.github.io/preembed/
 repo_url: https://github.com/AdityaMunot/preembed
 repo_name: AdityaMunot/preembed
 edit_uri: edit/main/docs/
-exclude_docs: requirements.txt
+exclude_docs: |
+  requirements.txt
+  overrides/
 
 copyright: Copyright &copy; 2026 Aditya Munot &middot; MIT License
 
 theme:
   name: material
+  custom_dir: docs/overrides
   logo: assets/logo.svg
   favicon: assets/favicon.svg
   icon:
@@ -74,6 +77,8 @@ extra:
 
 plugins:
   - search
+  # Downloads Google Fonts at build time and serves them from the site.
+  - privacy
   - mkdocstrings:
       handlers:
         python:
@@ -81,7 +86,7 @@ plugins:
           options:
             show_root_heading: true
             show_source: false
-            show_if_no_docstring: true
+            show_if_no_docstring: false
             members_order: source
             separate_signature: true
             show_signature_annotations: true

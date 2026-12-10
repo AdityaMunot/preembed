@@ -1,3 +1,7 @@
+---
+description: Process corpora larger than memory batch by batch with Pipeline.stream while removing duplicates across batches.
+---
+
 # Large corpora
 
 `Pipeline.run()` holds the whole corpus in memory. For large folders, `Pipeline.stream(source, batch_size=50)` yields one `PipelineResult` per batch of documents:

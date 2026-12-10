@@ -1,3 +1,7 @@
+---
+description: Save, load and share preembed pipeline settings between Python and the CLI with config files.
+---
+
 # Configuration
 
 A `Pipeline` is a dataclass of settings (see the [field table](../reference/api.md#pipeline)). To reproduce a run, or to share settings between Python and the CLI, save them to a config file.

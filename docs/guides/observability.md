@@ -1,3 +1,7 @@
+---
+description: Inspect a preembed run with stats, warnings, JSON, Markdown and HTML reports, stage metrics, progress callbacks and logs.
+---
+
 # Observability
 
 ## Stats and warnings

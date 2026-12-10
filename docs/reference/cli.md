@@ -1,3 +1,7 @@
+---
+description: "Reference for the preembed command line: the check, export, compare and config dump commands and their options."
+---
+
 # Command line
 
 ```text

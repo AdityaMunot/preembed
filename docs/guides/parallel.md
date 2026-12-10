@@ -1,3 +1,7 @@
+---
+description: Process documents on several threads and run preembed pipelines from async code.
+---
+
 # Parallel and async
 
 ## Parallel documents

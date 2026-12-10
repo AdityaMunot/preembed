@@ -1,3 +1,7 @@
+---
+description: Which preembed names are public, how they are versioned and deprecated, and what counts as a breaking change.
+---
+
 # API stability
 
 preembed's public API is the names in `preembed.__all__`, the names in the `__all__` of the adapter modules `preembed.integrations.langchain` and `preembed.integrations.llamaindex` and of `preembed.progress` (listed below), and the `preembed` CLI (`check`, `export`, their flags and exit codes; `--config`, `config dump`, and `compare` are experimental). Anything starting with `_`, and every other module (including `preembed.pipeline`, `preembed.text`, `preembed.types`, and `preembed.integrations._common`), is internal and can change in any release; import public names from the package root or the adapter modules.

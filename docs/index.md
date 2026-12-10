@@ -1,4 +1,6 @@
 ---
+title: "preembed: clean, chunk, dedupe and score documents for RAG"
+description: Python library and CLI with a Rust core that cleans, chunks, deduplicates and scores documents locally before you embed them for RAG.
 hide:
   - navigation
   - toc

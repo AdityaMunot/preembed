@@ -1,3 +1,7 @@
+---
+description: Speed, memory and chunk reduction of preembed against common Python alternatives on synthetic and real corpora.
+---
+
 # Benchmarks
 
 Measured on a single arm64 machine with the 0.5.0 candidate (`main`). Absolute times depend on hardware; compare the ratios. See [Changes since 0.4.0](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#changes-since-040) for what got faster or slower. Methodology, every table, library versions, and how to reproduce the runs are in [benchmarks/README.md](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
