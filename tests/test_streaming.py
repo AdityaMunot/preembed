@@ -243,3 +243,25 @@ def test_chunks_without_words_are_still_flagged_after_dedupe(
         scored = pipeline.run(str(tmp_path)).scored_chunks
 
     assert _flagged(scored) == expected
+
+
+def test_stream_reports_kept_chunk_metadata_of_earlier_batches(tmp_path: Path):
+    prose = " ".join(f"Prose word{i} about vectors." for i in range(40))
+    code = "\n".join(f"value_{i} = compute({i})" for i in range(40))
+    text = f"Setup notes.\n\n```python\n{code}\n```\n\nClosing remarks here."
+    (tmp_path / "a.md").write_text(prose, encoding="utf-8")
+    for name in ("b.md", "c.md"):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+
+    batches = list(
+        Pipeline(chunk_size=64, overlap=0).stream(str(tmp_path), batch_size=1)
+    )
+
+    retained = [m for b in batches for m in b.chunk_metadata]
+    assert {m.source_document for m in retained} == {"a.md", "b.md"}
+    assert any(m.code_language == "python" for m in retained)
+    duplicates = batches[2].duplicates
+    assert [d.removed.source_document for d in duplicates] == ["c.md"] * len(
+        batches[1].chunk_metadata
+    )
+    assert [d.kept for d in duplicates] == batches[1].chunk_metadata

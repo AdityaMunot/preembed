@@ -43,6 +43,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Added `SECURITY.md` (reporting, threat model, audit notes), cargo-fuzz targets in `rust/fuzz/`, and a weekly fuzz workflow.
 
 ### Fixed
+- `Pipeline.astream()` closes its stream in a worker thread when the consumer stops or is cancelled mid-batch (waiting for that batch), so the stream's thread pool and files are released then rather than at garbage collection.
 - `Pipeline.run` raised `OSError: File name too long` for raw text longer than the operating system's path limit.
 - `Pipeline.run("")`, `preembed.compare.baseline_chunks("")` and `preembed check ""` treated the empty string as the current directory; it is now empty text (a usage error on the CLI, and `ValueError` from `Pipeline.stream("")`).
 - `chunk_text`/`chunk_spans` raise `TypeError` for a non-integer `chunk_size`/`overlap` or non-boolean `preserve_headings` instead of `PreembedError`, matching `Pipeline`.
@@ -55,6 +56,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Pipeline.to_config()` raises `ValueError` (warns with `strict=False`) while process-wide `register_cleaner`/`register_score_rule`/`register_scorer` rules are active, since a saved config cannot reproduce them.
 
 ### Performance
+- Frontmatter detection no longer copies the document to find its first non-blank character (a 50 MiB document with leading blank lines allocated 50 MiB). `stream()` keeps four integers per retained chunk instead of a `ChunkMetadata` to report the kept chunk of later duplicates (Python peak 13 to 11 MiB on the 100 MiB synthetic scale corpus).
+- `benchmarks/scale.py`: a warmup run before measuring (`--no-warmup` to skip), and the RSS growth column fits the current RSS instead of the `ru_maxrss` peak.
 - Compared with 0.4.0 on the same machine (2,000 synthetic documents, output identical): `Pipeline.run` 760 ms to 405 ms (47% faster); on 100 MiB, `run()` 3.95 s and 1,432 MiB peak to 2.12 s and 495 MiB, and `stream()` 5.05 s to 2.38 s while now also removing duplicates across batches. End to end, `Pipeline.run` is now faster than a minimal BeautifulSoup + LangChain + exact-dedupe recipe. Details in `benchmarks/README.md`.
 - The dedupe index ranks shingles with a fixed array of 8-bit counters instead of a hash map rebuilt by sorting every retained shingle, so re-ranking as it grows is one linear pass; `run()` and `stream()` share that path at any input size. Scoring makes one pass over each chunk's words, normalization and shingle hashing touch each byte once, and cleaning and chunking allocate less. Output is unchanged. On the 2,000-document synthetic benchmark `run()` takes 448 ms instead of 778 ms; on 100 MB, `run()` takes 2.4 s and 503 MB peak instead of 3.9 s and 844 MB, and `stream()` 2.9 s and 249 MB instead of 5.1 s and 355 MB; on the crewAI docs, dedupe takes 0.35 s instead of 0.99 s.
 - Code-block language detection (`code_language`) runs in Rust and frontmatter detection exits early for documents without it; published wheels and the Docker image use fat LTO (`--profile dist`), while local and CI `--release` builds use thin LTO to build about twice as fast. `Pipeline.run` without dedupe or scoring is back to 0.4.0 speed on the synthetic benchmark.

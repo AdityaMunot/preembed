@@ -31,7 +31,7 @@ def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """
     start = 1 if text.startswith("\ufeff") else 0
     # Cheap exit for the common case: the first non-blank text must open a block.
-    if not text[start:].lstrip().startswith(("---", "+++")):
+    if not text.startswith(("---", "+++"), _skip_blank(text, start)):
         return {}, text
     lines = text[start:].split("\n")
     first = 0
@@ -60,6 +60,20 @@ def split_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     values = _parse_toml(block) if toml else _parse_yaml(block)
     offset = start + sum(len(line) + 1 for line in lines[: end + 1])
     return values, text[min(offset, len(text)) :]
+
+
+def _skip_blank(text: str, start: int) -> int:
+    """Index of the first non-whitespace character from ``start``, else ``len(text)``.
+
+    Strips a window at a time: ``text[start:].lstrip()`` would copy the whole document.
+    """
+    while start < len(text):
+        window = text[start : start + 4096]
+        rest = len(window.lstrip())
+        if rest:
+            return start + len(window) - rest
+        start += len(window)
+    return len(text)
 
 
 def frontmatter_time(values: dict[str, Any]) -> float | None:

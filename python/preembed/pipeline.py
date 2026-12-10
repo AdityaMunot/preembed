@@ -10,8 +10,10 @@ import logging
 import math
 import os
 import re
+import threading
 import time
 import warnings
+from array import array
 from bisect import bisect_right
 from collections import Counter, deque
 from collections.abc import (
@@ -474,7 +476,7 @@ class Pipeline:
         # earlier batches as well as earlier in its own batch, like run() does. Retained
         # chunks get consecutive ids, so kept_metadata[id] is the chunk a duplicate matched.
         dedupe_index = self._dedupe_index() if self.dedupe else None
-        kept_metadata: list[ChunkMetadata] = []
+        kept_metadata = _RetainedMetadata()
         finished = False
         # duplicate_likelihood counts carried across batches: a chunk repeating one of an
         # earlier batch is flagged, but the earlier, already yielded copy is not.
@@ -669,18 +671,29 @@ class Pipeline:
             Generator[PipelineResult, None, None],
             self.stream(source, batch_size=batch_size, progress=progress),
         )
+        # A cancelled consumer leaves its batch running in the worker thread; the lock
+        # makes close() wait for it instead of failing on a running generator.
+        lock = threading.Lock()
+
+        def advance() -> PipelineResult | None:
+            with lock:
+                # A default instead of StopIteration, which cannot cross a Future.
+                return next(results, None)
+
+        def close() -> None:
+            with lock:
+                results.close()
+
         try:
             while True:
-                # A default instead of StopIteration, which cannot cross a Future.
-                result = await asyncio.to_thread(next, results, None)
+                result = await asyncio.to_thread(advance)
                 if result is None:
                     return
                 yield result
         finally:
-            # Still running in its thread if the consumer was cancelled mid-batch;
-            # it is then closed when garbage collected.
-            with contextlib.suppress(ValueError):
-                results.close()
+            # Closing shuts down the stream's thread pool and waits for it, so it runs
+            # in a worker thread too, and before the consumer's cancellation completes.
+            await asyncio.to_thread(close)
 
     def _process_all(
         self,
@@ -1063,6 +1076,44 @@ class Pipeline:
         for position, index in enumerate(order):
             ranks[index] = position
         return ranks, warnings
+
+
+class _RetainedMetadata:
+    """The ChunkMetadata of every retained chunk, by dedupe id, stored compactly.
+
+    stream() keeps one entry per retained chunk for the whole run, so it stores
+    integers and rebuilds a ChunkMetadata only when a duplicate refers to it.
+    """
+
+    __slots__ = ("_names", "_fields", "_languages")
+
+    def __init__(self) -> None:
+        self._names: list[str] = []
+        # Per id: index into _names, chunk_index, start_offset, end_offset.
+        self._fields = array("q")
+        # Sparse: most chunks are not code.
+        self._languages: dict[int, str] = {}
+
+    def append(self, meta: ChunkMetadata) -> None:
+        # A document's chunks arrive together, so its name is stored once.
+        if not self._names or self._names[-1] != meta.source_document:
+            self._names.append(meta.source_document)
+        if meta.code_language is not None:
+            self._languages[len(self._fields) // 4] = meta.code_language
+        self._fields.extend(
+            (
+                len(self._names) - 1,
+                meta.chunk_index,
+                meta.start_offset,
+                meta.end_offset,
+            )
+        )
+
+    def __getitem__(self, chunk_id: int) -> ChunkMetadata:
+        document, index, start, end = self._fields[4 * chunk_id : 4 * chunk_id + 4]
+        return ChunkMetadata(
+            self._names[document], index, start, end, self._languages.get(chunk_id)
+        )
 
 
 @dataclass(slots=True)
