@@ -6,6 +6,8 @@ mod fasthash;
 pub mod rules;
 pub mod score;
 
+use std::borrow::Cow;
+
 use error::PreembedError;
 use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
@@ -47,25 +49,6 @@ fn validate_chunk_config(chunk_size: usize, overlap: usize) -> PyResult<()> {
         .into());
     }
     Ok(())
-}
-
-#[pyfunction]
-#[pyo3(signature = (text, chunk_size, overlap, preserve_headings, semantic=false))]
-fn chunk_text(
-    py: Python<'_>,
-    text: &str,
-    chunk_size: usize,
-    overlap: usize,
-    preserve_headings: bool,
-    semantic: bool,
-) -> PyResult<Vec<String>> {
-    validate_chunk_config(chunk_size, overlap)?;
-    let chunker = if semantic {
-        chunk::semantic_chunk_text
-    } else {
-        chunk::chunk_text
-    };
-    Ok(py.detach(|| chunker(text, chunk_size, overlap, preserve_headings)))
 }
 
 /// `(content start, content end, language)` of each fenced code block, in code points.
@@ -124,15 +107,16 @@ fn code_point_spans(text: &str, spans: Vec<(usize, usize)>) -> Vec<(usize, usize
         .collect()
 }
 
+/// Returned chunks are the caller's string objects, not copies.
 #[pyfunction]
-fn dedupe_chunks(
-    py: Python<'_>,
-    chunks: Vec<String>,
+fn dedupe_chunks<'py>(
+    py: Python<'py>,
+    chunks: Vec<Bound<'py, PyString>>,
     near_duplicate_threshold: f64,
     exact: bool,
     normalized: bool,
     near_duplicates: bool,
-) -> PyResult<Py<PyAny>> {
+) -> PyResult<Bound<'py, PyDict>> {
     if !(0.0..=1.0).contains(&near_duplicate_threshold) {
         return Err(PreembedError::InvalidConfig {
             field: "near_duplicate_threshold".into(),
@@ -140,33 +124,34 @@ fn dedupe_chunks(
         }
         .into());
     }
-    let result = py.detach(|| {
-        dedupe::dedupe_chunks_with_config(
-            &chunks,
-            dedupe::DedupeConfig {
-                near_duplicate_threshold,
-                exact,
-                normalized,
-                near_duplicates,
-            },
-        )
-    });
-    // Every chunk is retained or removed exactly once: build each Python string once and share
-    // it between the lists, groups and metadata.
-    let strings: Vec<Bound<'_, PyString>> = chunks
+    // Borrows each string's UTF-8 buffer (cached by CPython), so no chunk is copied.
+    let texts = chunks
         .iter()
-        .map(|chunk| PyString::new(py, chunk))
-        .collect();
+        .map(|chunk| chunk.to_str())
+        .collect::<PyResult<Vec<&str>>>()?;
+    let result = py
+        .detach(|| {
+            dedupe::dedupe_chunks_with_config(
+                &texts,
+                dedupe::DedupeConfig {
+                    near_duplicate_threshold,
+                    exact,
+                    normalized,
+                    near_duplicates,
+                },
+            )
+        })
+        .map_err(|error| PyOverflowError::new_err(error.to_string()))?;
     let output = PyDict::new(py);
 
     output.set_item(
         "retained_chunks",
-        PyList::new(py, result.retained_indices.iter().map(|&i| &strings[i]))?,
+        PyList::new(py, result.retained_indices.iter().map(|&i| &chunks[i]))?,
     )?;
     output.set_item("retained_indices", &result.retained_indices)?;
     output.set_item(
         "removed_chunks",
-        PyList::new(py, result.duplicates.iter().map(|m| &strings[m.index]))?,
+        PyList::new(py, result.duplicates.iter().map(|m| &chunks[m.index]))?,
     )?;
     let duplicate_count = result.duplicates.len();
     output.set_item("duplicate_count", duplicate_count)?;
@@ -181,11 +166,11 @@ fn dedupe_chunks(
     for group in &result.duplicate_groups {
         let item = PyDict::new(py);
         item.set_item("retained_index", group.retained_index)?;
-        item.set_item("retained_chunk", &strings[group.retained_index])?;
+        item.set_item("retained_chunk", &chunks[group.retained_index])?;
         let duplicates = group
             .duplicates
             .iter()
-            .map(|&position| duplicate_to_py(py, &strings, &result.duplicates[position]));
+            .map(|&position| duplicate_to_py(py, &chunks, &result.duplicates[position]));
         item.set_item("duplicates", collect_list(py, duplicates)?)?;
         groups.append(item)?;
     }
@@ -193,10 +178,10 @@ fn dedupe_chunks(
     let metadata = result
         .duplicates
         .iter()
-        .map(|duplicate| duplicate_to_py(py, &strings, duplicate));
+        .map(|duplicate| duplicate_to_py(py, &chunks, duplicate));
     output.set_item("duplicate_metadata", collect_list(py, metadata)?)?;
 
-    Ok(output.into_any().unbind())
+    Ok(output)
 }
 
 fn collect_list<'py>(
@@ -378,8 +363,16 @@ impl CleanRuleSet {
         Ok(Self { rules })
     }
 
-    fn apply(&self, py: Python<'_>, text: &str) -> String {
-        py.detach(|| rules::apply_clean_rules(text, &self.rules))
+    /// Returns `text` itself when no rule changes it.
+    fn apply<'py>(&self, text: Bound<'py, PyString>) -> PyResult<Bound<'py, PyString>> {
+        let py = text.py();
+        let source = text.to_str()?;
+        Ok(
+            match py.detach(|| rules::apply_clean_rules(source, &self.rules)) {
+                Cow::Borrowed(_) => text.clone(),
+                Cow::Owned(changed) => PyString::new(py, &changed),
+            },
+        )
     }
 }
 
@@ -460,10 +453,6 @@ impl DedupeIndex {
         })
         .map_err(|error| PyOverflowError::new_err(error.to_string()))
     }
-
-    fn __len__(&self) -> usize {
-        self.index.len()
-    }
 }
 
 #[pymodule]
@@ -472,7 +461,6 @@ fn preembed_core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(clean_text, module)?)?;
     module.add_function(wrap_pyfunction!(clean_text_structured, module)?)?;
     module.add_function(wrap_pyfunction!(normalize_structure, module)?)?;
-    module.add_function(wrap_pyfunction!(chunk_text, module)?)?;
     module.add_function(wrap_pyfunction!(chunk_text_spans, module)?)?;
     module.add_function(wrap_pyfunction!(code_blocks, module)?)?;
     module.add_function(wrap_pyfunction!(dedupe_chunks, module)?)?;
@@ -518,7 +506,8 @@ mod tests {
     #[test]
     fn dedupes_normalized_chunks() {
         let chunks = vec!["Hello   world".to_string(), "hello world".to_string()];
-        let result = dedupe::dedupe_chunks(&chunks, 0.9);
+        let result =
+            dedupe::dedupe_chunks_with_config(&chunks, dedupe::DedupeConfig::default()).unwrap();
 
         assert_eq!(result.retained_indices, vec![0]);
         assert_eq!(result.duplicates.len(), 1);
@@ -536,7 +525,8 @@ mod tests {
                 near_duplicates: false,
                 ..dedupe::DedupeConfig::default()
             },
-        );
+        )
+        .unwrap();
 
         assert_eq!(result.retained_indices, vec![0, 1]);
         assert!(result.duplicates.is_empty());
@@ -556,7 +546,8 @@ mod tests {
                 normalized: false,
                 near_duplicates: true,
             },
-        );
+        )
+        .unwrap();
         let strict = dedupe::dedupe_chunks_with_config(
             &chunks,
             dedupe::DedupeConfig {
@@ -565,7 +556,8 @@ mod tests {
                 normalized: false,
                 near_duplicates: true,
             },
-        );
+        )
+        .unwrap();
 
         assert_eq!(permissive.retained_indices, vec![0]);
         assert_eq!(permissive.duplicates[0].kind, "near_duplicate");
@@ -672,13 +664,13 @@ mod proptest_fuzz {
 
         #[test]
         fn dedupe_never_adds(chunks in proptest::collection::vec("\\PC{1,200}", 0..30)) {
-            let result = dedupe::dedupe_chunks_with_config(&chunks, dedupe::DedupeConfig::default());
+            let result = dedupe::dedupe_chunks_with_config(&chunks, dedupe::DedupeConfig::default()).unwrap();
             prop_assert!(result.retained_indices.len() <= chunks.len());
         }
 
         #[test]
         fn dedupe_retained_subset(chunks in proptest::collection::vec("\\PC{1,200}", 1..30)) {
-            let result = dedupe::dedupe_chunks_with_config(&chunks, dedupe::DedupeConfig::default());
+            let result = dedupe::dedupe_chunks_with_config(&chunks, dedupe::DedupeConfig::default()).unwrap();
             prop_assert!(result.retained_indices.iter().all(|&i| i < chunks.len()));
         }
 

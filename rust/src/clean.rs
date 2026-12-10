@@ -253,9 +253,7 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
             .expect("remaining text is not empty");
         let mut end = index + character.len_utf8();
         if character != '\n' {
-            end = text.as_bytes()[end..]
-                .iter()
-                .position(|byte| matches!(byte, b'<' | b'`' | b'\n'))
+            end = memchr::memchr3(b'<', b'`', b'\n', &text.as_bytes()[end..])
                 .map_or(text.len(), |offset| end + offset);
             if text.as_bytes().get(end) == Some(&b'\n') {
                 end += 1;

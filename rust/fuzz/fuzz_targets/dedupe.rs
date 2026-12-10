@@ -14,7 +14,7 @@ fuzz_target!(|input: (u8, u8, Vec<String>)| {
         near_duplicates: flags & 4 != 0,
     };
 
-    let output = dedupe_chunks_with_config(&chunks, config.clone());
+    let output = dedupe_chunks_with_config(&chunks, config.clone()).unwrap();
     assert_eq!(
         output.retained_indices.len() + output.duplicates.len(),
         chunks.len()

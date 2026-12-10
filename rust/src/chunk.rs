@@ -274,16 +274,21 @@ fn split_words(text: &str, words: &[Span], chunk_size: usize, overlap: usize) ->
     let overlap = overlap.min(chunk_size.saturating_sub(1));
     let mut chunks = Vec::new();
     let mut start = 0;
+    // Words from `fence_tail` on are all code fences; the word before it is the last code
+    // word. Computed once, so runs of fences stay linear.
+    let fence_tail = words.len()
+        - words
+            .iter()
+            .rev()
+            .take_while(|&&(a, b)| fence_open(&text[a..b]).is_some())
+            .count();
 
     while start < words.len() {
         let mut end = (start + chunk_size).min(words.len());
         // Trailing code fences must not form a chunk on their own: cut before the last
         // code word so they keep it company.
-        let is_fence = |&(a, b): &Span| fence_open(&text[a..b]).is_some();
-        if end < words.len() && words[end..].iter().all(is_fence) {
-            if let Some(last_code) = words[start + 1..end].iter().rposition(|w| !is_fence(w)) {
-                end = start + 1 + last_code;
-            }
+        if end < words.len() && end >= fence_tail && fence_tail > start + 1 {
+            end = fence_tail - 1;
         }
         flush_words(&mut chunks, &words[start..end]);
         if end == words.len() {
@@ -320,20 +325,7 @@ const ABBREVIATIONS: &[&str] = &[
 /// into sentences (code blocks into lines), and sentences that are still too large into
 /// words. Adjacent units are packed greedily, and overlap repeats whole trailing units
 /// of at most `overlap` words, so every chunk starts and ends on a unit boundary. Each
-/// chunk is an exact slice of `text`.
-pub fn semantic_chunk_text(
-    text: &str,
-    chunk_size: usize,
-    overlap: usize,
-    preserve_headings: bool,
-) -> Vec<String> {
-    semantic_chunk_spans(text, chunk_size, overlap, preserve_headings)
-        .into_iter()
-        .map(|(start, end)| text[start..end].to_string())
-        .collect()
-}
-
-/// Byte ranges of the chunks `semantic_chunk_text` would return, in order.
+/// chunk is an exact slice of `text`; this returns their byte ranges, in order.
 pub fn semantic_chunk_spans(
     text: &str,
     chunk_size: usize,
@@ -510,7 +502,19 @@ fn is_abbreviation(before: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{chunk_text, semantic_chunk_text};
+    use super::{chunk_text, semantic_chunk_spans};
+
+    fn semantic_chunks(
+        text: &str,
+        chunk_size: usize,
+        overlap: usize,
+        preserve_headings: bool,
+    ) -> Vec<&str> {
+        semantic_chunk_spans(text, chunk_size, overlap, preserve_headings)
+            .into_iter()
+            .map(|(start, end)| &text[start..end])
+            .collect()
+    }
 
     #[test]
     fn overlap_is_trimmed_to_respect_chunk_size_across_units() {
@@ -655,7 +659,7 @@ mod tests {
 
     #[test]
     fn semantic_splits_oversized_paragraph_at_sentence_ends() {
-        let chunks = semantic_chunk_text(
+        let chunks = semantic_chunks(
             "First sentence here. Second one is here! Third is short?",
             6,
             0,
@@ -674,14 +678,14 @@ mod tests {
 
     #[test]
     fn semantic_packs_whole_paragraphs_before_splitting() {
-        let chunks = semantic_chunk_text("a b\n\nc d\n\ne f g", 4, 0, true);
+        let chunks = semantic_chunks("a b\n\nc d\n\ne f g", 4, 0, true);
 
         assert_eq!(chunks, vec!["a b\n\nc d", "e f g"]);
     }
 
     #[test]
     fn semantic_does_not_split_abbreviations_or_decimals() {
-        let chunks = semantic_chunk_text(
+        let chunks = semantic_chunks(
             "Use tools e.g. hammers now. Dr. Smith agreed fully. Pi is 3.14 exactly.",
             6,
             0,
@@ -700,14 +704,14 @@ mod tests {
 
     #[test]
     fn semantic_oversized_sentence_falls_back_to_words() {
-        let chunks = semantic_chunk_text("Short one. a b c d e f g h.", 3, 0, true);
+        let chunks = semantic_chunks("Short one. a b c d e f g h.", 3, 0, true);
 
         assert_eq!(chunks, vec!["Short one. a", "b c d", "e f g", "h."]);
     }
 
     #[test]
     fn semantic_overlap_repeats_whole_sentences() {
-        let chunks = semantic_chunk_text("One two. Three four. Five six.", 4, 2, true);
+        let chunks = semantic_chunks("One two. Three four. Five six.", 4, 2, true);
 
         assert_eq!(
             chunks,
@@ -719,23 +723,20 @@ mod tests {
     fn semantic_keeps_code_blocks_whole_or_split_on_lines() {
         let source = "Intro text. More.\n\n```python\ndef f(x):\n    return x\n```";
         assert_eq!(
-            semantic_chunk_text(source, 7, 0, true),
+            semantic_chunks(source, 7, 0, true),
             vec![
                 "Intro text. More.",
                 "```python\ndef f(x):\n    return x\n```"
             ]
         );
 
-        let chunks = semantic_chunk_text(source, 4, 0, true);
-        assert!(
-            chunks.contains(&"    return x\n```".to_string()),
-            "{chunks:?}"
-        );
+        let chunks = semantic_chunks(source, 4, 0, true);
+        assert!(chunks.contains(&"    return x\n```"), "{chunks:?}");
     }
 
     #[test]
     fn semantic_word_fallback_keeps_fences_with_code() {
-        let chunks = semantic_chunk_text("```\nx = a b c\n```", 3, 0, true);
+        let chunks = semantic_chunks("```\nx = a b c\n```", 3, 0, true);
 
         assert_eq!(chunks, vec!["```\nx =", "a b", "c\n```"]);
     }
@@ -746,7 +747,7 @@ mod tests {
 
         for prefix in ["", "Intro words here.\n\n"] {
             let text = format!("{prefix}{source}");
-            let chunks = semantic_chunk_text(&text, 4, 3, true);
+            let chunks = semantic_chunks(&text, 4, 3, true);
 
             assert!(
                 chunks.iter().all(|c| c.split_whitespace().count() <= 4),
@@ -765,14 +766,14 @@ mod tests {
 
     #[test]
     fn semantic_abbreviation_inside_brackets_does_not_end_sentence() {
-        let chunks = semantic_chunk_text("First. Costs (approx.) five dollars.", 4, 0, true);
+        let chunks = semantic_chunks("First. Costs (approx.) five dollars.", 4, 0, true);
 
         assert_eq!(chunks, vec!["First.", "Costs (approx.) five dollars."]);
     }
 
     #[test]
     fn semantic_domain_names_are_not_abbreviations() {
-        let chunks = semantic_chunk_text("Visit example.com. Read this guide.", 3, 0, true);
+        let chunks = semantic_chunks("Visit example.com. Read this guide.", 3, 0, true);
 
         assert_eq!(chunks, vec!["Visit example.com.", "Read this guide."]);
     }
@@ -782,7 +783,7 @@ mod tests {
         let text = format!("{} end. Next one.", "a.".repeat(200_000));
         let start = std::time::Instant::now();
 
-        let chunks = semantic_chunk_text(&text, 2, 0, true);
+        let chunks = semantic_chunks(&text, 2, 0, true);
 
         assert_eq!(chunks.len(), 2);
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
@@ -790,7 +791,7 @@ mod tests {
 
     #[test]
     fn semantic_handles_multibyte_text() {
-        let chunks = semantic_chunk_text("Ça va très bien. Énorme ñandú 🚀! Fin.", 4, 0, true);
+        let chunks = semantic_chunks("Ça va très bien. Énorme ñandú 🚀! Fin.", 4, 0, true);
 
         assert_eq!(chunks, vec!["Ça va très bien.", "Énorme ñandú 🚀! Fin."]);
     }
@@ -800,5 +801,55 @@ mod tests {
         let chunks = chunk_text("héllo wörld\r\n\r\nñandú 🚀", 2, 0, true);
 
         assert_eq!(chunks, vec!["héllo wörld", "ñandú 🚀"]);
+    }
+}
+
+#[cfg(test)]
+mod split_words_equivalence {
+    use super::{fence_open, split_words, word_spans, Span};
+    use proptest::prelude::*;
+
+    /// `split_words` before the trailing fence run was computed once (quadratic on runs of
+    /// fences).
+    fn reference(text: &str, words: &[Span], chunk_size: usize, overlap: usize) -> Vec<Span> {
+        let overlap = overlap.min(chunk_size.saturating_sub(1));
+        let mut chunks = Vec::new();
+        let mut start = 0;
+        while start < words.len() {
+            let mut end = (start + chunk_size).min(words.len());
+            let is_fence = |&(a, b): &Span| fence_open(&text[a..b]).is_some();
+            if end < words.len() && words[end..].iter().all(is_fence) {
+                if let Some(last_code) = words[start + 1..end].iter().rposition(|w| !is_fence(w)) {
+                    end = start + 1 + last_code;
+                }
+            }
+            chunks.push((words[start].0, words[end - 1].1));
+            if end == words.len() {
+                break;
+            }
+            start = end.saturating_sub(overlap).max(start + 1);
+        }
+        chunks
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(500))]
+
+        #[test]
+        fn matches_reference(
+            words in proptest::collection::vec(
+                prop::sample::select(vec!["a", "b", "```", "~~~", "````py", "``", "x```"]),
+                0..40,
+            ),
+            chunk_size in 1usize..12,
+            overlap in 0usize..12,
+        ) {
+            let text = words.join(" ");
+            let spans = word_spans(&text, (0, text.len()));
+            prop_assert_eq!(
+                split_words(&text, &spans, chunk_size, overlap),
+                reference(&text, &spans, chunk_size, overlap)
+            );
+        }
     }
 }

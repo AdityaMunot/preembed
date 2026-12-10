@@ -1,7 +1,7 @@
 use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use std::hash::BuildHasherDefault;
 
-use crate::fasthash::FnvBuildHasher;
+use crate::fasthash::{FnvBuildHasher, PassThroughHasher};
 
 /// Dedupe result as input positions; callers look chunk text up in their input, so no chunk is
 /// copied here.
@@ -50,26 +50,6 @@ impl Default for DedupeConfig {
     }
 }
 
-/// Hasher for keys that are already well-mixed 64-bit hashes.
-#[derive(Default)]
-struct PassThroughHasher(u64);
-
-impl Hasher for PassThroughHasher {
-    fn finish(&self) -> u64 {
-        self.0
-    }
-
-    fn write(&mut self, bytes: &[u8]) {
-        for &byte in bytes {
-            self.0 = (self.0 << 8) | u64::from(byte);
-        }
-    }
-
-    fn write_u64(&mut self, value: u64) {
-        self.0 = value;
-    }
-}
-
 type ShingleMap<V> = HashMap<u64, V, BuildHasherDefault<PassThroughHasher>>;
 
 #[derive(Debug, Default)]
@@ -104,7 +84,11 @@ struct NearDuplicateIndex {
 }
 
 impl NearDuplicateIndex {
-    fn new(normalized: &[String], threshold: f64) -> Self {
+    /// Fails if there are more chunks than `u32` record ids (at most `capacity`).
+    fn new(normalized: &[String], threshold: f64, capacity: usize) -> Result<Self, IndexFull> {
+        if normalized.len() > capacity {
+            return Err(IndexFull);
+        }
         let shingles: Vec<Vec<u64>> = normalized.iter().map(|text| shingle_set(text)).collect();
         let mut frequency: ShingleMap<u32> = ShingleMap::default();
         for set in &shingles {
@@ -127,13 +111,13 @@ impl NearDuplicateIndex {
             })
             .collect();
 
-        Self {
+        Ok(Self {
             threshold,
             visited: vec![u32::MAX; shingles.len()],
             shingles,
             prefixes,
             postings: ShingleMap::default(),
-        }
+        })
     }
 
     /// Best retained match for chunk `index` with similarity >= threshold.
@@ -145,6 +129,7 @@ impl NearDuplicateIndex {
         }
 
         let mut best: Option<(usize, f64)> = None;
+        // Below u32::MAX, checked in `new`.
         let stamp = index as u32;
         for hash in &self.prefixes[index] {
             let Some(records) = self.postings.get(hash) else {
@@ -168,10 +153,9 @@ impl NearDuplicateIndex {
                     continue;
                 }
 
-                let similarity = jaccard(query, candidate);
-                if similarity < self.threshold {
+                let Some(similarity) = jaccard_at_least(query, candidate, self.threshold) else {
                     continue;
-                }
+                };
                 let better = match best {
                     None => true,
                     Some((best_record, best_similarity)) => {
@@ -245,10 +229,12 @@ impl std::error::Error for IndexFull {}
 /// under them, which keeps total rebuild work linear in the retained content.
 ///
 /// Memory is proportional to retained content: 8 bytes per distinct shingle of each retained
-/// chunk, postings for the prefix shingles (about a tenth of them at the default threshold),
-/// two 16-byte keys per retained chunk, and the counters (about two slots per retained
-/// shingle, at most 64 MB). Exact and normalized lookups compare 128-bit hashes instead of
-/// keeping the text.
+/// chunk; postings for the prefix shingles (about a tenth of the shingles at the default
+/// threshold, but each costs an 8-byte link plus a hash map head, so `heads` and `links`
+/// together take about half as many bytes as the shingles: 50 MiB next to 92.6 MiB of
+/// shingles on 100 MiB of synthetic input); two 16-byte keys per retained chunk; and the
+/// counters (about two slots per retained shingle, at most 64 MB). Exact and normalized
+/// lookups compare 128-bit hashes instead of keeping the text.
 pub struct DedupeIndex {
     config: DedupeConfig,
     exact: HashMap<u128, u32, FnvBuildHasher>,
@@ -467,10 +453,9 @@ impl DedupeIndex {
                 if (shorter as f64) < threshold * longer as f64 - 1e-9 {
                     continue;
                 }
-                let similarity = jaccard(query, candidate);
-                if similarity < threshold {
+                let Some(similarity) = jaccard_at_least(query, candidate, threshold) else {
                     continue;
-                }
+                };
                 let better = match best {
                     None => true,
                     Some((best_record, best_similarity)) => {
@@ -500,12 +485,32 @@ fn prefix_length(set_size: usize, threshold: f64) -> usize {
     (set_size - required.min(set_size) + 1).min(set_size)
 }
 
-fn jaccard(left: &[u64], right: &[u64]) -> f64 {
+/// Jaccard similarity of two sorted shingle sets if it is at least `threshold`, else `None`.
+///
+/// `|L ∩ R| / |L ∪ R| >= t` needs `|L ∩ R| >= t (|L| + |R|) / (1 + t)`, so the merge stops
+/// as soon as the shingles left cannot reach that overlap. On templated input most
+/// candidates fail, usually long before either set is exhausted. The bound is lowered by
+/// far more than float error (relative 1e-16) so it never rejects a pair whose computed
+/// similarity reaches `threshold`; the result is the same as a full merge.
+fn jaccard_at_least(left: &[u64], right: &[u64], threshold: f64) -> Option<f64> {
+    let total = left.len() + right.len();
+    let needed = threshold * total as f64 / (1.0 + threshold) - 1e-9 * total as f64 - 1e-9;
+    let needed = needed.ceil().max(0.0) as usize;
     let (mut i, mut j, mut intersection) = (0, 0, 0usize);
     while i < left.len() && j < right.len() {
         match left[i].cmp(&right[j]) {
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Less => {
+                i += 1;
+                if intersection + (left.len() - i).min(right.len() - j) < needed {
+                    return None;
+                }
+            }
+            std::cmp::Ordering::Greater => {
+                j += 1;
+                if intersection + (left.len() - i).min(right.len() - j) < needed {
+                    return None;
+                }
+            }
             std::cmp::Ordering::Equal => {
                 intersection += 1;
                 i += 1;
@@ -513,25 +518,29 @@ fn jaccard(left: &[u64], right: &[u64]) -> f64 {
             }
         }
     }
-    let union = left.len() + right.len() - intersection;
-    if union == 0 {
-        return 0.0;
-    }
-    intersection as f64 / union as f64
+    let union = total - intersection;
+    let similarity = if union == 0 {
+        0.0
+    } else {
+        intersection as f64 / union as f64
+    };
+    (similarity >= threshold).then_some(similarity)
 }
 
-#[allow(dead_code)]
-pub fn dedupe_chunks(chunks: &[String], near_duplicate_threshold: f64) -> DedupeOutput {
-    dedupe_chunks_with_config(
-        chunks,
-        DedupeConfig {
-            near_duplicate_threshold,
-            ..DedupeConfig::default()
-        },
-    )
+/// Dedupes `chunks` in order. Fails if near-duplicate detection is on and there are more
+/// chunks than its `u32` record ids allow (over four billion).
+pub fn dedupe_chunks_with_config<S: AsRef<str>>(
+    chunks: &[S],
+    config: DedupeConfig,
+) -> Result<DedupeOutput, IndexFull> {
+    dedupe_chunks_with_capacity(chunks, config, (NO_LINK - 1) as usize)
 }
 
-pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> DedupeOutput {
+fn dedupe_chunks_with_capacity<S: AsRef<str>>(
+    chunks: &[S],
+    config: DedupeConfig,
+    capacity: usize,
+) -> Result<DedupeOutput, IndexFull> {
     let mut retained_indices = Vec::new();
     let mut duplicates: Vec<DuplicateMetadata> = Vec::new();
     let mut duplicate_groups: Vec<DuplicateGroup> = Vec::new();
@@ -542,16 +551,18 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
     let normalized: Vec<String> = if config.normalized || config.near_duplicates {
         chunks
             .iter()
-            .map(|chunk| normalize_for_dedupe(chunk))
+            .map(|chunk| normalize_for_dedupe(chunk.as_ref()))
             .collect()
     } else {
         Vec::new()
     };
     let mut near_index = config
         .near_duplicates
-        .then(|| NearDuplicateIndex::new(&normalized, config.near_duplicate_threshold));
+        .then(|| NearDuplicateIndex::new(&normalized, config.near_duplicate_threshold, capacity))
+        .transpose()?;
 
     for (index, chunk) in chunks.iter().enumerate() {
+        let chunk = chunk.as_ref();
         let duplicate = find_exact_or_normalized(chunk, normalized.get(index), &lookup, &config)
             .or_else(|| {
                 near_index
@@ -585,7 +596,7 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
         }
 
         if config.exact {
-            lookup.exact.entry(chunk.as_str()).or_insert(index);
+            lookup.exact.entry(chunk).or_insert(index);
         }
         if config.normalized && !normalized[index].is_empty() {
             lookup
@@ -599,11 +610,11 @@ pub fn dedupe_chunks_with_config(chunks: &[String], config: DedupeConfig) -> Ded
         retained_indices.push(index);
     }
 
-    DedupeOutput {
+    Ok(DedupeOutput {
         retained_indices,
         duplicates,
         duplicate_groups,
-    }
+    })
 }
 
 fn find_exact_or_normalized(
@@ -758,6 +769,20 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    /// Full-merge Jaccard similarity.
+    fn jaccard(left: &[u64], right: &[u64]) -> f64 {
+        let intersection = left
+            .iter()
+            .filter(|h| right.binary_search(h).is_ok())
+            .count();
+        let union = left.len() + right.len() - intersection;
+        if union == 0 {
+            0.0
+        } else {
+            intersection as f64 / union as f64
+        }
+    }
+
     /// Brute-force reference: compares each chunk with every retained chunk.
     fn reference(chunks: &[String], config: &DedupeConfig) -> Vec<(usize, usize, String, f64)> {
         let normalized: Vec<String> = chunks.iter().map(|c| normalize_for_dedupe(c)).collect();
@@ -830,7 +855,7 @@ mod tests {
             let chunks: Vec<String> = docs.iter().map(|words| words.join(" ")).collect();
             let config = DedupeConfig { near_duplicate_threshold: threshold, exact, normalized, near_duplicates: true };
 
-            let output = dedupe_chunks_with_config(&chunks, config.clone());
+            let output = dedupe_chunks_with_config(&chunks, config.clone()).unwrap();
 
             prop_assert_eq!(summary(&output), reference(&chunks, &config));
             let removed: Vec<usize> = output.duplicates.iter().map(|m| m.index).collect();
@@ -975,7 +1000,7 @@ mod tests {
             }
 
             prop_assert_eq!(&removed, &reference(&chunks, &config));
-            prop_assert_eq!(summary(&dedupe_chunks_with_config(&chunks, config.clone())), removed);
+            prop_assert_eq!(summary(&dedupe_chunks_with_config(&chunks, config.clone()).unwrap()), removed);
         }
     }
 
@@ -1031,8 +1056,128 @@ mod tests {
             near_duplicates: true,
         };
 
-        let output = dedupe_chunks_with_config(&chunks, config);
+        let output = dedupe_chunks_with_config(&chunks, config).unwrap();
 
         assert!(output.duplicates.iter().all(|m| m.retained_index == 0));
+    }
+
+    /// Chunks of one 60-word template where each of `variants` positions takes one of two
+    /// words: every pair shares most shingles, so all are candidates of each other.
+    fn templated(choices: &[Vec<bool>]) -> Vec<String> {
+        choices
+            .iter()
+            .map(|picks| {
+                let mut words: Vec<String> = (0..60).map(|i| format!("w{i}")).collect();
+                for (slot, &pick) in picks.iter().enumerate() {
+                    words[slot * 7 + 3] = if pick { "yes" } else { "no" }.to_string();
+                }
+                words.join(" ")
+            })
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(200))]
+
+        // Low selectivity: pairwise similarities spread around the threshold, so the early
+        // exit in `jaccard_at_least` fires often and must never change a result.
+        #[test]
+        fn templated_chunks_match_brute_force(
+            choices in proptest::collection::vec(proptest::collection::vec(any::<bool>(), 8), 0..40),
+            threshold in 0.5f64..=1.0,
+            floor in 1usize..400,
+        ) {
+            let chunks = templated(&choices);
+            let config = DedupeConfig {
+                near_duplicate_threshold: threshold,
+                exact: false,
+                normalized: false,
+                near_duplicates: true,
+            };
+            let expected = reference(&chunks, &config);
+            prop_assert_eq!(
+                summary(&dedupe_chunks_with_config(&chunks, config.clone()).unwrap()),
+                expected.clone()
+            );
+
+            let mut index = DedupeIndex::with_rebuild_floor(config, floor);
+            let mut retained: Vec<usize> = Vec::new();
+            let mut removed = Vec::new();
+            for (position, chunk) in chunks.iter().enumerate() {
+                match index.check_and_add(chunk).unwrap() {
+                    Some(found) => removed.push((
+                        position,
+                        retained[found.retained_id],
+                        found.kind.to_string(),
+                        found.similarity,
+                    )),
+                    None => retained.push(position),
+                }
+            }
+            prop_assert_eq!(removed, expected);
+        }
+
+        #[test]
+        fn jaccard_at_least_matches_full_merge(
+            left in proptest::collection::btree_set(0u64..60, 0..40),
+            right in proptest::collection::btree_set(0u64..60, 0..40),
+            threshold in 0.0f64..=1.0,
+        ) {
+            let left: Vec<u64> = left.into_iter().collect();
+            let right: Vec<u64> = right.into_iter().collect();
+            let full = jaccard(&left, &right);
+            prop_assert_eq!(
+                jaccard_at_least(&left, &right, threshold),
+                (full >= threshold).then_some(full)
+            );
+        }
+    }
+
+    #[test]
+    fn jaccard_at_least_is_exact_at_the_threshold() {
+        // 9 shared of 11: exactly 9/11, which the bound must not reject.
+        let left: Vec<u64> = (0..10).collect();
+        let right: Vec<u64> = (1..11).collect();
+        let threshold = 9.0 / 11.0;
+        assert_eq!(jaccard_at_least(&left, &right, threshold), Some(threshold));
+        assert_eq!(jaccard_at_least(&left, &right, threshold + 1e-12), None);
+    }
+
+    #[test]
+    fn jaccard_at_least_stops_early_on_dissimilar_sets() {
+        // Without the early exit both merges walk every element; with it the disjoint pair
+        // stops after about 5% of them at threshold 0.9.
+        let size = 200_000u64;
+        let left: Vec<u64> = (0..size).map(|i| i * 2).collect();
+        let disjoint: Vec<u64> = (0..size).map(|i| i * 2 + 1).collect();
+        let best = |right: &[u64]| {
+            (0..5)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(jaccard_at_least(&left, right, 0.9));
+                    started.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let similar = best(&left);
+        let dissimilar = best(&disjoint);
+        assert!(dissimilar * 4 < similar, "{dissimilar:?} vs {similar:?}");
+    }
+
+    #[test]
+    fn batch_dedupe_errors_past_record_ids() {
+        let chunks = ["one two three", "four five six", "seven eight nine"];
+        let config = DedupeConfig::default();
+        assert_eq!(
+            dedupe_chunks_with_capacity(&chunks, config.clone(), 2),
+            Err(IndexFull)
+        );
+        assert!(dedupe_chunks_with_capacity(&chunks, config.clone(), 3).is_ok());
+        let exact_only = DedupeConfig {
+            near_duplicates: false,
+            ..config
+        };
+        assert!(dedupe_chunks_with_capacity(&chunks, exact_only, 2).is_ok());
     }
 }

@@ -396,6 +396,7 @@ version = "0.4.0"
 dependencies = [
  "aho-corasick",
  "criterion",
+ "memchr",
  "proptest",
  "pyo3",
  "regex",
