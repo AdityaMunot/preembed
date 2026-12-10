@@ -22,7 +22,7 @@ How much preembed helps depends on how much repeated text your corpus has. Versi
 pip install preembed
 ```
 
-Wheels are published for CPython 3.10-3.14 on Linux, macOS, and Windows, with no required dependencies. Optional extras: `[tiktoken]` (chunk sizes in OpenAI tokens), `[langchain]`, `[llamaindex]`, `[progress]`, `[yaml]`. To try it without installing, run `uvx preembed check path/to/docs`.
+Wheels are published for CPython 3.10-3.14 on Linux, macOS, and Windows x64, with no required dependencies. Optional extras: `[tiktoken]` (chunk sizes in OpenAI tokens), `[langchain]`, `[llamaindex]`, `[progress]`, `[yaml]`. To try it without installing, run `uvx preembed check path/to/docs`.
 
 Documentation: [adityamunot.github.io/preembed](https://adityamunot.github.io/preembed/). Tutorial notebook: [examples/tutorial.ipynb](https://github.com/AdityaMunot/preembed/blob/main/examples/tutorial.ipynb).
 

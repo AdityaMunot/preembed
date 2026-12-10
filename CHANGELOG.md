@@ -38,6 +38,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Pipeline.stream` flags `duplicate_likelihood` for a chunk that repeats one from an earlier batch, not only within its batch. The earlier copy, already yielded, stays unflagged (`run()` flags every copy).
 - `save_report()` with an unknown suffix raises `ValueError("unsupported report format '.xyz': use .json, .md, or .html")`.
 - `near_duplicate_threshold` has one contract everywhere (`Pipeline`, `dedupe_chunks`, the LangChain and LlamaIndex adapters): a number in (0, 1]. `dedupe_chunks` and the adapters now raise `ValueError` for 0 and NaN and `TypeError` for booleans and non-numbers; 0 never meant "remove everything", since chunks sharing no shingle were never compared.
+- The Docker image's `latest` tag now follows full releases only; prereleases get just their version tag, and manual workflow runs no longer push.
+- Building from source requires Rust 1.85 or newer (declared as `rust-version`). Package metadata now lists the `Development Status :: 3 - Alpha`, `Programming Language :: Rust`, and `Typing :: Typed` classifiers.
 
 ### Security
 - Folder loading no longer follows symlinked directories, and reads a symlinked file only if it resolves inside the folder, so a corpus cannot pull in files such as `~/.ssh` keys.

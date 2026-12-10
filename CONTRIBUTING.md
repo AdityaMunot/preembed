@@ -50,7 +50,11 @@ Dependabot opens grouped pull requests for GitHub Actions and the Rust crate wee
 
 ## Release checklist
 
-1. Bump `version` in `pyproject.toml` and `rust/Cargo.toml`.
+1. Set `version` to `X.Y.Z` in `pyproject.toml` and `rust/Cargo.toml` (between releases they carry a development version such as `0.5.0.dev0` and `0.5.0-dev.0`).
 2. Rename `## [Unreleased]` in `CHANGELOG.md` to the version and release date, and check `docs/MIGRATING.md` covers the release.
-3. Rerun the benchmarks (`benchmarks/run_benchmarks.py`, `real_docs.py`, `scale.py`; `pip install -e ".[bench]"` for the pinned competitors) and update the numbers and dates in `benchmarks/README.md`, `docs/benchmarks.md`, and `README.md`.
-4. Merge, then publish: `gh release create vX.Y.Z --title vX.Y.Z --notes-file <notes>` (creates the tag). Publishing the release builds and uploads wheels (`publish.yml`) and the Docker image.
+3. Set `version` and `date-released` in `CITATION.cff`.
+4. Replace the "Unreleased" entries in `docs/API_STABILITY.md` with the version.
+5. Update the Docker tag examples (`0.4.0`) in `README.md` and `docs/getting-started.md`.
+6. Rerun the benchmarks (`benchmarks/run_benchmarks.py`, `real_docs.py`, `scale.py`; `pip install -e ".[bench]"` for the pinned competitors) and update the numbers and dates in `benchmarks/README.md`, `docs/benchmarks.md`, and `README.md`.
+7. Merge, then publish: `gh release create vX.Y.Z --title vX.Y.Z --notes-file <notes>` (creates the tag). Publishing the release checks that the tag matches the version, builds, smoke tests and uploads wheels (`publish.yml`), and pushes the Docker image (`latest` only for non-prereleases).
+8. Once the release is on PyPI, remove the pre-release install notes: the "Docs track `main`" admonition in `docs/index.md` and the install-from-`main` text in the first cell of `examples/tutorial.ipynb`. Then set the next development version from step 1.

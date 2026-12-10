@@ -110,3 +110,12 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/data" ghcr.io/adityamunot/preem
 ```
 
 The image runs `preembed` as its entrypoint in `/data`. Tags follow releases (for example `0.4.0` and `latest`) for `linux/amd64` and `linux/arm64`. Pass `-u` when writing output so the files are owned by you. Build locally with `docker build -t preembed .`.
+
+The image contains the base package only, without optional extras. To add them, build a small image on top of it:
+
+```dockerfile
+FROM ghcr.io/adityamunot/preembed:0.4.0
+USER root
+RUN pip install --no-cache-dir "preembed[tiktoken,yaml]==0.4.0"
+USER preembed
+```

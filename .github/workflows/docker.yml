@@ -19,46 +19,63 @@ env:
 
 jobs:
   docker:
-    name: Build${{ github.event_name != 'pull_request' && ' and push' || '' }}
+    # Only published releases push; pull requests and manual runs build and smoke test locally.
+    name: Build${{ github.event_name == 'release' && ' and push' || '' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: docker/setup-qemu-action@v3
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'release'
 
       - uses: docker/setup-buildx-action@v3
 
+      - name: Build for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: preembed:smoke
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test
+        run: |
+          docker run --rm preembed:smoke --version
+          docker run --rm -v "$PWD/examples/sample_corpus:/data" preembed:smoke check /data
+
       - uses: docker/login-action@v3
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'release'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - id: meta
+        if: github.event_name == 'release'
         uses: docker/metadata-action@v5
         with:
           # GHCR image names must be lowercase.
           images: ghcr.io/${{ github.repository_owner }}/preembed
+          # Prereleases get their version tag only; `latest` follows full releases.
+          flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=raw,value=latest,enable=${{ github.event_name != 'pull_request' }}
-            type=ref,event=pr
+            type=raw,value=latest,enable=${{ !github.event.release.prerelease }}
 
-      - uses: docker/build-push-action@v6
+      - name: Build and push
+        if: github.event_name == 'release'
+        uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: ${{ github.event_name == 'pull_request' && 'linux/amd64' || 'linux/amd64,linux/arm64' }}
-          push: ${{ github.event_name != 'pull_request' }}
-          load: ${{ github.event_name == 'pull_request' }}
+          platforms: linux/amd64,linux/arm64
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Smoke test
-        if: github.event_name == 'pull_request'
-        run: |
-          docker run --rm ${{ fromJSON(steps.meta.outputs.json).tags[0] }} --version
-          docker run --rm -v "$PWD/examples/sample_corpus:/data" ${{ fromJSON(steps.meta.outputs.json).tags[0] }} check /data
+      - name: Smoke test pushed image
+        if: github.event_name == 'release'
+        run: docker run --rm "${{ fromJSON(steps.meta.outputs.json).tags[0] }}" --version

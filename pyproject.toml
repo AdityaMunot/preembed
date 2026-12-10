@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "preembed"
-version = "0.4.0"
+version = "0.5.0.dev0"
 description = "High-performance document preparation toolkit for LLM and RAG pipelines."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,7 +14,7 @@ authors = [
 ]
 keywords = ["llm", "rag", "chunking", "document-processing", "embeddings", "deduplication", "near-duplicate", "text-splitter", "data-cleaning", "data-quality", "vector-database", "langchain", "llamaindex"]
 classifiers = [
-    "Development Status :: 2 - Pre-Alpha",
+    "Development Status :: 3 - Alpha",
     "Environment :: Console",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
@@ -24,8 +24,10 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Rust",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Text Processing",
+    "Typing :: Typed",
 ]
 
 [project.scripts]
