@@ -59,6 +59,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - CSV/TSV reading no longer changes `csv.field_size_limit` for the whole process: files parse with the current limit, which is raised (then restored) only to re-read a file with a longer cell, so the common path never overwrites a limit other code sets meanwhile.
 - `stream()` batches' `metrics.wall_seconds` now include building the batch stats and result.
 - `Pipeline.to_config()` raises `ValueError` (warns with `strict=False`) while process-wide `register_cleaner`/`register_score_rule`/`register_scorer` rules are active, since a saved config cannot reproduce them.
+- `preembed check --report` and `export -o` refuse (exit 2) the input file under any name (`check notes.md --report notes.md` overwrote it) and paths inside the SOURCE folder with a suffix preembed reads, which later runs would ingest. Hidden folders and unread suffixes such as `.jsonl` stay allowed.
+- A relative `FILE.py:FUNCTION` in a config file's `keep` or `group` is found next to the config file, not in the current directory. `--keep`/`--group` flags are unchanged.
+- `preembed check` on documents that all produce no chunks no longer processes the corpus a second time (each reader and `keep`/`group` function ran twice).
 
 ### Performance
 - Faster and leaner than 0.4.0: `Pipeline.run`, `Pipeline.stream`, cleaning, chunking and dedupe all got faster. `run()`, `clean_text`, `chunk_text` and `dedupe_chunks` give identical output; `stream()` output changes because it now dedupes across batches (25,978 instead of 27,312 chunks on the 100 MiB synthetic corpus), so re-index streamed corpora. `run()` peak memory fell by about two thirds on that corpus. End to end, `Pipeline.run` is faster than a minimal BeautifulSoup + LangChain + exact-dedupe recipe. Before and after numbers for each are in [`benchmarks/README.md`, "Changes since 0.4.0"](benchmarks/README.md#changes-since-040).
@@ -69,6 +72,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Lower peak memory, same output: folder runs keep each file's path as a string instead of a `Path`, `run()` with `keep="first"` skips the keep-order bookkeeping and frees dedupe temporaries before scoring, the JSON reader parses from the file in pieces instead of reading it whole, and record readers write their output incrementally.
 - `benchmarks/scale.py`: a warmup run before measuring (`--no-warmup` to skip), and the RSS growth column fits the current RSS instead of the `ru_maxrss` peak.
 - Native core: near-duplicate checks stop comparing a candidate once it can no longer reach the threshold (about 3.5x faster `dedupe_chunks` and `DedupeIndex` on 6,000 templated 400-word chunks); one-pass ASCII word statistics in scoring; `memchr` scanning of plain text in cleaning; `dedupe_chunks` and custom cleaners return the caller's string objects instead of copies. Output is unchanged.
+- `preembed check --report x.html` and `check --no-dedupe` stream batches like plain `check`, with identical output, instead of a full `run()`, so their peak memory no longer grows with the corpus text. `--no-dedupe` scores each chunk's first copy twice (as itself and as a repeat), so it is slower than before. HTML reports are built in one pass over the chunks, and `check` adds up each batch's word counts instead of splitting every chunk again.
 
 ## [0.4.0] - 2026-12-02
 

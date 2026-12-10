@@ -33,7 +33,7 @@ with warnings.catch_warnings():
 
 ### Functions in config files
 
-In a config file, `keep` and `group` can name a function as `"FILE.py:FUNCTION"` or `"MODULE:FUNCTION"`:
+In a config file, `keep` and `group` can name a function as `"FILE.py:FUNCTION"` or `"MODULE:FUNCTION"`. A relative `FILE.py` is found next to the config file, not in the current directory (`--keep`/`--group` flags stay relative to the current directory):
 
 ```json
 {"chunk_size": 512, "keep": "policy.py:release", "group": "policy.py:page"}

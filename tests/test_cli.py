@@ -224,6 +224,247 @@ def test_export_allows_jsonl_inside_source_folder(tmp_path: Path) -> None:
     assert output.read_text(encoding="utf-8").strip()
 
 
+def test_outputs_refuse_another_name_for_the_input_file(tmp_path: Path) -> None:
+    import os
+
+    doc = tmp_path / "doc.md"
+    doc.write_text(PROSE, encoding="utf-8")
+    alias = tmp_path / "alias.md"
+    os.link(doc, alias)
+
+    assert main(["export", str(doc), "-o", str(alias)]) == 2
+    assert main(["check", str(doc), "--report", str(alias)]) == 2
+    assert doc.read_text(encoding="utf-8") == PROSE
+
+
+@pytest.mark.parametrize(
+    ("command", "name"),
+    [
+        ("check", ".preembed/report.json"),
+        ("export", "chunks.jsonl"),
+        ("export", "../outside.jsonl"),
+    ],
+)
+def test_outputs_refuse_a_hardlink_to_an_input_inside_source(
+    tmp_path: Path, command, name
+) -> None:
+    import os
+
+    corpus = _good_corpus(tmp_path)
+    doc = corpus / "doc0.md"
+    original = doc.read_text(encoding="utf-8")
+    output = corpus / name
+    output.parent.mkdir(exist_ok=True)
+    # Exempt by its folder or suffix, but the same file as an input.
+    os.link(doc, output)
+    flag = "--report" if command == "check" else "-o"
+
+    assert main([command, str(corpus), flag, str(output)]) == 2
+    assert doc.read_text(encoding="utf-8") == original
+
+
+def test_outputs_refuse_a_path_an_input_symlink_points_at(tmp_path: Path) -> None:
+    import os
+
+    corpus = _good_corpus(tmp_path)
+    (corpus / ".preembed").mkdir()
+    # Dangling until the output is written; later runs would then read it.
+    os.symlink(".preembed/report.json", corpus / "linked.md")
+    os.symlink("chunks.jsonl", corpus / "chunks.md")
+    report = corpus / ".preembed" / "report.json"
+
+    assert main(["check", str(corpus), "--report", str(report)]) == 2
+    assert main(["export", str(corpus), "-o", str(corpus / "chunks.jsonl")]) == 2
+    assert not report.exists()
+
+
+@pytest.mark.parametrize("suffix", [".html", ".json"])
+def test_check_creates_report_folders(tmp_path, suffix):
+    doc = tmp_path / "doc.md"
+    doc.write_text(PROSE, encoding="utf-8")
+    report = tmp_path / "new" / "dir" / f"report{suffix}"
+
+    assert main(["check", str(doc), "--report", str(report)]) == 0
+    assert report.read_text(encoding="utf-8")
+
+
+def test_check_refuses_unwritable_report_folder_before_processing(
+    tmp_path, capsys, monkeypatch
+):
+    import os
+
+    from preembed import Pipeline
+
+    if os.name != "posix" or os.geteuid() == 0:
+        pytest.skip("needs POSIX permissions that bind the user")
+    doc = tmp_path / "doc.md"
+    doc.write_text(PROSE, encoding="utf-8")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    monkeypatch.setattr(Pipeline, "stream", None)
+    try:
+        code = main(["check", str(doc), "--report", str(locked / "report.html")])
+    finally:
+        locked.chmod(0o700)
+
+    assert code == 2
+    assert "cannot write" in capsys.readouterr().err
+
+
+def test_streamed_html_ranks_documents_like_save_report(tmp_path):
+    from collections import Counter
+
+    import preembed.cli as cli
+    from preembed import Chunk, PipelineMetrics, PipelineResult, PipelineStats
+
+    # Equal mean scores, but ten 0.1s added one by one fall just below 0.1, which
+    # sum() on Python 3.12+ would not: both reports must rank b.md the same way.
+    chunks = [Chunk("a", tokens=1, score=0.1, source_document="a.md", chunk_index=0)]
+    chunks += [
+        Chunk("b", tokens=1, score=0.1, source_document="b.md", chunk_index=i)
+        for i in range(10)
+    ]
+    stats = PipelineStats(2, len(chunks), 1.0, 0.0, len(chunks))
+    PipelineResult(
+        chunks=[c.text for c in chunks],
+        scored_chunks=chunks,
+        stats=stats,
+        chunk_metadata=[],
+        warnings=[],
+        metrics=PipelineMetrics(),
+    ).save_report(str(tmp_path / "full.html"))
+    tally = cli._HtmlTally()
+    for chunk in chunks:
+        tally.add(chunk)
+        tally.count(chunk, 1)
+    tally.write(
+        str(tmp_path / "streamed.html"),
+        stats=stats,
+        metrics=PipelineMetrics(),
+        warnings=[],
+        chunk_warnings=set(),
+        duplicates=Counter(),
+        superseded=0,
+    )
+
+    full = (tmp_path / "full.html").read_text(encoding="utf-8")
+    assert (tmp_path / "streamed.html").read_text(encoding="utf-8") == full
+
+
+def test_check_refuses_report_over_the_input_file(tmp_path, capsys):
+    doc = tmp_path / "notes.md"
+    doc.write_text(PROSE, encoding="utf-8")
+
+    assert main(["check", str(doc), "--report", str(doc)]) == 2
+    assert "is the input document" in capsys.readouterr().err
+    assert doc.read_text(encoding="utf-8") == PROSE
+
+
+@pytest.mark.parametrize("name", ["report.md", "sub/report.json", "REPORT.HTML"])
+def test_check_refuses_report_that_later_runs_would_read(tmp_path, capsys, name):
+    corpus = _good_corpus(tmp_path)
+    report = corpus / name
+
+    assert main(["check", str(corpus), "--report", str(report)]) == 2
+    assert "inside SOURCE" in capsys.readouterr().err
+    assert not report.exists()
+
+
+def test_check_allows_report_in_a_hidden_folder_of_source(tmp_path, capsys):
+    corpus = _good_corpus(tmp_path)
+    report = corpus / ".preembed" / "report.json"
+    report.parent.mkdir()
+
+    for _ in range(2):
+        assert (
+            main(["check", str(corpus), "--format", "json", "--report", str(report)])
+            == 0
+        )
+        # Folder runs skip hidden folders, so the report is never read back.
+        assert json.loads(capsys.readouterr().out)["documents"] == 4
+
+
+def test_check_reuses_the_batch_word_counts(tmp_path, capsys, monkeypatch):
+    import preembed.pipeline as pipeline_module
+
+    corpus = _good_corpus(tmp_path)
+    # Batches average the scorer's word counts; check adds them up instead of
+    # splitting every chunk again.
+    monkeypatch.setattr(
+        pipeline_module, "_average_words", lambda chunks, words: 7.0 if chunks else 0.0
+    )
+
+    main(["check", str(corpus), "--format", "json"])
+
+    assert json.loads(capsys.readouterr().out)["average_chunk_size"] == 7.0
+
+
+@pytest.mark.parametrize("logging_disabled", [False, True])
+def test_check_reads_documents_once_when_none_has_chunks(
+    tmp_path, capsys, monkeypatch, caplog, logging_disabled
+):
+    import logging
+
+    import preembed.pipeline as pipeline_module
+
+    corpus = tmp_path / "empty"
+    corpus.mkdir()
+    for i in range(10):
+        (corpus / f"d{i}.md").write_text("", encoding="utf-8")
+    reads = []
+    read_file = pipeline_module._read_file
+
+    def counting_read(path, readers):
+        reads.append(path.name)
+        return read_file(path, readers)
+
+    monkeypatch.setattr(pipeline_module, "_read_file", counting_read)
+
+    # The totals must not depend on log records being created.
+    logging.disable(logging.INFO if logging_disabled else logging.NOTSET)
+    try:
+        assert main(["check", str(corpus), "--format", "json"]) == 1
+    finally:
+        logging.disable(logging.NOTSET)
+
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["documents"] == 10
+    assert summary["metrics"]["input_documents"] == 10
+    assert summary["metrics"]["wall_seconds"] > 0
+    assert len(reads) == 10
+    assert not [r for r in caplog.records if r.name == "preembed"]
+
+
+def test_check_reports_elapsed_time_not_the_stage_sum(tmp_path, capsys, monkeypatch):
+    import time
+
+    import preembed.pipeline as pipeline_module
+
+    corpus = _good_corpus(tmp_path)
+    finish_metrics = pipeline_module._finish_metrics
+
+    def slow_finish(*args):
+        # Inside the elapsed time of each batch, outside every stage.
+        time.sleep(0.3)
+        finish_metrics(*args)
+
+    monkeypatch.setattr(pipeline_module, "_finish_metrics", slow_finish)
+
+    main(["check", str(corpus), "--format", "json"])
+    metrics = json.loads(capsys.readouterr().out)["metrics"]
+    main(["check", str(corpus)])
+    line = next(
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("time:")
+    )
+
+    stages = ("load", "clean", "chunk", "dedupe", "score")
+    assert metrics["wall_seconds"] >= 0.3 > sum(metrics[f"{s}_seconds"] for s in stages)
+    assert float(line.split()[1].removesuffix("s")) >= 0.3
+
+
 def test_check_compares_unrounded_duplicate_ratio(tmp_path: Path) -> None:
     alpha = "alpha bravo charlie delta echo foxtrot golf hotel india juliet " * 5
     (tmp_path / "a.txt").write_text(alpha, encoding="utf-8")
@@ -428,45 +669,74 @@ def _empty_corpus(root: Path) -> Path:
     [
         (_mixed_corpus, ["--keep", "first", *SMALL_CHUNKS], "run"),
         (_mixed_corpus, ["--keep", "newest", *SMALL_CHUNKS], "run"),
-        # Without dedupe, streamed duplicate_likelihood differs, so check uses run().
-        (_mixed_corpus, ["--keep", "first", "--no-dedupe", *SMALL_CHUNKS], "stream"),
+        # Chunks that only a later batch repeats are rescored as run() scores them.
+        (_mixed_corpus, ["--keep", "first", "--no-dedupe", *SMALL_CHUNKS], "run"),
+        (_mixed_corpus, ["--keep", "newest", "--no-dedupe", *SMALL_CHUNKS], "run"),
         (_tie_corpus, ["--keep", "newest"], "run"),
-        # Nothing streamed: the document count comes from run().
-        (_empty_corpus, ["--keep", "first"], None),
+        # Nothing streamed: the totals the stream logs as it ends.
+        (_empty_corpus, ["--keep", "first"], "run"),
     ],
-    ids=["mixed-first", "mixed-newest", "no-dedupe", "warning-ties", "empty-files"],
+    ids=[
+        "mixed-first",
+        "mixed-newest",
+        "no-dedupe",
+        "no-dedupe-newest",
+        "warning-ties",
+        "empty-files",
+    ],
 )
 def test_check_streams_the_same_summary_as_a_full_run(
     tmp_path, capsys, monkeypatch, build, extra, unused
 ):
+    import preembed.cli as cli
     from preembed import Pipeline
 
     corpus = build(tmp_path)
     flags = [str(corpus), *extra, "--on-error", "skip"]
+    # A few detail chunks, so the HTML report's cut-off falls inside the corpus.
+    monkeypatch.setattr("preembed.report._MAX_DETAIL_CHUNKS", 2)
 
     def summaries(fmt):
-        report = ["--report", str(tmp_path / "r.json")]
-        full_code = main(["check", *flags, "--format", fmt, *report])
-        full = capsys.readouterr().out
+        full_html, streamed_html = tmp_path / "full.html", tmp_path / "streamed.html"
         with monkeypatch.context() as patch:
-            if unused is not None:
+            # The HTML report of run() itself.
+            patch.setattr(cli, "_is_html_report", lambda path: False)
+            full_code = main(
+                ["check", *flags, "--format", fmt, "--report", str(full_html)]
+            )
+        full = capsys.readouterr().out
+        outputs = []
+        for report in ([], ["--report", str(streamed_html)]):
+            with monkeypatch.context() as patch:
                 patch.setattr(Pipeline, unused, None)
-            code = main(["check", *flags, "--format", fmt])
-        assert code == full_code
-        return full, capsys.readouterr().out
+                # One document per batch: every repeat crosses batches.
+                patch.setattr(cli, "_CHECK_BATCH_SIZE", 1)
+                code = main(["check", *flags, "--format", fmt, *report])
+            assert code == full_code
+            outputs.append(capsys.readouterr().out)
 
-    full, streamed = (json.loads(out) for out in summaries("json"))
-    for summary in (full, streamed):
+        def html(path):
+            text = path.read_text(encoding="utf-8")
+            return [line for line in text.splitlines() if "Processing time" not in line]
+
+        assert html(streamed_html) == html(full_html)
+        return full, *outputs
+
+    full, *streamed = (json.loads(out) for out in summaries("json"))
+    for summary in (full, *streamed):
         summary.pop("report", None)
         summary["metrics"] = {
             k: v for k, v in summary["metrics"].items() if not k.endswith("_seconds")
         }
     # Serialized, so key order (e.g. warning ranking) must match too.
-    assert json.dumps(streamed) == json.dumps(full)
+    for summary in streamed:
+        assert json.dumps(summary) == json.dumps(full)
     if build is _mixed_corpus:
         assert any(
             w.startswith("skipped_failed_documents") for w in full["pipeline_warnings"]
         )
+        if "--no-dedupe" in extra:
+            assert full["warning_counts"]["duplicate_likelihood"] >= 2
     if build is _tie_corpus:
         # Equal counts rank by first occurrence in input order, then by position in
         # that chunk's warnings, whichever order keep processes documents in.
@@ -475,7 +745,7 @@ def test_check_streams_the_same_summary_as_a_full_run(
     if build is _empty_corpus:
         assert full["documents"] == 3 and full["metrics"]["input_documents"] == 3
 
-    full_text, streamed_text = summaries("text")
+    full_text, *streamed_text = summaries("text")
 
     def lines(text):
         skip = ("time:", "report written")
@@ -483,7 +753,8 @@ def test_check_streams_the_same_summary_as_a_full_run(
             line for line in text.splitlines() if line and not line.startswith(skip)
         ]
 
-    assert lines(streamed_text) == lines(full_text)
+    for text in streamed_text:
+        assert lines(text) == lines(full_text)
 
 
 @pytest.mark.parametrize("dedupe", [[], ["--no-dedupe"]])

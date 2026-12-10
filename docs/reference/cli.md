@@ -19,7 +19,7 @@ Shared by `check`, `export`, `compare`, and `config dump`.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--config FILE` | | load settings from a `.json`, `.yaml` (needs PyYAML), or `.toml` (Python 3.11+) file; flags given override it. See [Configuration](../guides/configuration.md) |
+| `--config FILE` | | load settings from a `.json`, `.yaml` (needs PyYAML), or `.toml` (Python 3.11+) file; flags given override it. A relative `FILE.py` in its `keep`/`group` is found next to the file. See [Configuration](../guides/configuration.md) |
 | `--chunk-size N` | 512 | maximum words (or tokens, with `--tokenizer`) per chunk |
 | `--overlap N` | 64 | overlap between chunks; must be smaller than the chunk size |
 | `--chunk-mode {word,semantic}` | `word` | see [Chunking](../guides/chunking.md) |
@@ -43,7 +43,7 @@ Shared by `check`, `export`, `compare`, and `config dump`.
 | `--min-score F` | 0.5 | chunks scoring below this are low quality |
 | `--max-low-quality-ratio F` | 0.25 | fail if the low-quality chunk ratio exceeds this |
 | `--max-duplicate-ratio F` | unset | fail if the duplicate ratio exceeds this |
-| `--report PATH` | | also write a full report (`.json`, `.md`, or `.html`) |
+| `--report PATH` | | also write a full report (`.json`, `.md`, or `.html`). The input file itself, or a path inside the SOURCE folder with a suffix preembed reads, is a usage error. Without a report, or with `.html`, `check` streams batches (bounded memory); `.json` and `.md` list every chunk, so they need a full `run()` |
 | `--format {text,json}` | `text` | summary output format |
 
 Exit codes: `0` all thresholds pass, `1` a threshold fails, `2` usage or input error.
@@ -52,7 +52,7 @@ Exit codes: `0` all thresholds pass, `1` a threshold fails, `2` usage or input e
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--output PATH`, `-o PATH` | required | destination `.jsonl` file |
+| `--output PATH`, `-o PATH` | required | destination `.jsonl` file; like `--report`, it cannot be an input or a readable file inside SOURCE |
 | `--min-score F` | keep all | drop chunks scoring below this |
 
 Each line is a JSON object with `text`, `score`, `tokens`, `warnings`, `source_document`, `chunk_index`, `start_offset`, `end_offset`, and `code_language`. Export uses `Pipeline.stream()`, so memory grows with the unique content kept rather than the corpus size.

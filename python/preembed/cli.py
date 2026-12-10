@@ -10,13 +10,16 @@ import math
 import os
 import re
 import sys
+from array import array
+from bisect import bisect_left
 from collections import Counter
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
-from . import __version__
+from . import __version__, report
+from . import preembed_core as _core
 from ._config import load_function
 from .compare import compare as compare_retrieval
 from .compare import load_queries
@@ -27,7 +30,7 @@ from .pipeline import (
     Pipeline,
     _add_metrics,
     _failed_warning,
-    _is_supported_text_file,
+    _list_documents,
 )
 from .types import (
     Chunk,
@@ -35,6 +38,7 @@ from .types import (
     DuplicateInfo,
     PipelineMetrics,
     PipelineResult,
+    PipelineStats,
     ScoreConfig,
     Tokenizer,
 )
@@ -47,7 +51,7 @@ _WORST_CHUNK_COUNT = 5
 _PREVIEW_CHARS = 80
 _TOP_WARNING_COUNT = 5
 _NEAR_DUPLICATE_COUNT = 5
-# Documents per pipeline.stream() batch in `check` without --report.
+# Documents per pipeline.stream() batch in `check` without a JSON or Markdown report.
 _CHECK_BATCH_SIZE = 100
 # Letters, digits and "_" survive normalization for dedupe; chunks with none may repeat.
 _WORD_CHARACTER = re.compile(r"\w")
@@ -112,7 +116,8 @@ def _add_pipeline_args(parser: argparse.ArgumentParser, source: bool = True) -> 
         help=(
             "load pipeline settings from a .json, .yaml (needs PyYAML), or .toml "
             "(Python 3.11+) file saved by `preembed config dump` or "
-            "Pipeline.save_config(); flags given here override it"
+            "Pipeline.save_config(); flags given here override it. FILE.py "
+            "functions in it are found relative to the config file"
         ),
     )
     parser.add_argument(
@@ -281,7 +286,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--report",
         metavar="PATH",
         default=None,
-        help="also write a full report (.json, .md, or .html)",
+        help=(
+            "also write a full report (.json, .md, or .html); not inside SOURCE, "
+            "where later runs would read it"
+        ),
     )
     check.add_argument(
         "--format",
@@ -514,15 +522,29 @@ def _usage_error(message: str) -> int:
 
 def _run_check(args: argparse.Namespace, pipeline: Pipeline) -> int:
     if args.report:
-        # The report lists every chunk, so the whole result is needed.
+        conflict = _output_conflict(
+            "--report", Path(args.report), Path(args.source), pipeline
+        )
+        if conflict:
+            return _usage_error(conflict)
+        # Fail before processing, not after, if the report cannot be written there.
+        folder = Path(args.report).parent
+        folder.mkdir(parents=True, exist_ok=True)
+        if not os.access(folder, os.W_OK):
+            return _usage_error(f"--report {args.report}: cannot write to {folder}")
+    html = bool(args.report) and _is_html_report(args.report)
+    result: PipelineResult | None = None
+    if args.report and not html:
+        # JSON and Markdown reports list every chunk, so the whole result is needed.
         result = pipeline.run(str(args.source))
         summary = _summarize(result, min_score=args.min_score)
-    elif not pipeline.dedupe:
-        # Streamed batches flag duplicate_likelihood only against earlier batches;
-        # without dedupe that differs from run() for every repeated chunk.
-        summary = _summarize(pipeline.run(str(args.source)), min_score=args.min_score)
     else:
-        summary = _stream_summary(pipeline, str(args.source), min_score=args.min_score)
+        summary = _stream_summary(
+            pipeline,
+            str(args.source),
+            min_score=args.min_score,
+            html_report=args.report if html else None,
+        )
     summary["source"] = str(args.source)
     summary["keep"] = (
         pipeline.keep if isinstance(pipeline.keep, str) else (args.keep or "custom")
@@ -541,7 +563,8 @@ def _run_check(args: argparse.Namespace, pipeline: Pipeline) -> int:
     summary["failures"] = failures
 
     if args.report:
-        result.save_report(args.report)
+        if result is not None:
+            result.save_report(args.report)
         summary["report"] = args.report
 
     if args.format == "json":
@@ -549,6 +572,10 @@ def _run_check(args: argparse.Namespace, pipeline: Pipeline) -> int:
     else:
         _print_text_summary(summary)
     return EXIT_THRESHOLD if failures else EXIT_OK
+
+
+def _is_html_report(path: str) -> bool:
+    return report._FORMAT_HANDLERS.get(Path(path).suffix.lower()) is report._save_html
 
 
 def _summarize(result: PipelineResult, *, min_score: float) -> dict[str, Any]:
@@ -590,13 +617,20 @@ def _summarize(result: PipelineResult, *, min_score: float) -> dict[str, Any]:
 
 
 def _stream_summary(
-    pipeline: Pipeline, source: str, *, min_score: float
+    pipeline: Pipeline,
+    source: str,
+    *,
+    min_score: float,
+    html_report: str | None = None,
 ) -> dict[str, Any]:
     """_summarize(pipeline.run(source)), from batches with bounded memory.
 
     Totals add up across batches; the listed examples are kept in small heaps; and
     whatever depends on document order (warning ties, failures) follows input
     order, which with a keep policy is not the order stream() processes documents.
+    A batch flags duplicate_likelihood only on chunks that repeat an earlier one, so
+    an earlier chunk that a later batch repeats is rescored as run() scores it.
+    With ``html_report``, also writes the HTML report of run() there.
     """
     metrics = PipelineMetrics()
     warnings: list[str] = []
@@ -612,14 +646,26 @@ def _stream_summary(
     # Where each chunk warning first occurs in input order (document, chunk, position
     # in the chunk's warnings): equal counts rank by it, as Counter order does in run().
     first_seen: dict[str, tuple[list[str], int, int]] = {}
-    # The first chunk without words, and whether a later batch repeated one.
+    html = _HtmlTally() if html_report is not None else None
+    # Deduped chunks repeat only when they normalize to empty text (dedupe skips
+    # those). Without dedupe any chunk can: this index (no near duplicates) gives each
+    # chunk's first copy an id and matches later copies to it.
+    repeats = None if pipeline.dedupe else _core.DedupeIndex(1.0, False, True, False)
+    ids = 0
+    # Index id of an unflagged first copy -> (it, as run() scores it once repeated).
+    pending: dict[int, tuple[Chunk, Chunk]] = {}
+    # The first chunk that normalizes to empty text while it is unflagged, and whether
+    # such chunks are settled: none can be unflagged any more.
     wordless: Chunk | None = None
-    repeated_later = False
+    wordless_settled = False
+    shared_warnings: dict[tuple[str, ...], list[str]] = {}
 
     def count(chunk: Chunk, sign: int) -> None:
         nonlocal low_quality
         if chunk.score is not None and chunk.score < min_score:
             low_quality += sign
+        if html is not None:
+            html.count(chunk, sign)
         for index, warning in enumerate(chunk.warnings):
             warning_counts[warning] += sign
             position = (
@@ -630,8 +676,42 @@ def _stream_summary(
             if warning not in first_seen or position < first_seen[warning]:
                 first_seen[warning] = position
 
+    def rescore(old: Chunk, new: Chunk) -> None:
+        nonlocal worst
+        count(old, -1)
+        # Rescoring can insert a warning before others, so the chunk's warnings take
+        # their new positions instead of keeping the old ones.
+        here = (_input_order(old.source_document), old.chunk_index or 0)
+        for warning in new.warnings:
+            seen = first_seen.get(warning)
+            if seen is not None and seen[:2] == here:
+                del first_seen[warning]
+        count(new, 1)
+        if html is not None:
+            html.rescore(new)
+        worst = heapq.nsmallest(
+            _WORST_CHUNK_COUNT,
+            [c for c in worst if not _same_chunk(c, old)] + [new],
+            key=_worst_key,
+        )
+
+    def light(chunk: Chunk, scored: Chunk, preview: str) -> Chunk:
+        # The preview stands in for the text, which the summary no longer needs.
+        warnings = tuple(scored.warnings)
+        return Chunk(
+            preview,
+            tokens=chunk.tokens,
+            score=scored.score,
+            warnings=shared_warnings.setdefault(warnings, list(warnings)),
+            source_document=chunk.source_document,
+            chunk_index=chunk.chunk_index,
+        )
+
+    # Whole-stream totals, for a stream that yields nothing (no documents, or only
+    # documents without chunks).
+    totals = PipelineMetrics()
     streamed = False
-    for batch in pipeline.stream(source, batch_size=_CHECK_BATCH_SIZE):
+    for batch in pipeline._totaled_stream(source, _CHECK_BATCH_SIZE, None, totals):
         streamed = True
         _add_metrics(metrics, batch.metrics)
         warnings.extend(
@@ -649,54 +729,69 @@ def _stream_summary(
             near + [d for d in batch.duplicates if d.kind == "near_duplicate"],
             key=lambda d: (d.similarity, d.removed.source_document),
         )
-        worst = heapq.nsmallest(
-            _WORST_CHUNK_COUNT, worst + batch.scored_chunks, key=_worst_key
-        )
-        for chunk in batch.scored_chunks:
+        chunks = batch.scored_chunks
+        worst = heapq.nsmallest(_WORST_CHUNK_COUNT, worst + chunks, key=_worst_key)
+        # The scorer's str.split() word counts, which the batch averages exactly.
+        words += round(batch.stats.average_chunk_size * batch.stats.total_chunks)
+        if html is not None:
+            html.remove(batch.duplicates)
+        matches = None if repeats is None else repeats.add([c.text for c in chunks])
+        first_copies: list[tuple[int, Chunk]] = []
+        for position, chunk in enumerate(chunks):
             chunk_count += 1
-            words += len(chunk.text.split())
             sizes[len(chunk.text)] += 1
-            flagged = "duplicate_likelihood" in chunk.warnings
-            if wordless is None and not _WORD_CHARACTER.search(chunk.text):
-                if flagged or _normalizes_to_empty(pipeline, chunk.text):
-                    wordless = chunk
-            elif flagged and wordless is not None:
-                repeated_later = True
+            if html is not None:
+                html.add(chunk)
             count(chunk, 1)
-    if not streamed:
-        # A stream that yields nothing (no documents, or only documents without
-        # chunks) reports no totals; run() then holds no chunks either.
-        return _summarize(pipeline.run(source), min_score=min_score)
-    if wordless is not None and repeated_later:
-        if "duplicate_likelihood" not in wordless.warnings:
-            # Deduped chunks repeat only when they have no words (dedupe skips those),
-            # and run() flags every such copy; a stream cannot flag the first copy
-            # before a later batch repeats it, so score that one chunk as run() does.
-            rescored = score_chunks(
-                [wordless.text, wordless.text],
+            flagged = "duplicate_likelihood" in chunk.warnings
+            match = None if matches is None else matches[position]
+            if match is not None:
+                earlier = pending.pop(match[0], None)
+                if earlier is not None:
+                    rescore(*earlier)
+                continue
+            empty = (
+                not wordless_settled
+                and not _WORD_CHARACTER.search(chunk.text)
+                and (
+                    (flagged and repeats is None)
+                    or _normalizes_to_empty(pipeline, chunk.text)
+                )
+            )
+            if empty:
+                if wordless is not None:
+                    # A later batch repeats it: score it as run() does.
+                    fixed = score_chunks(
+                        [wordless.text, wordless.text],
+                        tokenizer=pipeline.tokenizer,
+                        config=pipeline.score_config,
+                    )[0]
+                    rescore(wordless, light(wordless, fixed, wordless.text))
+                    wordless, wordless_settled = None, True
+                elif flagged:
+                    wordless_settled = True
+                else:
+                    wordless = chunk
+            elif matches is not None and not flagged:
+                first_copies.append((ids, chunk))
+            if matches is not None:
+                ids += 1
+        if first_copies:
+            # How run() scores each first copy if a later batch repeats it.
+            texts = [chunk.text for _, chunk in first_copies]
+            repeated = score_chunks(
+                texts + texts,
                 tokenizer=pipeline.tokenizer,
                 config=pipeline.score_config,
-            )[0]
-            fixed = replace(
-                wordless,
-                tokens=rescored.tokens,
-                score=rescored.score,
-                warnings=rescored.warnings,
             )
-            count(wordless, -1)
-            # Rescoring can insert a warning before others, so the chunk's warnings
-            # take their new positions instead of keeping the old ones.
-            here = (_input_order(wordless.source_document), wordless.chunk_index or 0)
-            for warning in fixed.warnings:
-                seen = first_seen.get(warning)
-                if seen is not None and seen[:2] == here:
-                    del first_seen[warning]
-            count(fixed, 1)
-            worst = heapq.nsmallest(
-                _WORST_CHUNK_COUNT,
-                [c for c in worst if c is not wordless] + [fixed],
-                key=_worst_key,
-            )
+            for (chunk_id, chunk), fixed in zip(first_copies, repeated):
+                preview = _preview(chunk.text)
+                pending[chunk_id] = (
+                    light(chunk, chunk, preview),
+                    light(chunk, fixed, preview),
+                )
+    if not streamed:
+        metrics = totals
     failures.sort(key=lambda failure: _input_order(failure.name))
     if failures:
         warnings.append(_failed_warning(failures))
@@ -718,12 +813,31 @@ def _stream_summary(
         (w for w in warning_counts if warning_counts[w] > 0),
         key=lambda w: (-warning_counts[w], first_seen[w]),
     )[:_TOP_WARNING_COUNT]
+    documents = metrics.input_documents - len(superseded) - len(failures)
+    average_chunk_size = words / chunk_count if chunk_count else 0.0
+    duplicate_ratio = duplicate_count / produced if produced else 0.0
+    if html is not None and html_report is not None:
+        html.write(
+            html_report,
+            stats=PipelineStats(
+                total_documents=documents,
+                total_chunks=chunk_count,
+                average_chunk_size=average_chunk_size,
+                duplicate_ratio=duplicate_ratio,
+                low_quality_chunk_count=html.low_quality,
+            ),
+            metrics=metrics,
+            warnings=warnings,
+            chunk_warnings={w for w in warning_counts if warning_counts[w] > 0},
+            duplicates=kinds,
+            superseded=len(superseded),
+        )
     return {
         "source": None,
-        "documents": metrics.input_documents - len(superseded) - len(failures),
+        "documents": documents,
         "chunks": chunk_count,
-        "average_chunk_size": words / chunk_count if chunk_count else 0.0,
-        "duplicate_ratio": duplicate_count / produced if produced else 0.0,
+        "average_chunk_size": average_chunk_size,
+        "duplicate_ratio": duplicate_ratio,
         "low_quality_count": low_quality,
         "low_quality_ratio": low_quality / chunk_count if chunk_count else 0.0,
         "warning_counts": {w: warning_counts[w] for w in top_warnings},
@@ -740,12 +854,125 @@ def _stream_summary(
     }
 
 
+@dataclass(slots=True)
+class _DocumentScores:
+    kept: int = 0
+    warnings: int = 0
+    # Scores in chunk order, by chunk index, so a rescored chunk keeps its place.
+    indexes: array[int] = field(default_factory=lambda: array("q"))
+    scores: array[float] = field(default_factory=lambda: array("d"))
+
+
+class _HtmlTally:
+    """What the HTML report of run() shows, gathered from streamed batches."""
+
+    def __init__(self) -> None:
+        self.score_bins = [0] * report._SCORE_BINS
+        self.sizes: Counter[int] = Counter()
+        self.low_quality = 0
+        self.documents: dict[str, _DocumentScores] = {}
+        self.removed: Counter[str] = Counter()
+        # The first chunks in run() order, by (document, chunk index), and the order
+        # key past which no chunk is shown, once enough earlier ones are kept.
+        self.details: dict[tuple[str | None, int | None], tuple[Any, Chunk]] = {}
+        self.cutoff: tuple[list[str], int] | None = None
+
+    def _row(self, name: str | None) -> _DocumentScores:
+        key = name or "(unknown)"
+        row = self.documents.get(key)
+        if row is None:
+            row = self.documents[key] = _DocumentScores()
+        return row
+
+    def count(self, chunk: Chunk, sign: int) -> None:
+        if chunk.score is not None:
+            self.score_bins[report._score_bin(chunk.score)] += sign
+            if chunk.score < report._LOW_QUALITY_THRESHOLD:
+                self.low_quality += sign
+        size = chunk.tokens if chunk.tokens is not None else len(chunk.text.split())
+        self.sizes[size] += sign
+        self._row(chunk.source_document).warnings += sign * len(chunk.warnings)
+
+    def add(self, chunk: Chunk) -> None:
+        row = self._row(chunk.source_document)
+        row.kept += 1
+        if chunk.score is not None:
+            row.indexes.append(chunk.chunk_index or 0)
+            row.scores.append(chunk.score)
+        key = (_input_order(chunk.source_document), chunk.chunk_index or 0)
+        if self.cutoff is not None and key > self.cutoff:
+            return
+        self.details[(chunk.source_document, chunk.chunk_index)] = (key, chunk)
+        limit = report._MAX_DETAIL_CHUNKS
+        if len(self.details) >= 2 * limit > 0:
+            kept = sorted(self.details.items(), key=lambda item: item[1][0])[:limit]
+            self.details = dict(kept)
+            self.cutoff = kept[-1][1][0]
+
+    def remove(self, duplicates: list[DuplicateInfo]) -> None:
+        self.removed.update(
+            d.removed.source_document or "(unknown)" for d in duplicates
+        )
+
+    def rescore(self, chunk: Chunk) -> None:
+        row = self._row(chunk.source_document)
+        if chunk.score is not None:
+            row.scores[bisect_left(row.indexes, chunk.chunk_index or 0)] = chunk.score
+        detail = self.details.get((chunk.source_document, chunk.chunk_index))
+        if detail is not None:
+            key, shown = detail
+            self.details[(chunk.source_document, chunk.chunk_index)] = (
+                key,
+                replace(shown, score=chunk.score, warnings=list(chunk.warnings)),
+            )
+
+    def write(
+        self,
+        path: str,
+        *,
+        stats: PipelineStats,
+        metrics: PipelineMetrics,
+        warnings: list[str],
+        chunk_warnings: set[str],
+        duplicates: Counter[str],
+        superseded: int,
+    ) -> None:
+        rows = {
+            name: report._DocumentRow(kept=row.kept, warnings=row.warnings)
+            for name, row in self.documents.items()
+        }
+        for name, row in self.documents.items():
+            for score in row.scores:
+                rows[name].add_score(score)
+        for name, removed in self.removed.items():
+            rows.setdefault(name, report._DocumentRow()).removed = removed
+        shown = sorted(self.details.values(), key=lambda item: item[0])
+        html = report._html_report(
+            stats=stats,
+            metrics=metrics,
+            warnings=warnings,
+            recommendations=report._recommendations_for(stats, chunk_warnings),
+            score_bins=self.score_bins,
+            sizes=+self.sizes,
+            duplicates=duplicates,
+            superseded=superseded,
+            documents=rows,
+            details=(asdict(chunk) for _, chunk in shown[: report._MAX_DETAIL_CHUNKS]),
+            total=stats.total_chunks,
+        )
+        Path(path).write_text(html, encoding="utf-8")
+
+
 def _normalizes_to_empty(pipeline: Pipeline, text: str) -> bool:
     # "---" normalizes to empty text, so the two count as repeats only if text does.
     scored = score_chunks(
         [text, "---"], tokenizer=pipeline.tokenizer, config=pipeline.score_config
     )
     return "duplicate_likelihood" in scored[0].warnings
+
+
+def _same_chunk(a: Chunk, b: Chunk) -> bool:
+    return (a.source_document, a.chunk_index) == (b.source_document, b.chunk_index)
 
 
 def _worst_key(chunk: Chunk) -> tuple[float, str, int]:
@@ -792,7 +1019,13 @@ def _chunk_summary(chunk: Chunk) -> dict[str, Any]:
 
 
 def _preview(text: str) -> str:
-    flat = " ".join(text.split())
+    # Flattening a prefix of the text gives a prefix of the flattened text, so only
+    # enough of the start to fill the preview is flattened.
+    head = text[: 4 * _PREVIEW_CHARS]
+    flat = " ".join(head.split())
+    while len(flat) <= _PREVIEW_CHARS and len(head) < len(text):
+        head = text[: 2 * len(head)]
+        flat = " ".join(head.split())
     if len(flat) <= _PREVIEW_CHARS:
         return flat
     return flat[: _PREVIEW_CHARS - 3].rstrip() + "..."
@@ -970,11 +1203,9 @@ def _run_compare(args: argparse.Namespace, pipeline: Pipeline) -> int:
 
 def _run_export(args: argparse.Namespace, pipeline: Pipeline) -> int:
     output = Path(args.output)
-    if _aliases_input(output, Path(args.source)):
-        return _usage_error(
-            f"--output {output} would overwrite an input document; "
-            "write it outside SOURCE or use a non-document suffix such as .jsonl"
-        )
+    conflict = _output_conflict("--output", output, Path(args.source), pipeline)
+    if conflict:
+        return _usage_error(conflict)
     output.parent.mkdir(parents=True, exist_ok=True)
     written = 0
     superseded = 0
@@ -1023,14 +1254,75 @@ def _log_below_threshold(chunk: Chunk, min_score: float) -> None:
     )
 
 
-def _aliases_input(output: Path, source: Path) -> bool:
-    resolved_output = output.resolve()
-    resolved_source = source.resolve()
-    if resolved_source.is_file():
-        return resolved_output == resolved_source
-    return resolved_output.is_relative_to(resolved_source) and _is_supported_text_file(
-        resolved_output
-    )
+def _output_conflict(
+    option: str, output: Path, source: Path, pipeline: Pipeline
+) -> str | None:
+    """Why writing ``output`` would overwrite an input or be read on later runs."""
+    target = output.resolve()
+    if source.is_file():
+        if target == source.resolve() or _same_file(target, source):
+            return f"{option} {output} is the input document; write it elsewhere"
+        return None
+    readers = pipeline._readers()
+    root = source.resolve()
+    for folder in target.parents:
+        if folder == root or _same_file(folder, source):
+            inside = target.relative_to(folder).parts
+            # Folder runs skip hidden files and folders.
+            hidden = any(part.startswith(".") for part in inside)
+            if not hidden and target.suffix.lower() in readers:
+                return (
+                    f"{option} {output} is inside SOURCE and has a suffix preembed "
+                    f"reads ({target.suffix or 'none'}), so it would overwrite or "
+                    "become an input document; write it outside SOURCE or use a "
+                    "suffix such as .jsonl"
+                )
+            alias = _symlink_to(target, source, readers)
+            if alias is not None:
+                return (
+                    f"{option} {output} is the target of input document {alias}; "
+                    "write it elsewhere"
+                )
+            break
+    # An existing output anywhere can be another name (a hardlink) for an input.
+    try:
+        written = os.stat(target)
+    except OSError:
+        return None
+    for file, name in _list_documents(source, readers)[0]:
+        try:
+            if os.path.samestat(written, os.stat(file)):
+                return f"{option} {output} is the input document {name}; write it elsewhere"
+        except OSError:
+            continue
+    return None
+
+
+def _symlink_to(target: Path, root: Path, readers: Mapping[str, Any]) -> str | None:
+    """A symlink in root that folder runs would read and that points at target.
+
+    Such a link may dangle until the output is written, so the listing, which
+    skips dangling links, does not show it.
+    """
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            path = os.path.join(folder, name)
+            if (
+                not name.startswith(".")
+                and os.path.islink(path)
+                and Path(name).suffix.lower() in readers
+                and Path(os.path.realpath(path)) == target
+            ):
+                return Path(os.path.relpath(path, root)).as_posix()
+    return None
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
 
 
 def _chunk_record(chunk: Chunk) -> dict[str, Any]:

@@ -423,9 +423,22 @@ class Pipeline:
         batch is yielded before later ones are read: a chunk is flagged when it repeats an
         earlier chunk, not when only a later batch repeats it (``run()`` flags every copy).
         """
+        yield from self._totaled_stream(source, batch_size, progress, PipelineMetrics())
+
+    def _totaled_stream(
+        self,
+        source: str,
+        batch_size: int,
+        progress: ProgressCallback | None,
+        totals: PipelineMetrics,
+    ) -> Iterator[PipelineResult]:
+        """stream(), adding the whole stream's metrics to ``totals`` as it ends.
+
+        Sizes (``chunk_chars_*``) are left out: per-batch values cannot be combined.
+        """
         pools: list[ThreadPoolExecutor] = []
         try:
-            yield from self._stream(source, batch_size, progress, pools)
+            yield from self._stream(source, batch_size, progress, pools, totals)
         finally:
             # Also on close() or garbage collection of a partly consumed stream.
             for pool in pools:
@@ -437,6 +450,7 @@ class Pipeline:
         batch_size: int,
         progress: ProgressCallback | None,
         pools: list[ThreadPoolExecutor],
+        totals: PipelineMetrics,
     ) -> Iterator[PipelineResult]:
         """stream(), adding the thread pool it creates, if any, to ``pools``."""
         if not isinstance(source, str):
@@ -449,8 +463,6 @@ class Pipeline:
         report = _Progress(progress)
         # Carried to the next yielded result, like pending warnings.
         metrics = PipelineMetrics()
-        # Whole-stream totals for the final log record.
-        totals = PipelineMetrics()
         total_produced = 0
         # Start of the current result's work; reset when the caller resumes the stream.
         clock = time.perf_counter()

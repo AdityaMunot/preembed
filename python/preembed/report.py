@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from html import escape
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from itertools import islice
 from pathlib import Path
 from typing import Any
@@ -46,18 +46,23 @@ def _report_header(result) -> dict:
 
 
 def _recommendations(result) -> list[str]:
+    return _recommendations_for(
+        result.stats, {w for c in result.scored_chunks for w in c.warnings}
+    )
+
+
+def _recommendations_for(stats, chunk_warnings: Collection[str]) -> list[str]:
     recs: list[str] = []
 
-    if result.stats.duplicate_ratio > 0.1:
+    if stats.duplicate_ratio > 0.1:
         recs.append("Review duplicate-heavy sources before embedding.")
-    if result.stats.low_quality_chunk_count:
+    if stats.low_quality_chunk_count:
         recs.append(
             "Inspect low-scoring chunks and tune cleaning or chunk size settings."
         )
-    if result.stats.average_chunk_size < 80 and result.stats.total_chunks:
+    if stats.average_chunk_size < 80 and stats.total_chunks:
         recs.append("Consider increasing chunk_size to reduce very small chunks.")
 
-    chunk_warnings = {w for c in result.scored_chunks for w in c.warnings}
     if "boilerplate" in chunk_warnings:
         recs.append("Add source-specific boilerplate removal rules.")
     if "too_long" in chunk_warnings:
@@ -108,12 +113,14 @@ def _serialized_chunks(result) -> Iterator[dict]:
     )
 
 
-def _chunk_fields(result) -> Iterator[tuple[float | None, int, str | None, int]]:
-    """``(score, size, source document, warning count)`` per chunk, for the charts."""
+def _chunk_fields(
+    result,
+) -> Iterator[tuple[float | None, int, str | None, Sequence[str]]]:
+    """``(score, size, source document, warnings)`` per chunk, for the charts."""
     if result.scored_chunks:
         for chunk in result.scored_chunks:
             size = chunk.tokens if chunk.tokens is not None else len(chunk.text.split())
-            yield chunk.score, size, chunk.source_document, len(chunk.warnings)
+            yield chunk.score, size, chunk.source_document, chunk.warnings
         return
     metadata = list(result.chunk_metadata)
     if metadata and len(metadata) != len(result.chunks):
@@ -122,7 +129,7 @@ def _chunk_fields(result) -> Iterator[tuple[float | None, int, str | None, int]]
         )
     for i, chunk in enumerate(result.chunks):
         source = metadata[i].source_document if i < len(metadata) else None
-        yield None, len(chunk.split()), source, 0
+        yield None, len(chunk.split()), source, ()
 
 
 def _chunk_summary(chunk: dict) -> str:
@@ -190,12 +197,14 @@ def _bar_chart(
     return "".join(parts)
 
 
-def _score_section(scores: list[float]) -> str:
-    if not scores:
+def _score_bin(score: float) -> int:
+    return min(max(int(score * _SCORE_BINS), 0), _SCORE_BINS - 1)
+
+
+def _score_section(counts: Sequence[int]) -> str:
+    """The score chart, from chunks per ``_score_bin``."""
+    if not any(counts):
         return "<p>No scores: run the pipeline with score=True to see this chart.</p>"
-    counts = [0] * _SCORE_BINS
-    for score in scores:
-        counts[min(max(int(score * _SCORE_BINS), 0), _SCORE_BINS - 1)] += 1
     labels = [
         f"{i / _SCORE_BINS:.1f}-{(i + 1) / _SCORE_BINS:.1f}" for i in range(_SCORE_BINS)
     ]
@@ -204,21 +213,23 @@ def _score_section(scores: list[float]) -> str:
         "score-chart",
         "Score distribution (chunks per score range)",
         labels,
-        counts,
+        list(counts),
         marker,
     )
 
 
-def _size_section(sizes: list[int]) -> str:
-    if not sizes:
+def _size_section(sizes: Iterable[int] | Counter[int]) -> str:
+    """The size chart, from chunk sizes or a count of chunks per size."""
+    counted = sizes if isinstance(sizes, Counter) else Counter(sizes)
+    if not counted:
         return "<p>No chunks.</p>"
-    low, high = min(sizes), max(sizes)
+    low, high = min(counted), max(counted)
     # Integer-width bins so every label is a real, non-overlapping size range.
     step = -(-(high - low + 1) // 10)
     bins = -(-(high - low + 1) // step)
     counts = [0] * bins
-    for size in sizes:
-        counts[(size - low) // step] += 1
+    for size, count in counted.items():
+        counts[(size - low) // step] += count
     labels = [
         f"{low + i * step}"
         if step == 1
@@ -230,53 +241,56 @@ def _size_section(sizes: list[int]) -> str:
     )
 
 
-def _duplicate_section(result) -> str:
-    kinds = Counter(d.kind for d in result.duplicates)
+def _duplicate_section(kinds: Counter[str], superseded: int) -> str:
     labels = [k for k in _DUPLICATE_KINDS if kinds[k]] + sorted(
-        k for k in kinds if k not in _DUPLICATE_KINDS
+        k for k in kinds if k not in _DUPLICATE_KINDS and kinds[k]
     )
     counts = [kinds[k] for k in labels]
-    if result.superseded:
+    if superseded:
         labels.append("superseded documents")
-        counts.append(len(result.superseded))
+        counts.append(superseded)
     if not labels:
         return "<p>No duplicates or superseded documents.</p>"
     return _bar_chart("duplicate-chart", "Removed by kind", labels, counts)
 
 
-def _document_section(
-    result, chunks: list[tuple[float | None, int, str | None, int]]
-) -> str:
-    rows: dict[str, dict] = {}
+@dataclass(slots=True)
+class _DocumentRow:
+    """One row of the documents table; ``score_total`` sums scores in chunk order."""
 
-    def row(name: str | None) -> dict:
-        return rows.setdefault(
-            name or "(unknown)", {"kept": 0, "scores": [], "removed": 0, "warnings": 0}
-        )
+    kept: int = 0
+    score_total: float = 0.0
+    scored: int = 0
+    removed: int = 0
+    warnings: int = 0
 
-    for score, _, source_document, warning_count in chunks:
-        r = row(source_document)
-        r["kept"] += 1
-        r["warnings"] += warning_count
-        if score is not None:
-            r["scores"].append(score)
-    for d in result.duplicates:
-        row(d.removed.source_document)["removed"] += 1
+    def add_score(self, score: float) -> None:
+        # One float at a time, in chunk order: sum() rounds differently on 3.12+.
+        self.score_total += score
+        self.scored += 1
+
+    def mean(self) -> float | None:
+        return self.score_total / self.scored if self.scored else None
+
+
+def _document_section(rows: dict[str, _DocumentRow]) -> str:
     if not rows:
         return "<p>No documents.</p>"
-
-    def mean(r: dict) -> float | None:
-        return sum(r["scores"]) / len(r["scores"]) if r["scores"] else None
-
+    means = {name: row.mean() for name, row in rows.items()}
     # Unscored documents sort last: there is no score to rank them by.
     ordered = sorted(
         rows.items(),
-        key=lambda kv: (mean(kv[1]) is None, mean(kv[1]) or 0.0, kv[0]),
+        key=lambda kv: (means[kv[0]] is None, means[kv[0]] or 0.0, kv[0]),
     )
+
+    def mean_cell(name: str) -> str:
+        mean = means[name]
+        return "n/a" if mean is None else f"{mean:.3f}"
+
     body = "".join(
-        f"<tr><td>{escape(name)}</td><td>{r['kept']}</td>"
-        f"<td>{'n/a' if mean(r) is None else f'{mean(r):.3f}'}</td>"
-        f"<td>{r['removed']}</td><td>{r['warnings']}</td></tr>"
+        f"<tr><td>{escape(name)}</td><td>{r.kept}</td>"
+        f"<td>{mean_cell(name)}</td>"
+        f"<td>{r.removed}</td><td>{r.warnings}</td></tr>"
         for name, r in ordered[:_MAX_DOCUMENT_ROWS]
     )
     note = ""
@@ -286,6 +300,14 @@ def _document_section(
         "<table><tr><th>Document</th><th>Chunks kept</th><th>Mean score</th>"
         f"<th>Removed as duplicates</th><th>Warnings</th></tr>{body}</table>{note}"
     )
+
+
+def _document_row(rows: dict[str, _DocumentRow], name: str | None) -> _DocumentRow:
+    key = name or "(unknown)"
+    row = rows.get(key)
+    if row is None:
+        row = rows[key] = _DocumentRow()
+    return row
 
 
 # --- Format handlers ---
@@ -400,24 +422,66 @@ def _markdown_fence(text: str) -> str:
 
 @_register({".html", ".htm"})
 def _save_html(result, path: str) -> None:
-    data = _report_header(result)
-    s = data["stats"]
-    m = data["metrics"]
-    # Charts need a few numbers per chunk; only the shown chunks become full dicts.
-    fields = list(_chunk_fields(result))
-    total = _chunk_count(result)
+    # One pass over the chunks: the charts and tables need a few numbers per chunk,
+    # and only the shown chunks become full dicts.
+    score_bins = [0] * _SCORE_BINS
+    sizes: Counter[int] = Counter()
+    rows: dict[str, _DocumentRow] = {}
+    chunk_warnings: set[str] = set()
+    for score, size, source_document, warnings in _chunk_fields(result):
+        sizes[size] += 1
+        row = _document_row(rows, source_document)
+        row.kept += 1
+        row.warnings += len(warnings)
+        chunk_warnings.update(warnings)
+        if score is not None:
+            score_bins[_score_bin(score)] += 1
+            row.add_score(score)
+    for d in result.duplicates:
+        _document_row(rows, d.removed.source_document).removed += 1
+    html = _html_report(
+        stats=result.stats,
+        metrics=result.metrics,
+        warnings=result.warnings,
+        recommendations=_recommendations_for(result.stats, chunk_warnings),
+        score_bins=score_bins,
+        sizes=sizes,
+        duplicates=Counter(d.kind for d in result.duplicates),
+        superseded=len(result.superseded),
+        documents=rows,
+        details=islice(_serialized_chunks(result), _MAX_DETAIL_CHUNKS),
+        total=_chunk_count(result),
+    )
+    Path(path).write_text(html, encoding="utf-8")
+
+
+def _html_report(
+    *,
+    stats,
+    metrics,
+    warnings: Sequence[str],
+    recommendations: Sequence[str],
+    score_bins: Sequence[int],
+    sizes: Counter[int],
+    duplicates: Counter[str],
+    superseded: int,
+    documents: dict[str, _DocumentRow],
+    details: Iterable[dict],
+    total: int,
+) -> str:
+    """The HTML report, from per-chunk totals and the first chunks in report order."""
+    s = asdict(stats)
+    m = asdict(metrics)
     warning_items = (
-        "".join(f"<li>{escape(w)}</li>" for w in data["warnings"]) or "<li>None</li>"
+        "".join(f"<li>{escape(w)}</li>" for w in warnings) or "<li>None</li>"
     )
     rec_items = (
-        "".join(f"<li>{escape(r)}</li>" for r in data["recommendations"])
+        "".join(f"<li>{escape(r)}</li>" for r in recommendations)
         or "<li>No immediate fixes recommended.</li>"
     )
     chunk_items = "\n".join(
         f"<section><h3>Chunk {i}</h3><p>{escape(_chunk_summary(c))}</p><pre>{escape(c['text'])}</pre></section>"
-        for i, c in enumerate(
-            islice(_serialized_chunks(result), _MAX_DETAIL_CHUNKS), start=1
-        )
+        for i, c in enumerate(details, start=1)
     )
     if total > _MAX_DETAIL_CHUNKS:
         chunk_items += (
@@ -425,7 +489,7 @@ def _save_html(result, path: str) -> None:
             "chunks. Use a .json report for all of them.</p>"
         )
 
-    document = f"""<!doctype html>
+    return f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -447,19 +511,19 @@ def _save_html(result, path: str) -> None:
     <tr><th>Average chunk size</th><td>{s["average_chunk_size"]:.2f}</td></tr>
     <tr><th>Duplicate ratio</th><td>{s["duplicate_ratio"]:.2%}</td></tr>
     <tr><th>Low-quality chunks</th><td>{s["low_quality_chunk_count"]}</td></tr>
-    <tr><th>Processing time</th><td>{_timing(result.metrics)}</td></tr>
+    <tr><th>Processing time</th><td>{_timing(metrics)}</td></tr>
     <tr><th>Input documents</th><td>{m["input_documents"]}</td></tr>
     <tr><th>Dedupe removal rate</th><td>{m["dedupe_removal_rate"]:.2%}</td></tr>
     <tr><th>Chunk size (chars)</th><td>{_char_sizes(m)}</td></tr>
   </table>
   <h2>Score distribution</h2>
-  {_score_section([score for score, _, _, _ in fields if score is not None])}
+  {_score_section(score_bins)}
   <h2>Chunk size distribution</h2>
-  {_size_section([size for _, size, _, _ in fields])}
+  {_size_section(sizes)}
   <h2>Duplicate removal</h2>
-  {_duplicate_section(result)}
+  {_duplicate_section(duplicates, superseded)}
   <h2>Documents</h2>
-  {_document_section(result, fields)}
+  {_document_section(documents)}
   <h2>Warnings</h2>
   <ul>{warning_items}</ul>
   <h2>Recommendations</h2>
@@ -469,5 +533,3 @@ def _save_html(result, path: str) -> None:
 </body>
 </html>
 """
-
-    Path(path).write_text(document, encoding="utf-8")

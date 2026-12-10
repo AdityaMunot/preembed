@@ -509,6 +509,24 @@ def test_streamed_reports_match_golden_files(
     assert report.read_text(encoding="utf-8") == expected
 
 
+def test_html_report_keeps_nothing_per_chunk(tmp_path: Path):
+    import tracemalloc
+
+    text = " ".join(f"word{i % 997}filler" for i in range(100_000))
+    result = Pipeline(chunk_size=1, overlap=0, dedupe=False).run(text)
+    chunk_bytes = sum(len(chunk) for chunk in result.chunks)
+
+    tracemalloc.start()
+    try:
+        result.save_report(str(tmp_path / "report.html"))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    # A tuple of chart fields per chunk peaked at several times the chunk text.
+    assert peak < chunk_bytes / 2
+
+
 @pytest.mark.parametrize("suffix", [".json", ".md"])
 def test_reports_are_written_without_holding_every_chunk(tmp_path: Path, suffix):
     import tracemalloc

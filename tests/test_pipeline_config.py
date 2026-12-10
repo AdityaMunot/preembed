@@ -150,6 +150,27 @@ def test_from_config_loads_group_function_from_file(tmp_path):
     assert pipeline.group.__name__ == "by_stem"
 
 
+def test_config_function_files_are_relative_to_the_config(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.delitem(sys.modules, "_preembed_group_policy", raising=False)
+    configs = tmp_path / "configs"
+    configs.mkdir()
+    (configs / "policy.py").write_text(
+        "def by_stem(info):\n    return info.name.split('.')[0]\n"
+    )
+    (configs / "pipeline.json").write_text('{"group": "policy.py:by_stem"}')
+    (tmp_path / "rank.py").write_text("def rank(info):\n    return info.name\n")
+    (tmp_path / "doc.md").write_text("Some words about retrieval and chunking.")
+    monkeypatch.chdir(tmp_path)
+
+    pipeline = Pipeline.from_config("configs/pipeline.json")
+    assert pipeline.group is not None and pipeline.group.__name__ == "by_stem"
+    # A --keep flag still names a file relative to the current directory.
+    args = ["--config", "configs/pipeline.json", "--keep", "rank.py:rank"]
+    assert main(["check", "doc.md", *args]) != 2, capsys.readouterr().err
+
+
 def test_save_config_rejects_unwritable_suffix(tmp_path):
     with pytest.raises(ValueError, match="unsupported pipeline config suffix"):
         Pipeline().save_config(tmp_path / "pipeline.toml")
