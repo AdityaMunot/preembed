@@ -39,4 +39,4 @@ body:
     id: extra
     attributes:
       label: Anything else
-      description: Logs (`preembed -v ...`), corpus size, or other context.
+      description: Logs (`preembed check -v ...`), corpus size, or other context.
