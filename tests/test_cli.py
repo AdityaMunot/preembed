@@ -1001,3 +1001,28 @@ def test_export_writes_a_destination_with_a_maximal_name(tmp_path, capsys):
     capsys.readouterr()
     assert code == 0
     assert output.read_text(encoding="utf-8")
+
+
+def test_unscored_export_counts_words_like_the_scorer(tmp_path, capsys):
+    doc = tmp_path / "doc.txt"
+    doc.write_text("one\x1ctwo three\x1ffour five", encoding="utf-8")
+    config = tmp_path / "settings.json"
+    config.write_text('{"score": false}', encoding="utf-8")
+    output = tmp_path / "out.jsonl"
+    args = [
+        "export",
+        str(doc),
+        "--no-clean",
+        "--config",
+        str(config),
+        "-o",
+        str(output),
+    ]
+
+    assert main(args) == 0
+    unscored = [json.loads(line)["tokens"] for line in output.open()]
+    assert main([*args, "--min-score", "0"]) == 0
+    scored = [json.loads(line)["tokens"] for line in output.open()]
+
+    capsys.readouterr()
+    assert unscored == scored == [3]

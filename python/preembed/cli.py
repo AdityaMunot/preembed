@@ -58,6 +58,8 @@ _NEAR_DUPLICATE_COUNT = 5
 _CHECK_BATCH_SIZE = 100
 # Letters, digits and "_" survive normalization for dedupe; chunks with none may repeat.
 _WORD_CHARACTER = re.compile(r"\w")
+# Python's str.split() also splits on U+001C..U+001F; Rust's split_whitespace() does not.
+_NOT_RUST_WHITESPACE = dict.fromkeys(range(0x1C, 0x20), "x")
 _SCORE_PRESETS: dict[str, Callable[[], ScoreConfig]] = {
     "default": ScoreConfig.default,
     "code": ScoreConfig.code,
@@ -1285,7 +1287,7 @@ def _unscored(batch: PipelineResult, pipeline: Pipeline) -> list[Chunk]:
     return [
         Chunk(
             text,
-            tokens=len(text.split())
+            tokens=_scorer_words(text)
             if tokenizer is None
             else _token_count(text, tokenizer),
             source_document=meta.source_document,
@@ -1296,6 +1298,11 @@ def _unscored(batch: PipelineResult, pipeline: Pipeline) -> list[Chunk]:
         )
         for text, meta in zip(batch.chunks, batch.chunk_metadata, strict=True)
     ]
+
+
+def _scorer_words(text: str) -> int:
+    """Words as the native scorer counts them: U+001C..U+001F do not separate."""
+    return len(text.translate(_NOT_RUST_WHITESPACE).split())
 
 
 @contextlib.contextmanager
