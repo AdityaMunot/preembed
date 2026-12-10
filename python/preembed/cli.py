@@ -15,7 +15,7 @@ from bisect import bisect_left
 from collections import Counter
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from . import __version__, report
@@ -527,6 +527,11 @@ def _run_check(args: argparse.Namespace, pipeline: Pipeline) -> int:
         )
         if conflict:
             return _usage_error(conflict)
+        # Fail before processing, not after, if the report cannot be written there.
+        folder = Path(args.report).parent
+        folder.mkdir(parents=True, exist_ok=True)
+        if not os.access(folder, os.W_OK):
+            return _usage_error(f"--report {args.report}: cannot write to {folder}")
     html = bool(args.report) and _is_html_report(args.report)
     result: PipelineResult | None = None
     if args.report and not html:
@@ -1311,6 +1316,12 @@ def _output_conflict(
                     "become an input document; write it outside SOURCE or use a "
                     "suffix such as .jsonl"
                 )
+            alias = _symlink_to(target, source, readers)
+            if alias is not None:
+                return (
+                    f"{option} {output} is the target of input document {alias}; "
+                    "write it elsewhere"
+                )
             break
     # An existing output anywhere can be another name (a hardlink) for an input.
     try:
@@ -1323,6 +1334,26 @@ def _output_conflict(
                 return f"{option} {output} is the input document {name}; write it elsewhere"
         except OSError:
             continue
+    return None
+
+
+def _symlink_to(target: Path, root: Path, readers: Mapping[str, Any]) -> str | None:
+    """A symlink in root that folder runs would read and that points at target.
+
+    Such a link may dangle until the output is written, so the listing, which
+    skips dangling links, does not show it.
+    """
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for name in files:
+            path = os.path.join(folder, name)
+            if (
+                not name.startswith(".")
+                and os.path.islink(path)
+                and Path(name).suffix.lower() in readers
+                and Path(os.path.realpath(path)) == target
+            ):
+                return Path(os.path.relpath(path, root)).as_posix()
     return None
 
 

@@ -263,6 +263,55 @@ def test_outputs_refuse_a_hardlink_to_an_input_inside_source(
     assert doc.read_text(encoding="utf-8") == original
 
 
+def test_outputs_refuse_a_path_an_input_symlink_points_at(tmp_path: Path) -> None:
+    import os
+
+    corpus = _good_corpus(tmp_path)
+    (corpus / ".preembed").mkdir()
+    # Dangling until the output is written; later runs would then read it.
+    os.symlink(".preembed/report.json", corpus / "linked.md")
+    os.symlink("chunks.jsonl", corpus / "chunks.md")
+    report = corpus / ".preembed" / "report.json"
+
+    assert main(["check", str(corpus), "--report", str(report)]) == 2
+    assert main(["export", str(corpus), "-o", str(corpus / "chunks.jsonl")]) == 2
+    assert not report.exists()
+
+
+@pytest.mark.parametrize("suffix", [".html", ".json"])
+def test_check_creates_report_folders(tmp_path, suffix):
+    doc = tmp_path / "doc.md"
+    doc.write_text(PROSE, encoding="utf-8")
+    report = tmp_path / "new" / "dir" / f"report{suffix}"
+
+    assert main(["check", str(doc), "--report", str(report)]) == 0
+    assert report.read_text(encoding="utf-8")
+
+
+def test_check_refuses_unwritable_report_folder_before_processing(
+    tmp_path, capsys, monkeypatch
+):
+    import os
+
+    from preembed import Pipeline
+
+    if os.geteuid() == 0:
+        pytest.skip("root can write anywhere")
+    doc = tmp_path / "doc.md"
+    doc.write_text(PROSE, encoding="utf-8")
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    monkeypatch.setattr(Pipeline, "stream", None)
+    try:
+        code = main(["check", str(doc), "--report", str(locked / "report.html")])
+    finally:
+        locked.chmod(0o700)
+
+    assert code == 2
+    assert "cannot write" in capsys.readouterr().err
+
+
 def test_check_refuses_report_over_the_input_file(tmp_path, capsys):
     doc = tmp_path / "notes.md"
     doc.write_text(PROSE, encoding="utf-8")
