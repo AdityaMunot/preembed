@@ -796,12 +796,14 @@ def test_check_ranks_warnings_of_a_rescored_wordless_chunk_like_a_full_run(
     from preembed import Pipeline, ScoreConfig
 
     for i in range(4):
-        (tmp_path / f"d{i}.md").write_text(PROSE.replace("Vector", f"Topic{i}"))
+        (tmp_path / f"d{i}.md").write_text(
+            PROSE.replace("Vector", f"Topic{i}"), encoding="utf-8"
+        )
     # Wordless chunks (not exact copies, which dedupe removes) in the first and last
     # batch: rescoring the first one inserts duplicate_likelihood before boilerplate,
     # which then ties with it 2-2.
-    (tmp_path / "a0.md").write_text("©")
-    (tmp_path / "z9.md").write_text("© ©")
+    (tmp_path / "a0.md").write_text("©", encoding="utf-8")
+    (tmp_path / "z9.md").write_text("© ©", encoding="utf-8")
     config = ScoreConfig(
         boilerplate_terms=("©",),
         boilerplate_min_matches=1,

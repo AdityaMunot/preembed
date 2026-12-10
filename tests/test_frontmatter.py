@@ -139,8 +139,9 @@ def test_stream_strips_frontmatter_and_ranks_by_it(tmp_path: Path):
 
 
 def _parsed(tmp_path: Path, block: str) -> dict:
-    (tmp_path / "a.md").write_text(f"{block}\n{BODY}")
-    (tmp_path / "b.md").write_text(BODY)
+    # newline="" keeps CRLF blocks byte-exact on Windows.
+    (tmp_path / "a.md").write_text(f"{block}\n{BODY}", encoding="utf-8", newline="")
+    (tmp_path / "b.md").write_text(BODY, encoding="utf-8")
     seen: list[DocumentInfo] = []
 
     def keep(info: DocumentInfo) -> int:

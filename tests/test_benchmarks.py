@@ -8,6 +8,8 @@ from types import ModuleType
 import pytest
 
 BENCH_DIR = Path(__file__).resolve().parents[1] / "benchmarks"
+# benchmarks/scale.py measures memory with the POSIX-only resource module.
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="needs resource")
 
 
 @pytest.fixture
@@ -306,6 +308,7 @@ def test_minhash_baseline_uses_preembed_shingles(bench):
         assert removed is (similarity >= 0.9), (edits, similarity)
 
 
+@posix_only
 def test_scale_wikitext_parser_converts_padded_headings(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -329,6 +332,7 @@ def test_scale_wikitext_parser_converts_padded_headings(
     )
 
 
+@posix_only
 def test_scale_growth_fit_ignores_a_spike_at_the_end(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.syspath_prepend(str(BENCH_DIR))
     scale = importlib.import_module("scale")
@@ -340,6 +344,7 @@ def test_scale_growth_fit_ignores_a_spike_at_the_end(monkeypatch: pytest.MonkeyP
     assert scale.growth_per_mb([[10, 1]]) is None
 
 
+@posix_only
 def test_scale_warmup_reads_utf8_like_the_pipeline(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ):
@@ -353,6 +358,7 @@ def test_scale_warmup_reads_utf8_like_the_pipeline(
     assert text == "Caf\u00e9 \u2014 na\u00efve\n\nlatin-1 \ufffd"
 
 
+@posix_only
 def test_scale_current_rss_falls_when_memory_is_freed(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.syspath_prepend(str(BENCH_DIR))
     scale = importlib.import_module("scale")
@@ -369,6 +375,7 @@ def test_scale_current_rss_falls_when_memory_is_freed(monkeypatch: pytest.Monkey
     assert current_rss() < held - 64 * 1024 * 1024 <= scale.peak_rss_bytes()
 
 
+@posix_only
 def test_scale_rss_reader_falls_back_to_the_peak(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.syspath_prepend(str(BENCH_DIR))
     scale = importlib.import_module("scale")

@@ -1,0 +1,2 @@
+# Reader fixtures and their golden output must keep their exact bytes (CRLF, lone CR).
+tests/fixtures/readers/** -text
