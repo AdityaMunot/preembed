@@ -106,6 +106,8 @@ CHUNK_MODES = ("word", "semantic")
 GroupFunction = Callable[[DocumentInfo], Hashable | None]
 
 _MAX_FOLDER_DEPTH = 8
+# Chunks passed per native DedupeIndex.add call in run(), keeping FFI buffers small.
+_DEDUPE_BATCH = 512
 # With max_workers, consecutive documents are processed as one job up to this many
 # bytes or documents.
 _GROUP_BYTES = 64 * 1024
@@ -323,38 +325,45 @@ class Pipeline:
             order: Sequence[int]
             if ranks is None:
                 order = range(len(all_chunks))
-                ordered_chunks = all_chunks
             else:
                 document_ranks = ranks
                 order = sorted(
                     range(len(all_chunks)),
                     key=lambda i: document_ranks[chunk_document[i]],
                 )
-                ordered_chunks = [all_chunks[i] for i in order]
             chunk_document = []
-            # The index returns only ids, unlike dedupe_chunks, which also copies every
-            # chunk's text back to Python (several times the corpus at peak).
+            # Feed the native index in small batches so neither Python nor Rust holds a
+            # second full copy of the corpus or the full match list at once.
             dedupe_index = self._dedupe_index()
-            matches = _native_call(
-                dedupe_index.add, ordered_chunks, context="dedupe_chunks"
-            )
-            # Free the native index before scoring; it can outweigh the chunks.
-            del dedupe_index, ordered_chunks
             # Input position of each retained chunk, indexed by its retained id.
             retained: list[int] = []
-            for position, match in zip(order, matches):
-                if match is None:
-                    retained.append(position)
-                    continue
-                kept_id, kind, similarity = match
-                duplicates.append(
-                    DuplicateInfo(
-                        kind=kind,
-                        similarity=similarity,
-                        removed=all_metadata[position],
-                        kept=all_metadata[retained[kept_id]],
-                    )
+            for start in range(0, len(order), _DEDUPE_BATCH):
+                batch_positions = order[start : start + _DEDUPE_BATCH]
+                batch_chunks = (
+                    all_chunks[start : start + _DEDUPE_BATCH]
+                    if ranks is None
+                    else [all_chunks[i] for i in batch_positions]
                 )
+                matches = _native_call(
+                    dedupe_index.add, batch_chunks, context="dedupe_chunks"
+                )
+                for position, match in zip(batch_positions, matches):
+                    if match is None:
+                        retained.append(position)
+                        continue
+                    kept_id, kind, similarity = match
+                    duplicates.append(
+                        DuplicateInfo(
+                            kind=kind,
+                            similarity=similarity,
+                            removed=all_metadata[position],
+                            kept=all_metadata[retained[kept_id]],
+                        )
+                    )
+            # Free the native index before scoring; it can outweigh the chunks.
+            del dedupe_index
+            if order:
+                del batch_positions, batch_chunks, matches
             if all_chunks:
                 duplicate_ratio = len(duplicates) / len(all_chunks)
             # Input order: retained ids follow `order`, which only a keep policy changes.
@@ -363,7 +372,7 @@ class Pipeline:
                 all_metadata = [all_metadata[i] for i in kept]
                 all_chunks = [all_chunks[i] for i in kept]
             # Release dedupe temporaries (one entry per chunk) before scoring.
-            del order, matches, retained, kept
+            del order, retained, kept
             metrics.dedupe_seconds = time.perf_counter() - started
             _log_duplicates(duplicates)
 

@@ -118,6 +118,11 @@ impl DuplicateCounts {
         }
     }
 
+    /// Whether only chunks normalizing to empty text are counted.
+    pub fn is_only_empty(&self) -> bool {
+        self.only_empty
+    }
+
     fn key(&self, chunk: &str) -> Option<u128> {
         if self.only_empty {
             // Any ASCII word character survives normalization.
@@ -134,6 +139,85 @@ impl DuplicateCounts {
     }
 }
 
+/// Pre-compiled scorer state shared across batches so boilerplate patterns are built once.
+pub struct Scorer {
+    config: ScoreConfig,
+    boilerplate: Boilerplate,
+}
+
+impl Scorer {
+    pub fn new(config: ScoreConfig) -> Self {
+        let boilerplate = Boilerplate::new(&config);
+        Self {
+            config,
+            boilerplate,
+        }
+    }
+
+    /// Counts a batch of chunks into `duplicates`. Appends one hash per chunk to `keys_out`
+    /// when `!duplicates.is_only_empty()`.
+    pub fn count_batch<S: AsRef<str>>(
+        &self,
+        chunks: &[S],
+        duplicates: &mut DuplicateCounts,
+        keys_out: &mut Vec<u128>,
+    ) {
+        if duplicates.only_empty {
+            for chunk in chunks {
+                if let Some(key) = duplicates.key(chunk.as_ref()) {
+                    let count = duplicates.counts.entry(key).or_insert(0);
+                    *count = count.saturating_add(1);
+                }
+            }
+        } else {
+            for chunk in chunks {
+                let key = hash128(&normalize_for_dedupe(chunk.as_ref()));
+                let count = duplicates.counts.entry(key).or_insert(0);
+                *count = count.saturating_add(1);
+                keys_out.push(key);
+            }
+        }
+    }
+
+    /// Scores a batch of chunks whose counts are already in `duplicates`.
+    /// When `!duplicates.is_only_empty()`, `keys` must have the same length as `chunks`.
+    pub fn score_batch<S: AsRef<str>>(
+        &self,
+        chunks: &[S],
+        keys: &[u128],
+        duplicates: &DuplicateCounts,
+        out: &mut Vec<ScoredChunk>,
+    ) {
+        let mut unique = UniqueWords::default();
+        if duplicates.only_empty {
+            for chunk in chunks {
+                let chunk = chunk.as_ref();
+                let is_duplicate = duplicates
+                    .key(chunk)
+                    .is_some_and(|key| duplicates.counts.get(&key).copied().unwrap_or(0) > 1);
+                out.push(score_chunk(
+                    chunk,
+                    is_duplicate,
+                    &self.boilerplate,
+                    &mut unique,
+                    &self.config,
+                ));
+            }
+        } else {
+            for (chunk, &key) in chunks.iter().zip(keys.iter()) {
+                let is_duplicate = duplicates.counts.get(&key).copied().unwrap_or(0) > 1;
+                out.push(score_chunk(
+                    chunk.as_ref(),
+                    is_duplicate,
+                    &self.boilerplate,
+                    &mut unique,
+                    &self.config,
+                ));
+            }
+        }
+    }
+}
+
 /// Scores with the default config, counting duplicates within `chunks` only.
 pub fn score_chunks(chunks: &[String]) -> Vec<ScoredChunk> {
     score_chunks_counted(chunks, &ScoreConfig::default(), &mut DuplicateCounts::new())
@@ -145,21 +229,16 @@ pub fn score_chunks_counted(
     config: &ScoreConfig,
     duplicates: &mut DuplicateCounts,
 ) -> Vec<ScoredChunk> {
-    let keys: Vec<Option<u128>> = chunks.iter().map(|chunk| duplicates.key(chunk)).collect();
-    for key in keys.iter().flatten() {
-        let count = duplicates.counts.entry(*key).or_insert(0);
-        *count = count.saturating_add(1);
-    }
-    let boilerplate = Boilerplate::new(config);
-    let mut unique = UniqueWords::default();
-    chunks
-        .iter()
-        .zip(keys)
-        .map(|(chunk, key)| {
-            let is_duplicate = key.is_some_and(|key| duplicates.counts[&key] > 1);
-            score_chunk(chunk, is_duplicate, &boilerplate, &mut unique, config)
-        })
-        .collect()
+    let scorer = Scorer::new(config.clone());
+    let mut keys = if duplicates.is_only_empty() {
+        Vec::new()
+    } else {
+        Vec::with_capacity(chunks.len())
+    };
+    scorer.count_batch(chunks, duplicates, &mut keys);
+    let mut out = Vec::with_capacity(chunks.len());
+    scorer.score_batch(chunks, &keys, duplicates, &mut out);
+    out
 }
 
 fn score_chunk<'a>(

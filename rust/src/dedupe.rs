@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 
@@ -87,7 +88,7 @@ impl NearDuplicateIndex {
     /// Fails if there are more chunks than `u32` record ids (at most `capacity`).
     fn new(normalized: &[String], threshold: f64, capacity: usize) -> Result<Self, IndexFull> {
         if normalized.len() > capacity {
-            return Err(IndexFull);
+            return Err(IndexFull { limit: capacity });
         }
         let shingles: Vec<Vec<u64>> = normalized.iter().map(|text| shingle_set(text)).collect();
         let mut frequency: ShingleMap<u32> = ShingleMap::default();
@@ -188,25 +189,32 @@ pub struct IndexMatch {
     pub similarity: f64,
 }
 
-/// End of a posting list; also the one id value records and links never take.
-const NO_LINK: u32 = u32::MAX;
+/// Tag bit in `heads` and `links` distinguishing an inline singleton record id (bit 31 set)
+/// from an index into `links` (bit 31 clear).
+const INLINE_TAG: u32 = 1 << 31;
+/// Maximum retained records and posting links in a [`DedupeIndex`] (31-bit tagged ids).
+const MAX_TAGGED_CAPACITY: usize = INLINE_TAG as usize;
+/// Maximum chunks for [`NearDuplicateIndex`] (`u32::MAX` is reserved as the unvisited stamp).
+const MAX_BATCH_CAPACITY: usize = (u32::MAX - 1) as usize;
 
 /// Retained shingles that must accumulate before the first re-ranking.
 const DEFAULT_REBUILD_FLOOR: usize = 1 << 15;
-/// Frequency sketch size bounds, in bits of slot index: 64 KB to 64 MB of counters.
+/// Frequency sketch size bounds, in bits of slot index: 32 KB to 32 MB of packed 4-bit counters.
 const MIN_SKETCH_BITS: u32 = 16;
 const MAX_SKETCH_BITS: u32 = 26;
 
-/// A [`DedupeIndex`] cannot hold more than `u32::MAX - 1` retained chunks or posting links.
+/// Returned when a dedupe index would exceed its maximum record or posting-link capacity.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IndexFull;
+pub struct IndexFull {
+    pub limit: usize,
+}
 
 impl std::fmt::Display for IndexFull {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "dedupe index is full: at most {} retained chunks and posting links",
-            NO_LINK - 1
+            self.limit
         )
     }
 }
@@ -220,21 +228,20 @@ impl std::error::Error for IndexFull {}
 ///
 /// `NearDuplicateIndex` orders shingles rarest-first by corpus frequency, which needs the
 /// whole corpus up front. Here the corpus is not known, so the order is a frozen snapshot of
-/// approximate shingle frequencies among retained chunks: saturating 8-bit counters indexed
-/// by the top bits of the shingle hash (a shingle sharing a slot with others counts as more
-/// frequent), ties broken by hash. Prefix filtering is exact for any one total order shared
-/// by the indexed records and the query, so results match brute force whatever the snapshot
-/// is; only speed depends on it. When the retained shingles have doubled since the
-/// snapshot, the counters are rebuilt in one linear pass and every prefix is re-indexed
-/// under them, which keeps total rebuild work linear in the retained content.
+/// approximate shingle frequencies among retained chunks: saturating 4-bit counters (packed
+/// two per byte, capping at 15) indexed by the top bits of the shingle hash (a shingle sharing
+/// a slot with others counts as more frequent), ties broken by hash. Prefix filtering is exact
+/// for any one total order shared by the indexed records and the query, so results match brute
+/// force whatever the snapshot is; only speed depends on it. When the retained shingles have
+/// doubled since the snapshot, the counters are rebuilt in one linear pass and every prefix is
+/// re-indexed under them, which keeps total rebuild work linear in the retained content.
 ///
 /// Memory is proportional to retained content: 8 bytes per distinct shingle of each retained
-/// chunk; postings for the prefix shingles (about a tenth of the shingles at the default
-/// threshold, but each costs an 8-byte link plus a hash map head, so `heads` and `links`
-/// together take about half as many bytes as the shingles: 50 MiB next to 92.6 MiB of
-/// shingles on 100 MiB of synthetic input); two 16-byte keys per retained chunk; and the
-/// counters (about two slots per retained shingle, at most 64 MB). Exact and normalized
-/// lookups compare 128-bit hashes instead of keeping the text.
+/// chunk; postings for the prefix shingles (singleton shingles are stored inline in `heads`
+/// with bit 31 set, so only multi-record shingles allocate 8-byte entries in `links`); two
+/// 16-byte keys per retained chunk; and the packed 4-bit counters (about two slots per
+/// retained shingle, at most 32 MB). Exact and normalized lookups compare 128-bit hashes
+/// instead of keeping the text.
 pub struct DedupeIndex {
     config: DedupeConfig,
     exact: HashMap<u128, u32, FnvBuildHasher>,
@@ -242,19 +249,26 @@ pub struct DedupeIndex {
     /// All retained shingle sets, back to back; `offsets[i]..offsets[i + 1]` is record `i`.
     shingles: Vec<u64>,
     offsets: Vec<usize>,
-    /// Frozen frequency counters; empty (every shingle ranks 0) until the first rebuild.
+    /// Frozen 4-bit saturating frequency counters, packed two per byte; empty (every shingle
+    /// ranks 0) until the first rebuild.
     frequency: Vec<u8>,
     /// `hash >> frequency_shift` is a shingle's counter slot.
     frequency_shift: u32,
-    /// Posting lists as linked lists: `heads[shingle]` indexes `links`, whose entries are
-    /// `(record, next link)`. Far smaller than a `Vec` per shingle, since most are singletons.
+    /// Posting lists: a singleton shingle stores `record | INLINE_TAG` directly in `heads`
+    /// with no `links` entry. When a second record joins, `heads[shingle]` becomes an index
+    /// into `links` (`(record, next)`), where `next` is either another link index or the
+    /// initial `record | INLINE_TAG`.
     heads: ShingleMap<u32>,
     links: Vec<(u32, u32)>,
+    /// Total prefix postings across all retained chunks (upper bound on `links.len()` across
+    /// rebuilds).
+    postings: usize,
     visited: Vec<u32>,
     query_stamp: u32,
     rebuild_floor: usize,
     next_rebuild: usize,
-    /// Most records and links the index may hold (below [`NO_LINK`]); lowered in tests.
+    /// Most records and postings the index may hold (at most [`MAX_TAGGED_CAPACITY`]); lowered
+    /// in tests.
     capacity: usize,
     /// Upper bound on the sketch size in bits; lowered in tests to force collisions.
     max_sketch_bits: u32,
@@ -276,11 +290,12 @@ impl DedupeIndex {
             frequency_shift: 64,
             heads: ShingleMap::default(),
             links: Vec::new(),
+            postings: 0,
             visited: Vec::new(),
             query_stamp: 0,
             rebuild_floor,
             next_rebuild: rebuild_floor,
-            capacity: NO_LINK as usize,
+            capacity: MAX_TAGGED_CAPACITY,
             max_sketch_bits: MAX_SKETCH_BITS,
         }
     }
@@ -297,7 +312,7 @@ impl DedupeIndex {
     /// Returns the duplicate match for `chunk`, or retains it and returns `None`.
     ///
     /// Fails, leaving the index unchanged, if retaining the chunk would exceed the index's
-    /// `u32` record or posting-link ids.
+    /// 31-bit tagged record or posting-link capacity.
     pub fn check_and_add(&mut self, chunk: &str) -> Result<Option<IndexMatch>, IndexFull> {
         let config = &self.config;
         let normalized = if config.normalized || config.near_duplicates {
@@ -339,10 +354,12 @@ impl DedupeIndex {
             }));
         }
 
-        if self.len() >= self.capacity || self.links.len() + prefix.len() > self.capacity {
-            return Err(IndexFull);
+        if self.len() >= self.capacity || self.postings + prefix.len() > self.capacity {
+            return Err(IndexFull {
+                limit: self.capacity,
+            });
         }
-        // Both fit below NO_LINK, checked above.
+        // Both record ids and link indices stay below INLINE_TAG (checked above).
         let id = self.len() as u32;
         if let Some(key) = exact_key {
             self.exact.entry(key).or_insert(id);
@@ -350,6 +367,7 @@ impl DedupeIndex {
         if let Some(key) = normalized_key {
             self.normalized.entry(key).or_insert(id);
         }
+        self.postings += prefix.len();
         for hash in prefix {
             self.link(hash, id);
         }
@@ -362,10 +380,28 @@ impl DedupeIndex {
         Ok(None)
     }
 
-    /// Callers keep `links.len()` below [`NO_LINK`] (checked in `check_and_add`).
+    /// Callers keep `record < INLINE_TAG` and `links.len() < INLINE_TAG` (checked in `check_and_add`).
     fn link(&mut self, hash: u64, record: u32) {
-        let next = self.heads.insert(hash, self.links.len() as u32);
-        self.links.push((record, next.unwrap_or(NO_LINK)));
+        match self.heads.entry(hash) {
+            Entry::Vacant(slot) => {
+                slot.insert(record | INLINE_TAG);
+            }
+            Entry::Occupied(mut slot) => {
+                let link_index = self.links.len() as u32;
+                let prev = slot.insert(link_index);
+                self.links.push((record, prev));
+            }
+        }
+    }
+
+    #[inline]
+    fn increment_frequency(&mut self, hash: u64) {
+        let slot = (hash >> self.frequency_shift) as usize;
+        let shift = (slot & 1) * 4;
+        let byte = &mut self.frequency[slot >> 1];
+        if (*byte >> shift) & 0x0f < 0x0f {
+            *byte += 1 << shift;
+        }
     }
 
     #[inline]
@@ -373,7 +409,8 @@ impl DedupeIndex {
         if self.frequency.is_empty() {
             0
         } else {
-            self.frequency[(hash >> self.frequency_shift) as usize]
+            let slot = (hash >> self.frequency_shift) as usize;
+            (self.frequency[slot >> 1] >> ((slot & 1) * 4)) & 0x0f
         }
     }
 
@@ -401,14 +438,15 @@ impl DedupeIndex {
             );
         self.frequency_shift = 64 - bits;
         self.frequency.clear();
-        self.frequency.resize(1 << bits, 0);
-        for &hash in &self.shingles {
-            let slot = &mut self.frequency[(hash >> self.frequency_shift) as usize];
-            *slot = slot.saturating_add(1);
+        let bytes = (1usize << bits).div_ceil(2);
+        self.frequency.resize(bytes, 0);
+        for index in 0..self.shingles.len() {
+            let hash = self.shingles[index];
+            self.increment_frequency(hash);
         }
 
-        // Prefix lengths depend only on set sizes, so re-indexing makes exactly as many
-        // links as before: ids stay below NO_LINK.
+        // Prefix lengths depend only on set sizes, so re-indexing creates at most `postings`
+        // links: indices stay below INLINE_TAG.
         self.heads.clear();
         self.links.clear();
         for record in 0..self.len() {
@@ -434,37 +472,46 @@ impl DedupeIndex {
 
         let mut best: Option<(usize, f64)> = None;
         for hash in prefix {
-            let mut link = self.heads.get(hash).copied().unwrap_or(NO_LINK);
-            while link != NO_LINK {
-                let (record, next) = self.links[link as usize];
-                link = next;
-                let record = record as usize;
-                if self.visited[record] == self.query_stamp {
-                    continue;
-                }
-                self.visited[record] = self.query_stamp;
-
-                let candidate = &self.shingles[self.offsets[record]..self.offsets[record + 1]];
-                let (shorter, longer) = if query.len() < candidate.len() {
-                    (query.len(), candidate.len())
+            let Some(&head) = self.heads.get(hash) else {
+                continue;
+            };
+            let mut cursor = head;
+            loop {
+                let (record, done) = if cursor & INLINE_TAG != 0 {
+                    ((cursor & !INLINE_TAG) as usize, true)
                 } else {
-                    (candidate.len(), query.len())
+                    let (record, next) = self.links[cursor as usize];
+                    cursor = next;
+                    (record as usize, false)
                 };
-                if (shorter as f64) < threshold * longer as f64 - 1e-9 {
-                    continue;
-                }
-                let Some(similarity) = jaccard_at_least(query, candidate, threshold) else {
-                    continue;
-                };
-                let better = match best {
-                    None => true,
-                    Some((best_record, best_similarity)) => {
-                        similarity > best_similarity
-                            || (similarity == best_similarity && record < best_record)
+
+                if self.visited[record] != self.query_stamp {
+                    self.visited[record] = self.query_stamp;
+
+                    let candidate = &self.shingles[self.offsets[record]..self.offsets[record + 1]];
+                    let (shorter, longer) = if query.len() < candidate.len() {
+                        (query.len(), candidate.len())
+                    } else {
+                        (candidate.len(), query.len())
+                    };
+                    if (shorter as f64) >= threshold * longer as f64 - 1e-9 {
+                        if let Some(similarity) = jaccard_at_least(query, candidate, threshold) {
+                            let better = match best {
+                                None => true,
+                                Some((best_record, best_similarity)) => {
+                                    similarity > best_similarity
+                                        || (similarity == best_similarity && record < best_record)
+                                }
+                            };
+                            if better {
+                                best = Some((record, similarity));
+                            }
+                        }
                     }
-                };
-                if better {
-                    best = Some((record, similarity));
+                }
+
+                if done {
+                    break;
                 }
             }
         }
@@ -533,7 +580,7 @@ pub fn dedupe_chunks_with_config<S: AsRef<str>>(
     chunks: &[S],
     config: DedupeConfig,
 ) -> Result<DedupeOutput, IndexFull> {
-    dedupe_chunks_with_capacity(chunks, config, (NO_LINK - 1) as usize)
+    dedupe_chunks_with_capacity(chunks, config, MAX_BATCH_CAPACITY)
 }
 
 fn dedupe_chunks_with_capacity<S: AsRef<str>>(
@@ -1007,13 +1054,24 @@ mod tests {
     #[test]
     fn full_index_errors_without_changing_state() {
         let mut index = DedupeIndex::new(DedupeConfig::default());
+        assert_eq!(index.capacity, MAX_TAGGED_CAPACITY);
+        assert_eq!(
+            IndexFull {
+                limit: index.capacity
+            }
+            .to_string(),
+            format!(
+                "dedupe index is full: at most {} retained chunks and posting links",
+                MAX_TAGGED_CAPACITY
+            )
+        );
         index.capacity = 2;
         assert_eq!(index.check_and_add("one two three four"), Ok(None));
         assert_eq!(index.check_and_add("five six seven eight"), Ok(None));
 
         assert_eq!(
             index.check_and_add("nine ten eleven twelve"),
-            Err(IndexFull)
+            Err(IndexFull { limit: 2 })
         );
         assert_eq!(index.len(), 2);
         // Duplicates of retained chunks still resolve, and the rejected chunk was not kept.
@@ -1025,7 +1083,7 @@ mod tests {
         );
         assert_eq!(
             index.check_and_add("nine ten eleven twelve"),
-            Err(IndexFull)
+            Err(IndexFull { limit: 2 })
         );
     }
 
@@ -1171,7 +1229,7 @@ mod tests {
         let config = DedupeConfig::default();
         assert_eq!(
             dedupe_chunks_with_capacity(&chunks, config.clone(), 2),
-            Err(IndexFull)
+            Err(IndexFull { limit: 2 })
         );
         assert!(dedupe_chunks_with_capacity(&chunks, config.clone(), 3).is_ok());
         let exact_only = DedupeConfig {
@@ -1179,5 +1237,100 @@ mod tests {
             ..config
         };
         assert!(dedupe_chunks_with_capacity(&chunks, exact_only, 2).is_ok());
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(300))]
+
+        // Singletons live inline in `heads` (tag bit set, no `links` entry); multi-record
+        // posting lists use `k - 1` links and terminate at the inline first record.
+        #[test]
+        fn tagged_postings_match_reference(
+            ops in proptest::collection::vec((0u64..16, 0u32..INLINE_TAG), 1..120),
+        ) {
+            let mut index = DedupeIndex::new(DedupeConfig::default());
+            let mut expected: HashMap<u64, Vec<u32>> = HashMap::new();
+            for &(hash, record) in &ops {
+                index.link(hash, record);
+                expected.entry(hash).or_default().push(record);
+            }
+
+            // Every distinct hash keeps one record inline, so links holds exactly total - distinct.
+            prop_assert_eq!(index.heads.len(), expected.len());
+            prop_assert_eq!(index.links.len(), ops.len() - expected.len());
+
+            for (&hash, records) in &expected {
+                let head = index.heads[&hash];
+                if records.len() == 1 {
+                    prop_assert_eq!(head, records[0] | INLINE_TAG);
+                } else {
+                    prop_assert_eq!(head & INLINE_TAG, 0);
+                }
+
+                // Walk the posting list and verify it yields all inserted records (LIFO order).
+                let mut walked = Vec::new();
+                let mut cursor = head;
+                loop {
+                    if cursor & INLINE_TAG != 0 {
+                        walked.push(cursor & !INLINE_TAG);
+                        break;
+                    }
+                    let (rec, next) = index.links[cursor as usize];
+                    walked.push(rec);
+                    cursor = next;
+                }
+                walked.reverse();
+                prop_assert_eq!(walked, records.clone());
+            }
+        }
+
+        // Packed 4-bit counters saturate at 15 without spilling into the adjacent nibble in
+        // the same byte, and exactness holds even when every slot saturates.
+        #[test]
+        fn nibble_frequency_counters_saturate_at_15(
+            bits in 1u32..5,
+            counts in proptest::collection::vec(0usize..40, 1..32),
+        ) {
+            let slots = 1usize << bits;
+            let shift = 64 - bits;
+            let mut index = DedupeIndex::new(DedupeConfig::default());
+            index.frequency_shift = shift;
+            index.frequency.resize(slots.div_ceil(2), 0);
+
+            let mut expected = vec![0usize; slots];
+            for (slot, &n) in counts.iter().enumerate() {
+                let slot = slot % slots;
+                expected[slot] += n;
+                let hash = (slot as u64) << shift;
+                for _ in 0..n {
+                    index.increment_frequency(hash);
+                }
+            }
+
+            for (slot, &count) in expected.iter().enumerate() {
+                let hash = (slot as u64) << shift;
+                prop_assert_eq!(index.rank(hash), count.min(15) as u8);
+            }
+        }
+    }
+
+    #[test]
+    fn postings_overflow_errors_without_changing_state() {
+        // Threshold 0.0 puts every shingle in the prefix (4 shingles for 6 words).
+        let config = DedupeConfig {
+            near_duplicate_threshold: 0.0,
+            ..DedupeConfig::default()
+        };
+        let mut index = DedupeIndex::new(config);
+        index.capacity = 5;
+        assert_eq!(index.check_and_add("a b c d e f"), Ok(None));
+        assert_eq!(index.postings, 4);
+        // Second chunk needs 4 more postings (8 > 5), even though len() == 1 < 5.
+        assert_eq!(
+            index.check_and_add("g h i j k l"),
+            Err(IndexFull { limit: 5 })
+        );
+        assert_eq!(index.len(), 1);
+        assert_eq!(index.postings, 4);
     }
 }
