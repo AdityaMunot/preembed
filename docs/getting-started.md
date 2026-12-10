@@ -1,3 +1,7 @@
+---
+description: Install preembed and run your first check and export from the command line, from Python, or with Docker.
+---
+
 # Getting started
 
 ## Install

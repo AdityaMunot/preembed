@@ -1,3 +1,7 @@
+---
+description: How preembed removes exact, formatting-only and near-duplicate chunks, and how to choose which copy or version to keep.
+---
+
 # Deduplication
 
 `Pipeline` removes three kinds of duplicate chunks (`Pipeline(dedupe=False)` or `--no-dedupe` turns this off):

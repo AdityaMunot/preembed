@@ -1,3 +1,7 @@
+---
+description: How preembed splits cleaned text into structure-aware chunks in word, semantic and token modes, with exact offsets.
+---
+
 # Chunking
 
 Chunks are exact slices of the cleaned text, not the raw file, with offsets into that cleaned text (`Chunk.start_offset`, `Chunk.end_offset`). Cleaning, including Unicode NFKC normalization, can change characters, so offsets do not index the original file. The chunker splits on headings, code fences, and paragraphs without exceeding `chunk_size`, and repeats about `overlap` units between neighbors. `overlap` must be smaller than `chunk_size`.

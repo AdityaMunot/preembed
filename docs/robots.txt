@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://adityamunot.github.io/preembed/sitemap.xml

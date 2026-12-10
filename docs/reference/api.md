@@ -1,3 +1,7 @@
+---
+description: "Reference for the preembed Python API: Pipeline, result types, scoring configuration, text functions and extension hooks."
+---
+
 # Python API
 
 Everything below except the progress helpers is importable from the package root (`from preembed import ...`) and listed in `preembed.__all__`. The progress helpers live in `preembed.progress` (`from preembed.progress import tqdm_progress`). Which names are stable or experimental is in [API stability](../API_STABILITY.md).

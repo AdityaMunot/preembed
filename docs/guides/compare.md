@@ -1,3 +1,7 @@
+---
+description: Measure how preembed changes BM25 retrieval on your own corpus with the preembed compare command.
+---
+
 # Comparing retrieval
 
 `preembed compare` shows what preembed changes for a retriever on your own corpus. It indexes two chunk sets with a built-in BM25 (lexical, no embedder, no network) and retrieves the top `k` per query:

@@ -1,3 +1,7 @@
+---
+description: How preembed strips HTML boilerplate, reduces frontmatter, and normalizes text, and how to add custom cleaning rules.
+---
+
 # Cleaning
 
 `Pipeline` cleans every document before chunking (`Pipeline(clean=False)` or `--no-clean` skips it). Cleaning:

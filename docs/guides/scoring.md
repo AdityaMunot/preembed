@@ -1,3 +1,7 @@
+---
+description: How preembed scores chunk quality from 0 to 1, tune it with ScoreConfig and presets, and add custom rules and scorers.
+---
+
 # Scoring
 
 Every kept chunk gets a score from 0 to 1 and a list of warning labels (`Pipeline(score=False)` skips scoring, leaving `result.scored_chunks` empty). `preembed check` counts chunks below `--min-score` (default 0.5) as low quality.

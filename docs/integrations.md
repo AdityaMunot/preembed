@@ -1,3 +1,7 @@
+---
+description: Use preembed as a text splitter or node parser inside LangChain and LlamaIndex pipelines.
+---
+
 # Framework integrations
 
 Adapters for [LangChain](https://python.langchain.com/) and
