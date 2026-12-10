@@ -195,76 +195,6 @@ impl NearDuplicateIndex {
     }
 }
 
-/// Shingles per slab: 8 MiB. A record never spans slabs; one larger than this gets its own.
-const SLAB_SHINGLES: usize = 1 << 20;
-
-/// Append-only shingle sets in fixed-size slabs. A single `Vec` doubling to hold every
-/// retained shingle briefly needs old plus new capacity on reallocation (up to 3x the live
-/// data at 100 MB scale); slabs bound that overhead to one slab.
-struct ShingleStore {
-    slabs: Vec<Vec<u64>>,
-    /// Per record: `(slab, start)`; the record ends at the next record's start in the same
-    /// slab, or at the slab's end.
-    starts: Vec<(u32, u32)>,
-    len: usize,
-    /// Shingles per slab; lowered in tests.
-    slab_size: usize,
-}
-
-impl Default for ShingleStore {
-    fn default() -> Self {
-        Self {
-            slabs: Vec::new(),
-            starts: Vec::new(),
-            len: 0,
-            slab_size: SLAB_SHINGLES,
-        }
-    }
-}
-
-impl ShingleStore {
-    fn push(&mut self, set: &[u64]) {
-        let fits = self
-            .slabs
-            .last()
-            .is_some_and(|slab| slab.len() + set.len() <= self.slab_size);
-        if !fits {
-            self.slabs.push(Vec::new());
-        }
-        let slab_id = (self.slabs.len() - 1) as u32;
-        let slab = self.slabs.last_mut().expect("a slab was just ensured");
-        let needed = slab.len() + set.len();
-        if needed > slab.capacity() {
-            // Double, but never past the slab size, so slabs are not over-allocated.
-            let target = (slab.capacity() * 2).clamp(needed, self.slab_size.max(needed));
-            slab.reserve_exact(target - slab.len());
-        }
-        // Slabs hold at most `slab_size` or one record's shingles, both below u32::MAX.
-        self.starts.push((slab_id, slab.len() as u32));
-        slab.extend_from_slice(set);
-        self.len += set.len();
-    }
-
-    fn get(&self, record: usize) -> &[u64] {
-        let (slab, start) = self.starts[record];
-        let slab_data = &self.slabs[slab as usize];
-        let end = match self.starts.get(record + 1) {
-            Some(&(next_slab, next_start)) if next_slab == slab => next_start as usize,
-            _ => slab_data.len(),
-        };
-        &slab_data[start as usize..end]
-    }
-
-    /// Total shingles across records.
-    fn len(&self) -> usize {
-        self.len
-    }
-
-    fn iter(&self) -> impl Iterator<Item = &u64> {
-        self.slabs.iter().flatten()
-    }
-}
-
 /// Result of checking one chunk against a [`DedupeIndex`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexMatch {
@@ -323,8 +253,9 @@ pub struct DedupeIndex {
     config: DedupeConfig,
     exact: HashMap<u128, u32, FnvBuildHasher>,
     normalized: HashMap<u128, u32, FnvBuildHasher>,
-    /// All retained shingle sets; `shingles.get(i)` is record `i`.
-    shingles: ShingleStore,
+    /// All retained shingle sets, back to back; `offsets[i]..offsets[i + 1]` is record `i`.
+    shingles: Vec<u64>,
+    offsets: Vec<usize>,
     /// Frozen frequency counters; empty (every shingle ranks 0) until the first rebuild.
     frequency: Vec<u8>,
     /// `hash >> frequency_shift` is a shingle's counter slot.
@@ -353,7 +284,8 @@ impl DedupeIndex {
             config,
             exact: HashMap::default(),
             normalized: HashMap::default(),
-            shingles: ShingleStore::default(),
+            shingles: Vec::new(),
+            offsets: vec![0],
             frequency: Vec::new(),
             frequency_shift: 64,
             heads: ShingleMap::default(),
@@ -369,7 +301,7 @@ impl DedupeIndex {
 
     /// Number of retained chunks.
     pub fn len(&self) -> usize {
-        self.shingles.starts.len()
+        self.offsets.len() - 1
     }
 
     pub fn is_empty(&self) -> bool {
@@ -435,7 +367,8 @@ impl DedupeIndex {
         for hash in prefix {
             self.link(hash, id);
         }
-        self.shingles.push(&query);
+        self.shingles.extend_from_slice(&query);
+        self.offsets.push(self.shingles.len());
         self.visited.push(u32::MAX);
         if self.shingles.len() >= self.next_rebuild {
             self.rebuild();
@@ -483,7 +416,7 @@ impl DedupeIndex {
         self.frequency_shift = 64 - bits;
         self.frequency.clear();
         self.frequency.resize(1 << bits, 0);
-        for &hash in self.shingles.iter() {
+        for &hash in &self.shingles {
             let slot = &mut self.frequency[(hash >> self.frequency_shift) as usize];
             *slot = slot.saturating_add(1);
         }
@@ -493,7 +426,7 @@ impl DedupeIndex {
         self.heads.clear();
         self.links.clear();
         for record in 0..self.len() {
-            let set = self.shingles.get(record);
+            let set = &self.shingles[self.offsets[record]..self.offsets[record + 1]];
             for hash in self.prefix(set) {
                 self.link(hash, record as u32);
             }
@@ -525,7 +458,7 @@ impl DedupeIndex {
                 }
                 self.visited[record] = self.query_stamp;
 
-                let candidate = self.shingles.get(record);
+                let candidate = &self.shingles[self.offsets[record]..self.offsets[record + 1]];
                 let (shorter, longer) = if query.len() < candidate.len() {
                     (query.len(), candidate.len())
                 } else {
@@ -946,14 +879,11 @@ mod tests {
             exact in any::<bool>(),
             normalized in any::<bool>(),
             floor in 1usize..40,
-            slab_size in 1usize..16,
         ) {
             let chunks: Vec<String> = docs.iter().map(|words| words.join(" ")).collect();
             let config = DedupeConfig { near_duplicate_threshold: threshold, exact, normalized, near_duplicates: true };
 
             let mut index = DedupeIndex::with_rebuild_floor(config.clone(), floor);
-            // Small slabs spread records over many slabs, and some records exceed a slab.
-            index.shingles.slab_size = slab_size;
             let mut retained: Vec<usize> = Vec::new();
             let mut removed = Vec::new();
             for (position, chunk) in chunks.iter().enumerate() {
