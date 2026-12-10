@@ -237,6 +237,32 @@ def test_outputs_refuse_another_name_for_the_input_file(tmp_path: Path) -> None:
     assert doc.read_text(encoding="utf-8") == PROSE
 
 
+@pytest.mark.parametrize(
+    ("command", "name"),
+    [
+        ("check", ".preembed/report.json"),
+        ("export", "chunks.jsonl"),
+        ("export", "../outside.jsonl"),
+    ],
+)
+def test_outputs_refuse_a_hardlink_to_an_input_inside_source(
+    tmp_path: Path, command, name
+) -> None:
+    import os
+
+    corpus = _good_corpus(tmp_path)
+    doc = corpus / "doc0.md"
+    original = doc.read_text(encoding="utf-8")
+    output = corpus / name
+    output.parent.mkdir(exist_ok=True)
+    # Exempt by its folder or suffix, but the same file as an input.
+    os.link(doc, output)
+    flag = "--report" if command == "check" else "-o"
+
+    assert main([command, str(corpus), flag, str(output)]) == 2
+    assert doc.read_text(encoding="utf-8") == original
+
+
 def test_check_refuses_report_over_the_input_file(tmp_path, capsys):
     doc = tmp_path / "notes.md"
     doc.write_text(PROSE, encoding="utf-8")

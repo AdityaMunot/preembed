@@ -30,6 +30,7 @@ from .pipeline import (
     Pipeline,
     _add_metrics,
     _failed_warning,
+    _list_documents,
 )
 from .types import (
     Chunk,
@@ -1296,20 +1297,32 @@ def _output_conflict(
         if target == source.resolve() or _same_file(target, source):
             return f"{option} {output} is the input document; write it elsewhere"
         return None
+    readers = pipeline._readers()
     root = source.resolve()
     for folder in target.parents:
         if folder == root or _same_file(folder, source):
             inside = target.relative_to(folder).parts
             # Folder runs skip hidden files and folders.
             hidden = any(part.startswith(".") for part in inside)
-            if hidden or target.suffix.lower() not in pipeline._readers():
-                return None
-            return (
-                f"{option} {output} is inside SOURCE and has a suffix preembed reads "
-                f"({target.suffix or 'none'}), so it would overwrite or become an "
-                "input document; write it outside SOURCE or use a suffix such as "
-                ".jsonl"
-            )
+            if not hidden and target.suffix.lower() in readers:
+                return (
+                    f"{option} {output} is inside SOURCE and has a suffix preembed "
+                    f"reads ({target.suffix or 'none'}), so it would overwrite or "
+                    "become an input document; write it outside SOURCE or use a "
+                    "suffix such as .jsonl"
+                )
+            break
+    # An existing output anywhere can be another name (a hardlink) for an input.
+    try:
+        written = os.stat(target)
+    except OSError:
+        return None
+    for file, name in _list_documents(source, readers)[0]:
+        try:
+            if os.path.samestat(written, os.stat(file)):
+                return f"{option} {output} is the input document {name}; write it elsewhere"
+        except OSError:
+            continue
     return None
 
 
