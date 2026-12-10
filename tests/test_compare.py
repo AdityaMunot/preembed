@@ -97,6 +97,14 @@ def test_baseline_token_windows_measure_joined_text_and_split_long_words(tmp_pat
     ]
 
 
+def test_baseline_rejects_a_character_over_the_token_budget(tmp_path):
+    doc = tmp_path / "doc.txt"
+    doc.write_text("a \u00e9 b", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="single character"):
+        baseline_chunks(str(doc), chunk_size=1, overlap=0, tokenizer=str.encode)
+
+
 def test_compare_skips_documents_the_tokenizer_rejects(tmp_path, caplog):
     corpus = _versioned_corpus(tmp_path)
 

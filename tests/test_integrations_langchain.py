@@ -107,6 +107,9 @@ def test_splitter_token_mode_uses_tokenizer():
         ({"chunk_size": 10, "chunk_overlap": 10}, ValueError),
         ({"mode": "chars"}, ValueError),
         ({"mode": "token"}, TypeError),
+        ({"chunk_size": True}, TypeError),
+        ({"chunk_size": 8.0}, TypeError),
+        ({"chunk_overlap": False}, TypeError),
         ({"clean": "yes"}, TypeError),
     ],
 )

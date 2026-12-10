@@ -68,6 +68,9 @@ def test_node_parser_cleans_html_unless_disabled():
         ({"chunk_size": 10, "chunk_overlap": 10}, ValueError),
         ({"mode": "chars"}, ValueError),
         ({"mode": "token"}, TypeError),
+        ({"chunk_size": True}, TypeError),
+        ({"chunk_size": 8.0}, TypeError),
+        ({"chunk_overlap": False}, TypeError),
     ],
 )
 def test_node_parser_rejects_bad_config(kwargs, error):

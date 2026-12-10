@@ -309,7 +309,7 @@ def _windows(
 def _split_word(word: str, chunk_size: int, count: Callable[[str], int]) -> list[str]:
     """Split ``word`` into the longest prefixes that fit in ``chunk_size`` tokens."""
     parts = []
-    while count(word) > chunk_size and len(word) > 1:
+    while count(word) > chunk_size:
         low, high = 1, len(word) - 1
         while low < high:
             middle = (low + high + 1) // 2
@@ -317,6 +317,12 @@ def _split_word(word: str, chunk_size: int, count: Callable[[str], int]) -> list
                 low = middle
             else:
                 high = middle - 1
+        # Same rule as the pipeline: a character is never split below its own tokens.
+        if count(word[:low]) > chunk_size:
+            raise ValueError(
+                f"chunk_size={chunk_size} is smaller than the token count of a single "
+                f"character ({word[:low]!r}); increase chunk_size."
+            )
         parts.append(word[:low])
         word = word[low:]
     parts.append(word)

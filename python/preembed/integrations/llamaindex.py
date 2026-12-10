@@ -12,12 +12,18 @@ from ._common import (
     select,
     split,
     validate_filter_config,
+    validate_integer,
     validate_threshold,
     validate_split_config,
 )
 
 try:
-    from llama_index.core.bridge.pydantic import Field, field_validator, model_validator
+    from llama_index.core.bridge.pydantic import (
+        Field,
+        ValidationInfo,
+        field_validator,
+        model_validator,
+    )
     from llama_index.core.node_parser import TextSplitter
     from llama_index.core.schema import BaseNode, MetadataMode, TransformComponent
 except ImportError as error:
@@ -41,6 +47,13 @@ class PreembedNodeParser(TextSplitter):
     tokenizer: Callable[[str], Any] | None = Field(
         default=None, description="Tokenizer callable used when mode='token'."
     )
+
+    @field_validator("chunk_size", "chunk_overlap", mode="before")
+    @classmethod
+    def _check_integer(cls, value: Any, info: ValidationInfo) -> Any:
+        # Before coercion: Pydantic would turn True or 8.0 into a valid int.
+        validate_integer(str(info.field_name), value)
+        return value
 
     @model_validator(mode="after")
     def _check_config(self) -> PreembedNodeParser:

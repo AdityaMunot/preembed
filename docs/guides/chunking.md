@@ -54,7 +54,17 @@ encoding = tiktoken.get_encoding("cl100k_base")
 result = Pipeline(chunk_size=512, overlap=64, tokenizer=encoding.encode_ordinary).run("docs/")
 ```
 
-Install tiktoken with the extra: `pip install "preembed[tiktoken]"`. On the CLI, `--tokenizer tiktoken:cl100k_base` does the same. tiktoken is optional because word mode (the default) needs no tokenizer, any tokenizer callable works (for example a Hugging Face tokenizer for the model you embed with), and tiktoken downloads its encoding files on first use. A tokenizer that also implements `token_spans(text)` (see `OffsetTokenizer`) lets the chunker tokenize each document once instead of re-tokenizing candidate chunks.
+Install tiktoken with the extra: `pip install "preembed[tiktoken]"`. On the CLI, `--tokenizer tiktoken:cl100k_base` does the same. tiktoken is optional because word mode (the default) needs no tokenizer, any tokenizer callable works, and tiktoken downloads its encoding files on first use. For a Hugging Face tokenizer, pass a method that returns a list rather than the tokenizer object itself, whose call returns a mapping of encodings (rejected with `TypeError`):
+
+```python
+from transformers import AutoTokenizer
+
+hf_tokenizer = AutoTokenizer.from_pretrained("BAAI/bge-small-en-v1.5")
+pipeline = Pipeline(chunk_size=512, overlap=64, tokenizer=hf_tokenizer.tokenize)
+# or: tokenizer=lambda s: hf_tokenizer.encode(s, add_special_tokens=False)
+```
+
+A tokenizer that also implements `token_spans(text)` (see `OffsetTokenizer`) lets the chunker tokenize each document once instead of re-tokenizing candidate chunks.
 
 ## Offsets without copies
 

@@ -39,6 +39,8 @@ def validate_split_config(
     chunk_size: int, chunk_overlap: int, mode: str, tokenizer: Tokenizer | None
 ) -> None:
     """Validate splitter settings eagerly so errors surface at construction time."""
+    validate_integer("chunk_size", chunk_size)
+    validate_integer("chunk_overlap", chunk_overlap)
     if chunk_size <= 0:
         raise ValueError("chunk_size must be greater than 0.")
     if chunk_overlap < 0:
@@ -49,6 +51,12 @@ def validate_split_config(
         raise ValueError("mode must be 'word' or 'token'.")
     if mode == "token" and (tokenizer is None or not callable(tokenizer)):
         raise TypeError("token mode requires a callable tokenizer.")
+
+
+def validate_integer(name: str, value: object) -> None:
+    """Reject non-integers, including bools (an int subclass)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an integer.")
 
 
 def validate_filter_config(
