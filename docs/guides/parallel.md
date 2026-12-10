@@ -28,12 +28,12 @@ On the 100 MB synthetic corpus of the [scale benchmark](https://github.com/Adity
 
 | workers | `run` seconds | `stream` seconds |
 |---:|---:|---:|
-| 1 | 2.15 | 2.36 |
-| 2 | 1.84 | 1.94 |
-| 4 | 1.73 | 1.79 |
-| 8 | 1.96 | 2.02 |
+| 1 | 1.76 | 1.97 |
+| 2 | 1.42 | 1.56 |
+| 4 | 1.40 | 1.42 |
+| 8 | 1.59 | 1.61 |
 
-Small documents are grouped into jobs, so four workers save about 20% end to end. Dedupe and scoring stay sequential, and Python-side work per document still holds the GIL, so more than 4 threads do not help. Measure on your own corpus with `result.metrics` before raising the count.
+Small documents are grouped into jobs, so two to four workers save about 20% end to end. Dedupe and scoring stay sequential, and Python-side work per document still holds the GIL, so more than 4 threads do not help. Measure on your own corpus with `result.metrics` before raising the count.
 
 ## Async
 
