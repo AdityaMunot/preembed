@@ -273,6 +273,14 @@ def test_token_overlap_does_not_start_inside_a_heading(overlap):
     assert chunks[1].startswith("b0" if overlap == 6 else "## Setup Guide")
 
 
+def test_token_mode_heading_with_trailing_spaces_joins_split_code():
+    source = "Intro words.\n\n## Setup  \n\n```python\nx0 = 0\nx1 = 1\nx2 = 2\n```"
+
+    chunks = chunk_text(source, 6, 0, mode="token", tokenizer=str.split)
+
+    assert not any(c.splitlines()[-1].startswith("#") for c in chunks[:-1]), chunks
+
+
 def test_overlap_after_a_heading_respects_the_token_limit():
     class StartSensitive:
         """One token per character, plus 5 when the text starts with "q"."""

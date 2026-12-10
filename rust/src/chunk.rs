@@ -159,7 +159,7 @@ fn heading_prefix_end(text: &str, (start, end): Span) -> Option<usize> {
     for raw_line in text[start..end].split_inclusive('\n') {
         let stripped = raw_line.trim();
         if stripped.starts_with('#') {
-            heading_end = Some(position + raw_line.trim_end().len());
+            heading_end = Some(position + raw_line.trim_end_matches(['\n', '\r']).len());
         } else if !stripped.is_empty() {
             break;
         }
@@ -967,6 +967,20 @@ mod tests {
                 assert!(chunks.iter().all(|c| text.contains(c)));
             }
         }
+    }
+
+    #[test]
+    fn heading_with_trailing_spaces_joins_split_code() {
+        let text = "Intro words.\n\n## Setup  \n\n```python\nx0 = 0\nx1 = 1\nx2 = 2\n```";
+
+        let chunks = chunk_text(text, 6, 0, true);
+
+        assert!(
+            chunks[..chunks.len() - 1]
+                .iter()
+                .all(|c| !ends_with_heading(c)),
+            "{chunks:?}"
+        );
     }
 
     #[test]

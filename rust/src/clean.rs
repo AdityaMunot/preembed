@@ -312,7 +312,11 @@ fn decode_char_refs(value: &str) -> String {
     while let Some(amp) = rest.find('&') {
         decoded.push_str(&rest[..amp]);
         rest = &rest[amp..];
-        let reference = rest[1..].find(';').map(|semi| &rest[1..semi + 1]);
+        // Stopping at the next `&` keeps decoding linear in the value length.
+        let reference = rest[1..]
+            .find([';', '&'])
+            .filter(|&stop| rest.as_bytes()[stop + 1] == b';')
+            .map(|semi| &rest[1..semi + 1]);
         let character = reference.and_then(|name| {
             if let Some(number) = name.strip_prefix('#') {
                 match number.strip_prefix(['x', 'X']) {
@@ -1380,6 +1384,18 @@ mod tests {
         let cleaned =
             clean_text_structured("<pre><code class=\"language-rust\">fn f() {}</code></pre>");
         assert_eq!(code_blocks(&cleaned)[0].2, "rust");
+    }
+
+    #[test]
+    fn many_ampersands_in_a_class_are_linear() {
+        let source = format!(
+            "<pre><code class=\"language-python {}\">x</code></pre>",
+            "&".repeat(1_000_000)
+        );
+        let start = std::time::Instant::now();
+
+        assert!(clean_text_structured(&source).starts_with("```python"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
     }
 
     #[test]

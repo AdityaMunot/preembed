@@ -352,7 +352,7 @@ def _heading_prefix_end(text: str, start: int, end: int) -> int | None:
         line_end = end if line_end < 0 else line_end
         line = text[position:line_end]
         if line.lstrip().startswith("#"):
-            heading_end = position + len(line.rstrip())
+            heading_end = line_end
         elif line.strip():
             break
         position = line_end + 1
