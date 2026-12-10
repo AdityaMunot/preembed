@@ -340,6 +340,19 @@ def test_scale_growth_fit_ignores_a_spike_at_the_end(monkeypatch: pytest.MonkeyP
     assert scale.growth_per_mb([[10, 1]]) is None
 
 
+def test_scale_warmup_reads_utf8_like_the_pipeline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+):
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    scale = importlib.import_module("scale")
+    (tmp_path / "a.md").write_bytes("Caf\u00e9 \u2014 na\u00efve".encode())
+    (tmp_path / "b.md").write_bytes(b"latin-1 \xe9")
+
+    text = scale.warmup_text([tmp_path / "a.md", tmp_path / "b.md"])
+
+    assert text == "Caf\u00e9 \u2014 na\u00efve\n\nlatin-1 \ufffd"
+
+
 def test_scale_current_rss_falls_when_memory_is_freed(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.syspath_prepend(str(BENCH_DIR))
     scale = importlib.import_module("scale")

@@ -266,6 +266,13 @@ class _Summary:
             self.histogram[bucket] += 1
 
 
+def warmup_text(paths: Iterable[Path]) -> str:
+    """The documents at ``paths``, decoded as the pipeline's text reader does."""
+    from preembed.readers import read_text
+
+    return "\n\n".join(read_text(path) for path in paths)
+
+
 def measure(
     folder: Path,
     mode: str,
@@ -284,7 +291,9 @@ def measure(
     pipeline = Pipeline(dedupe=mode != "stream-nodedupe", max_workers=workers)
     if warmup:
         # Imports, regex compilation and native setup, outside the timed run.
-        pipeline.run("\n\n".join(path.read_text() for path in paths[:20]))
+        pipeline.run(warmup_text(paths[:20]))
+    # The pipeline lists the folder again; one inventory is enough in the peak.
+    del paths
     rss_source, current_rss = current_rss_reader()
     baseline = current_rss()
     if trace:
