@@ -11,7 +11,11 @@ use std::borrow::Cow;
 use error::PreembedError;
 use pyo3::exceptions::PyOverflowError;
 use pyo3::prelude::*;
+use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyDict, PyList, PyString};
+
+/// Chunks borrowed per GIL-free Rust batch in list-taking bindings.
+const FFI_BATCH_SIZE: usize = 512;
 
 #[pyfunction]
 fn normalize_whitespace(py: Python<'_>, text: &str) -> String {
@@ -282,10 +286,14 @@ type ScoreRow = (usize, f64, Vec<&'static str>, usize);
 #[pyo3(signature = (chunks, config=None, duplicates=None))]
 fn score_chunks(
     py: Python<'_>,
-    chunks: Vec<String>,
+    chunks: &Bound<'_, PyList>,
     config: Option<ScoreParams>,
     duplicates: Option<PyRefMut<'_, DuplicateCounts>>,
-) -> Vec<ScoreRow> {
+) -> PyResult<Vec<ScoreRow>> {
+    let total = chunks.len();
+    if total == 0 {
+        return Ok(Vec::new());
+    }
     let config = config.map(score::ScoreConfig::from).unwrap_or_default();
     let mut fresh = score::DuplicateCounts::new();
     let mut duplicates = duplicates;
@@ -293,7 +301,53 @@ fn score_chunks(
         Some(shared) => &mut shared.counts,
         None => &mut fresh,
     };
-    py.detach(|| score::score_chunks_counted(&chunks, &config, counts))
+    let scorer = py.detach(|| score::Scorer::new(config));
+    let mut batch: Vec<PyBackedStr> = Vec::with_capacity(total.min(FFI_BATCH_SIZE));
+    let mut scored: Vec<score::ScoredChunk> = Vec::with_capacity(total);
+
+    if total <= FFI_BATCH_SIZE {
+        for item in chunks.iter() {
+            batch.push(item.extract::<PyBackedStr>()?);
+        }
+        let mut keys = Vec::new();
+        py.detach(|| {
+            scorer.count_batch(&batch, counts, &mut keys);
+            scorer.score_batch(&batch, &keys, counts, &mut scored);
+        });
+        batch.clear();
+    } else {
+        let mut keys: Vec<u128> = if counts.is_only_empty() {
+            Vec::new()
+        } else {
+            Vec::with_capacity(total)
+        };
+        // Pass 1: count all chunks in batches so duplicate_likelihood sees the full list.
+        for start in (0..total).step_by(FFI_BATCH_SIZE) {
+            let end = (start + FFI_BATCH_SIZE).min(total);
+            batch.clear();
+            for index in start..end {
+                batch.push(chunks.get_item(index)?.extract::<PyBackedStr>()?);
+            }
+            py.detach(|| scorer.count_batch(&batch, counts, &mut keys));
+        }
+        // Pass 2: score all chunks in batches against the complete counts.
+        for start in (0..total).step_by(FFI_BATCH_SIZE) {
+            let end = (start + FFI_BATCH_SIZE).min(total);
+            batch.clear();
+            for index in start..end {
+                batch.push(chunks.get_item(index)?.extract::<PyBackedStr>()?);
+            }
+            let key_slice = if keys.is_empty() {
+                &[]
+            } else {
+                &keys[start..end]
+            };
+            py.detach(|| scorer.score_batch(&batch, key_slice, counts, &mut scored));
+        }
+        batch.clear();
+    }
+
+    Ok(scored
         .into_iter()
         .map(|scored| {
             (
@@ -303,7 +357,7 @@ fn score_chunks(
                 scored.python_words,
             )
         })
-        .collect()
+        .collect())
 }
 
 /// Normalized-text counts shared by `score_chunks` calls (streamed batches).
@@ -439,19 +493,40 @@ impl DedupeIndex {
 
     /// Per chunk: `None` if retained (it gets the next retained id), else
     /// `(retained_id, kind, similarity)` of the earlier retained chunk it duplicates.
-    /// Raises `OverflowError` once the index would exceed its `u32` ids; chunks of `chunks`
-    /// before the failing one stay added.
-    fn add(&mut self, py: Python<'_>, chunks: Vec<String>) -> PyResult<Vec<Option<IndexHit>>> {
-        py.detach(|| {
-            chunks
-                .iter()
-                .map(|chunk| {
-                    let found = self.index.check_and_add(chunk)?;
-                    Ok(found.map(|found| (found.retained_id, found.kind, found.similarity)))
+    /// Raises `OverflowError` once the index would exceed its 31-bit tagged ids; chunks of
+    /// `chunks` before the failing one stay added.
+    fn add(
+        &mut self,
+        py: Python<'_>,
+        chunks: &Bound<'_, PyList>,
+    ) -> PyResult<Vec<Option<IndexHit>>> {
+        let total = chunks.len();
+        let mut results = Vec::with_capacity(total);
+        let mut batch: Vec<PyBackedStr> = Vec::with_capacity(total.min(FFI_BATCH_SIZE));
+        for start in (0..total).step_by(FFI_BATCH_SIZE) {
+            let end = (start + FFI_BATCH_SIZE).min(total);
+            batch.clear();
+            for index in start..end {
+                batch.push(chunks.get_item(index)?.extract::<PyBackedStr>()?);
+            }
+            let batch_results = py
+                .detach(|| {
+                    batch
+                        .iter()
+                        .map(|chunk| {
+                            let found = self.index.check_and_add(chunk)?;
+                            Ok(
+                                found
+                                    .map(|found| (found.retained_id, found.kind, found.similarity)),
+                            )
+                        })
+                        .collect::<Result<Vec<_>, dedupe::IndexFull>>()
                 })
-                .collect::<Result<Vec<_>, dedupe::IndexFull>>()
-        })
-        .map_err(|error| PyOverflowError::new_err(error.to_string()))
+                .map_err(|error| PyOverflowError::new_err(error.to_string()))?;
+            results.extend(batch_results);
+        }
+        batch.clear();
+        Ok(results)
     }
 }
 
