@@ -1,11 +1,12 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
 
 use crate::clean::is_py_space;
 use crate::dedupe::{hash128, normalize_for_dedupe};
-use crate::fasthash::FnvBuildHasher;
+use crate::fasthash::{FnvBuildHasher, PassThroughHasher};
 
 /// Tunable scoring parameters. `Default` reproduces the built-in scorer exactly.
 #[derive(Debug, Clone)]
@@ -133,15 +134,12 @@ impl DuplicateCounts {
     }
 }
 
+/// Scores with the default config, counting duplicates within `chunks` only.
 pub fn score_chunks(chunks: &[String]) -> Vec<ScoredChunk> {
-    score_chunks_with(chunks, &ScoreConfig::default())
+    score_chunks_counted(chunks, &ScoreConfig::default(), &mut DuplicateCounts::new())
 }
 
-pub fn score_chunks_with(chunks: &[String], config: &ScoreConfig) -> Vec<ScoredChunk> {
-    score_chunks_counted(chunks, config, &mut DuplicateCounts::new())
-}
-
-/// [`score_chunks_with`], counting duplicates in `duplicates` together with earlier calls.
+/// Scores `chunks`, counting duplicates in `duplicates` together with earlier calls.
 pub fn score_chunks_counted(
     chunks: &[String],
     config: &ScoreConfig,
@@ -153,7 +151,7 @@ pub fn score_chunks_counted(
         *count = count.saturating_add(1);
     }
     let boilerplate = Boilerplate::new(config);
-    let mut unique = HashSet::default();
+    let mut unique = UniqueWords::default();
     chunks
         .iter()
         .zip(keys)
@@ -168,16 +166,21 @@ fn score_chunk<'a>(
     chunk: &'a str,
     is_duplicate: bool,
     boilerplate: &Boilerplate,
-    unique: &mut HashSet<Cow<'a, str>, FnvBuildHasher>,
+    unique: &mut UniqueWords<'a>,
     config: &ScoreConfig,
 ) -> ScoredChunk {
-    let stats = word_stats(chunk, unique);
+    let ascii = chunk.is_ascii();
+    let stats = if ascii {
+        ascii_stats(chunk.as_bytes(), &mut unique.ascii)
+    } else {
+        word_stats(chunk, &mut unique.text)
+    };
     let token_count = stats.tokens;
     let mut warnings = Vec::new();
 
     let length_score = length_score(token_count, config);
     let density_score = stats.density();
-    let structure_score = if chunk.contains("```") || has_markdown_heading(chunk) {
+    let structure_score = if stats.code_fence || stats.heading {
         1.0
     } else if stats.list_marker {
         0.85
@@ -190,7 +193,7 @@ fn score_chunk<'a>(
     } else {
         1.0
     };
-    let is_boilerplate = boilerplate.matches(chunk, config.boilerplate_min_matches);
+    let is_boilerplate = boilerplate.matches(chunk, ascii, config.boilerplate_min_matches);
 
     if token_count < config.too_short_below {
         warnings.push("too_short");
@@ -215,19 +218,9 @@ fn score_chunk<'a>(
     let score = ((raw_score - warning_penalty(&warnings, config)).clamp(0.0, 1.0) * 1000.0).round()
         / 1000.0;
 
-    // Python's str.split() also splits on the ASCII separators U+001C..U+001F.
-    let python_words = if chunk.bytes().any(|byte| (0x1c..=0x1f).contains(&byte)) {
-        chunk
-            .split(is_py_space)
-            .filter(|word| !word.is_empty())
-            .count()
-    } else {
-        token_count
-    };
-
     ScoredChunk {
         tokens: token_count,
-        python_words,
+        python_words: stats.python_words,
         score,
         warnings,
     }
@@ -247,15 +240,22 @@ fn length_score(token_count: usize, config: &ScoreConfig) -> f64 {
     (1.0 - ((token_count - config.ideal_max) as f64 / config.ideal_max as f64)).max(0.2)
 }
 
-/// Per-chunk word statistics, gathered in one pass over the whitespace-separated words.
+/// Per-chunk word and structure statistics.
+#[derive(Debug, PartialEq)]
 struct WordStats {
     tokens: usize,
+    /// Words as Python's `str.split()` counts them (it also splits on U+001C..U+001F).
+    python_words: usize,
     /// Sum of word lengths in characters.
     chars: usize,
     /// Distinct lowercase words.
     unique: usize,
     /// Whether some word is a list marker: `-`, `*`, or digits followed by `.`.
     list_marker: bool,
+    /// Whether the chunk contains "```".
+    code_fence: bool,
+    /// Whether the chunk has a Markdown heading line (see [`has_markdown_heading`]).
+    heading: bool,
 }
 
 impl WordStats {
@@ -271,35 +271,181 @@ impl WordStats {
     }
 }
 
-/// `unique` is scratch space reused across chunks; it is left empty.
-fn word_stats<'a>(chunk: &'a str, unique: &mut HashSet<Cow<'a, str>, FnvBuildHasher>) -> WordStats {
-    let ascii = chunk.is_ascii();
+/// Scratch sets of distinct words, reused across chunks and left empty.
+#[derive(Default)]
+struct UniqueWords<'a> {
+    text: HashSet<Cow<'a, str>, FnvBuildHasher>,
+    ascii: HashSet<AsciiWord<'a>, BuildHasherDefault<PassThroughHasher>>,
+}
+
+/// An ASCII word compared case-insensitively, keyed by the hash of its lowercase form.
+struct AsciiWord<'a> {
+    hash: u64,
+    bytes: &'a [u8],
+}
+
+impl Hash for AsciiWord<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        state.write_u64(self.hash);
+    }
+}
+
+impl PartialEq for AsciiWord<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.hash == other.hash && self.bytes.eq_ignore_ascii_case(other.bytes)
+    }
+}
+
+impl Eq for AsciiWord<'_> {}
+
+fn is_list_marker(word: &[u8]) -> bool {
+    match word {
+        [b'-'] | [b'*'] => true,
+        [digits @ .., b'.'] if !digits.is_empty() => digits.iter().all(u8::is_ascii_digit),
+        _ => false,
+    }
+}
+
+/// [`word_stats`] for ASCII text in one pass over the bytes.
+fn ascii_stats<'a>(
+    bytes: &'a [u8],
+    unique: &mut HashSet<AsciiWord<'a>, BuildHasherDefault<PassThroughHasher>>,
+) -> WordStats {
+    // Byte classes: word bytes; whitespace other than '\n' (as `char::is_whitespace`);
+    // '\n'; and U+001C..U+001F, which only Python's `str.split()` treats as separators.
+    const WORD: u8 = 0;
+    const SPACE: u8 = 1;
+    const NEWLINE: u8 = 2;
+    const PY_SPACE: u8 = 3;
+    const CLASS: [u8; 128] = {
+        let mut table = [WORD; 128];
+        table[b'\t' as usize] = SPACE;
+        table[0x0b] = SPACE;
+        table[0x0c] = SPACE;
+        table[b'\r' as usize] = SPACE;
+        table[b' ' as usize] = SPACE;
+        table[b'\n' as usize] = NEWLINE;
+        let mut byte = 0x1c;
+        while byte <= 0x1f {
+            table[byte] = PY_SPACE;
+            byte += 1;
+        }
+        table
+    };
+    // Markdown heading state of the current line: at its start (only whitespace so far),
+    // after leading '#'s, after '#'s and whitespace, or anything else.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Line {
+        Start,
+        Hashes,
+        AfterHashes,
+        Other,
+    }
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
     let mut stats = WordStats {
         tokens: 0,
+        python_words: 0,
         chars: 0,
         unique: 0,
         list_marker: false,
+        code_fence: false,
+        heading: false,
+    };
+    unique.clear();
+    let mut word_start: Option<usize> = None;
+    let mut hash = FNV_OFFSET;
+    let mut in_python_word = false;
+    let mut line = Line::Start;
+    let mut backticks = 0;
+
+    let mut finish_word = |start: usize, end: usize, hash: u64, stats: &mut WordStats| {
+        let word = &bytes[start..end];
+        stats.tokens += 1;
+        stats.chars += word.len();
+        stats.list_marker = stats.list_marker || is_list_marker(word);
+        // FNV's high bits are weak; the hash set's buckets need them.
+        let hash = (hash ^ (hash >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        unique.insert(AsciiWord {
+            hash: hash ^ (hash >> 32),
+            bytes: word,
+        });
+    };
+
+    for (position, &byte) in bytes.iter().enumerate() {
+        let class = CLASS[usize::from(byte & 0x7f)];
+        let space = class == SPACE || class == NEWLINE;
+        if space {
+            if let Some(start) = word_start.take() {
+                finish_word(start, position, hash, &mut stats);
+            }
+        } else {
+            if word_start.is_none() {
+                word_start = Some(position);
+                hash = FNV_OFFSET;
+            }
+            hash =
+                (hash ^ u64::from(byte.to_ascii_lowercase())).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        let python_space = space || class == PY_SPACE;
+        stats.python_words += usize::from(!python_space && !in_python_word);
+        in_python_word = !python_space;
+
+        if byte == b'`' {
+            backticks += 1;
+            stats.code_fence |= backticks >= 3;
+        } else {
+            backticks = 0;
+        }
+        line = match (line, class, byte) {
+            (_, NEWLINE, _) => Line::Start,
+            (Line::Start, SPACE, _) => Line::Start,
+            (Line::Start | Line::Hashes, _, b'#') => Line::Hashes,
+            (Line::Hashes | Line::AfterHashes, SPACE, _) => Line::AfterHashes,
+            (Line::AfterHashes, _, _) => {
+                stats.heading = true;
+                Line::Other
+            }
+            _ => Line::Other,
+        };
+    }
+    if let Some(start) = word_start {
+        finish_word(start, bytes.len(), hash, &mut stats);
+    }
+    stats.unique = unique.len();
+    unique.clear();
+    stats
+}
+
+/// `unique` is scratch space reused across chunks; it is left empty.
+fn word_stats<'a>(chunk: &'a str, unique: &mut HashSet<Cow<'a, str>, FnvBuildHasher>) -> WordStats {
+    let mut stats = WordStats {
+        tokens: 0,
+        python_words: 0,
+        chars: 0,
+        unique: 0,
+        list_marker: false,
+        code_fence: chunk.contains("```"),
+        heading: has_markdown_heading(chunk),
     };
     unique.clear();
     for word in chunk.split_whitespace() {
         stats.tokens += 1;
-        stats.chars += if ascii {
-            word.len()
-        } else {
-            word.chars().count()
-        };
-        stats.list_marker = stats.list_marker
-            || word == "-"
-            || word == "*"
-            || (word.len() > 1
-                && word.ends_with('.')
-                && word.as_bytes()[..word.len() - 1]
-                    .iter()
-                    .all(u8::is_ascii_digit));
+        stats.chars += word.chars().count();
+        stats.list_marker = stats.list_marker || is_list_marker(word.as_bytes());
         unique.insert(lowercase(word));
     }
     stats.unique = unique.len();
     unique.clear();
+    // Python's str.split() also splits on the ASCII separators U+001C..U+001F.
+    stats.python_words = if chunk.bytes().any(|byte| (0x1c..=0x1f).contains(&byte)) {
+        chunk
+            .split(is_py_space)
+            .filter(|word| !word.is_empty())
+            .count()
+    } else {
+        stats.tokens
+    };
     stats
 }
 
@@ -358,7 +504,8 @@ impl Boilerplate {
         Self { automaton, edges }
     }
 
-    fn matches(&self, chunk: &str, min_matches: usize) -> bool {
+    /// `ascii` is `chunk.is_ascii()`.
+    fn matches(&self, chunk: &str, ascii: bool, min_matches: usize) -> bool {
         if min_matches == 0 {
             return true;
         }
@@ -366,7 +513,7 @@ impl Boilerplate {
             return false;
         };
         let lowered;
-        let text = if chunk.is_ascii() {
+        let text = if ascii {
             chunk
         } else {
             lowered = chunk.to_lowercase();
@@ -419,6 +566,51 @@ mod equivalence {
     use super::*;
     use proptest::prelude::*;
 
+    /// Word statistics as computed before the ASCII fast path: one `split_whitespace`
+    /// pass plus separate scans for fences, headings and Python separators.
+    fn reference_stats(chunk: &str) -> WordStats {
+        let mut unique = std::collections::HashSet::new();
+        let (mut tokens, mut chars, mut list_marker) = (0, 0, false);
+        for word in chunk.split_whitespace() {
+            tokens += 1;
+            chars += word.chars().count();
+            list_marker = list_marker
+                || word == "-"
+                || word == "*"
+                || (word.len() > 1
+                    && word.ends_with('.')
+                    && word.as_bytes()[..word.len() - 1]
+                        .iter()
+                        .all(u8::is_ascii_digit));
+            unique.insert(word.to_lowercase());
+        }
+        let python_words = if chunk.bytes().any(|byte| (0x1c..=0x1f).contains(&byte)) {
+            chunk
+                .split(is_py_space)
+                .filter(|word| !word.is_empty())
+                .count()
+        } else {
+            tokens
+        };
+        let heading = chunk.split('\n').any(|line| {
+            let line = line.trim_start();
+            if !line.starts_with('#') {
+                return false;
+            }
+            let rest = line.trim_start_matches('#');
+            rest.starts_with(char::is_whitespace) && !rest.trim().is_empty()
+        });
+        WordStats {
+            tokens,
+            python_words,
+            chars,
+            unique: unique.len(),
+            list_marker,
+            code_fence: chunk.contains("```"),
+            heading,
+        }
+    }
+
     /// Original allocation-heavy implementation of the information density.
     fn reference_density(words: &[&str]) -> f64 {
         if words.is_empty() {
@@ -441,6 +633,28 @@ mod equivalence {
         }
 
         #[test]
+        fn ascii_stats_match_reference(
+            text in "([a-cA-C0-9]{1,4}|[-*.#`]{1,4}|[ \t\n\r\x0b\x0c\x1c-\x1f]{1,2}){0,80}",
+        ) {
+            let stats = ascii_stats(text.as_bytes(), &mut HashSet::default());
+            prop_assert_eq!(stats, reference_stats(&text));
+        }
+
+        #[test]
+        fn ascii_stats_match_reference_on_printable_text(text in "[ -~\t\n\r\x0b\x0c\x1c-\x1f]{0,300}") {
+            let stats = ascii_stats(text.as_bytes(), &mut HashSet::default());
+            prop_assert_eq!(stats, reference_stats(&text));
+        }
+
+        #[test]
+        fn unicode_stats_match_reference(
+            text in "([a-cA-C0-9é]{1,4}|ǅ|İ|ΣΑΣ|\u{a0}|\u{2003}|\u{85}|[-*.#`]{1,4}|[ \t\n\r\x1c-\x1f]{1,2}){0,60}",
+        ) {
+            let stats = word_stats(&text, &mut HashSet::default());
+            prop_assert_eq!(stats, reference_stats(&text));
+        }
+
+        #[test]
         fn lowercase_matches_std(word in "\\PC{0,12}") {
             prop_assert_eq!(lowercase(&word).into_owned(), word.to_lowercase());
         }
@@ -449,9 +663,11 @@ mod equivalence {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        score_chunks, score_chunks_counted, score_chunks_with, DuplicateCounts, ScoreConfig,
-    };
+    use super::{score_chunks, score_chunks_counted, DuplicateCounts, ScoreConfig, ScoredChunk};
+
+    fn score_chunks_with(chunks: &[String], config: &ScoreConfig) -> Vec<ScoredChunk> {
+        score_chunks_counted(chunks, config, &mut DuplicateCounts::new())
+    }
 
     fn words(count: usize) -> String {
         (0..count)
@@ -668,7 +884,7 @@ mod tests {
             ..ScoreConfig::default()
         };
         let chunks = ["---", "***", "same text", "same text", "ÄÖ"].map(String::from);
-        let flagged = |scored: Vec<super::ScoredChunk>| -> Vec<bool> {
+        let flagged = |scored: Vec<ScoredChunk>| -> Vec<bool> {
             scored
                 .iter()
                 .map(|c| c.warnings.contains(&"duplicate_likelihood"))

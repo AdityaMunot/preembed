@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use regex::{Regex, RegexSet};
 
 /// A compiled cleaning rule: matches of `pattern` are replaced with `replacement`.
@@ -7,14 +9,12 @@ pub struct CleanRule {
     pub replacement: String,
 }
 
-/// Apply cleaning rules in registration order.
-pub fn apply_clean_rules(text: &str, rules: &[CleanRule]) -> String {
-    let mut result = text.to_string();
+/// Apply cleaning rules in registration order. Borrows `text` when no rule matches.
+pub fn apply_clean_rules<'a>(text: &'a str, rules: &[CleanRule]) -> Cow<'a, str> {
+    let mut result = Cow::Borrowed(text);
     for rule in rules {
-        if let std::borrow::Cow::Owned(replaced) =
-            rule.pattern.replace_all(&result, rule.replacement.as_str())
-        {
-            result = replaced;
+        if let Cow::Owned(replaced) = rule.pattern.replace_all(&result, rule.replacement.as_str()) {
+            result = Cow::Owned(replaced);
         }
     }
     result
@@ -59,6 +59,20 @@ mod tests {
             apply_clean_rules("Page 2 of 9 mail bob@example.com", &rules),
             " mail bob@redacted"
         );
+    }
+
+    #[test]
+    fn unchanged_text_is_borrowed() {
+        let rules = vec![CleanRule {
+            pattern: compile_pattern(r"Page \d+").unwrap(),
+            replacement: String::new(),
+        }];
+
+        assert!(matches!(
+            apply_clean_rules("no page numbers", &rules),
+            Cow::Borrowed("no page numbers")
+        ));
+        assert!(matches!(apply_clean_rules("Page 2", &rules), Cow::Owned(_)));
     }
 
     #[test]
