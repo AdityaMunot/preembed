@@ -128,13 +128,14 @@ class ScoreConfig:
     low_density_threshold: float = 0.45
     """Density component below which a chunk gets ``low_information_density``."""
     boilerplate_terms: tuple[str, ...] = _DEFAULT_BOILERPLATE_TERMS
-    """Case-insensitive substrings that indicate boilerplate."""
+    """Case-insensitive terms that indicate boilerplate. A term matches only as whole
+    words: ``home`` matches "Home page" but not "homework"."""
     boilerplate_min_matches: int = 4
     """Distinct ``boilerplate_terms`` a chunk must contain to get ``boilerplate``."""
     boilerplate_penalty: float = 0.25
     """Score subtracted for the ``boilerplate`` warning."""
     duplicate_penalty: float = 0.15
-    """Score subtracted for the ``duplicate`` warning."""
+    """Score subtracted for the ``duplicate_likelihood`` warning."""
     low_density_penalty: float = 0.15
     """Score subtracted for the ``low_information_density`` warning."""
     length_penalty: float = 0.05
@@ -453,7 +454,8 @@ class PipelineResult:
     """Output of ``Pipeline.run``, or of one batch of ``Pipeline.stream``."""
 
     chunks: list[str]
-    """Kept chunk texts, in input order."""
+    """Kept chunk texts. ``run()`` keeps input order; ``stream()`` with a ``keep``
+    policy processes preferred documents first, so batches follow that order."""
     scored_chunks: list[Chunk]
     """Kept chunks with scores and metadata; empty with ``Pipeline(score=False)``."""
     stats: PipelineStats
