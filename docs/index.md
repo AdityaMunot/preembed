@@ -54,9 +54,16 @@ preembed is a Python library and CLI with a Rust core. It sits between your raw 
 
 === "LangChain"
 
+    ```bash
+    pip install "preembed[langchain]"
+    ```
+
     ```python
+    from langchain_core.documents import Document
+
     from preembed.integrations.langchain import PreembedTextSplitter
 
+    documents = [Document(page_content="<h1>Refunds</h1><p>Issued within 14 days.</p>")]
     splitter = PreembedTextSplitter(chunk_size=512, chunk_overlap=64)
     docs = splitter.split_documents(documents)
     ```
