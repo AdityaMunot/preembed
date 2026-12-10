@@ -1,0 +1,14 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or help using preembed
+    url: https://github.com/AdityaMunot/preembed/discussions/categories/q-a
+    about: Ask in Discussions (Q&A).
+  - name: Share how you use preembed
+    url: https://github.com/AdityaMunot/preembed/discussions/categories/show-and-tell
+    about: Corpora, results, and integrations in Discussions (Show and tell).
+  - name: Report a security vulnerability
+    url: https://github.com/AdityaMunot/preembed/security/advisories/new
+    about: Report privately; do not open a public issue.
+  - name: Documentation
+    url: https://adityamunot.github.io/preembed/
+    about: Guides and API reference.

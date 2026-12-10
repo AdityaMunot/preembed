@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use preembed in your work, please cite it as below."
+title: "preembed: clean, chunk, dedupe and score documents before embedding"
+type: software
+authors:
+  - name: "Aditya Munot"
+repository-code: "https://github.com/AdityaMunot/preembed"
+url: "https://adityamunot.github.io/preembed/"
+license: MIT
+keywords:
+  - rag
+  - chunking
+  - deduplication
+  - embeddings

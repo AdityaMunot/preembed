@@ -1,0 +1,26 @@
+name: Feature request
+description: A change or addition to preembed.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For open-ended ideas or "would this make sense?" questions, [Discussions › Ideas](https://github.com/AdityaMunot/preembed/discussions/categories/ideas) is a good first stop. preembed prepares text before embedding; embedders, retrievers and vector stores are out of scope.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: How you would like it to work (API, CLI flag, output).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

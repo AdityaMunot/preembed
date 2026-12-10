@@ -1,5 +1,7 @@
 # Contributing
 
+Thanks for helping. Please follow the [Code of Conduct](CODE_OF_CONDUCT.md). For questions or to discuss an idea before writing code, use [Discussions](https://github.com/AdityaMunot/preembed/discussions); for bugs, [open an issue](https://github.com/AdityaMunot/preembed/issues/new/choose) with a minimal reproduction. Report security problems privately as described in [SECURITY.md](SECURITY.md).
+
 ## Setup
 
 Requires Python 3.10+ and a Rust toolchain ([rustup](https://rustup.rs/)).

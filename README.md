@@ -182,9 +182,9 @@ preembed is pre-1.0 and changing quickly: a minor release can change chunk bound
 Which names are stable and how deprecations work: [docs/API_STABILITY.md](https://github.com/AdityaMunot/preembed/blob/main/docs/API_STABILITY.md).
 Upgrade notes for each release, including when to re-index: [docs/MIGRATING.md](https://github.com/AdityaMunot/preembed/blob/main/docs/MIGRATING.md).
 
-## Contributing
+## Community and contributing
 
-See [CONTRIBUTING.md](https://github.com/AdityaMunot/preembed/blob/main/CONTRIBUTING.md). Changes are listed in [CHANGELOG.md](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md).
+Questions, ideas and show-and-tell go to [Discussions](https://github.com/AdityaMunot/preembed/discussions); bugs to [issues](https://github.com/AdityaMunot/preembed/issues/new/choose). See [CONTRIBUTING.md](https://github.com/AdityaMunot/preembed/blob/main/CONTRIBUTING.md) to send a change, and the [Code of Conduct](https://github.com/AdityaMunot/preembed/blob/main/CODE_OF_CONDUCT.md). Changes are listed in [CHANGELOG.md](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md).
 
 ## License
 

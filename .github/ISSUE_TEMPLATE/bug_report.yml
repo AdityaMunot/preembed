@@ -1,0 +1,42 @@
+name: Bug report
+description: Something preembed does wrong (wrong output, crash, slowdown).
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. For security problems, use [private vulnerability reporting](https://github.com/AdityaMunot/preembed/security/advisories/new) instead. Questions go to [Discussions](https://github.com/AdityaMunot/preembed/discussions).
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you got, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal reproduction
+      description: The smallest input and code or CLI command that shows the problem.
+      render: python
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: preembed version
+      description: Output of `python -c "import preembed; print(preembed.__version__)"`.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Python version and OS
+      placeholder: Python 3.12, macOS 15 (arm64)
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Logs (`preembed -v ...`), corpus size, or other context.
