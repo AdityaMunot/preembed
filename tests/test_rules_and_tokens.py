@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sys
 import types
+import warnings
+from collections import UserDict
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -374,14 +376,53 @@ def test_register_scorer_rejects_out_of_range_weight():
         register_scorer("x", weight=1.5)
 
 
-def test_custom_scorer_that_raises_counts_as_neutral():
-    base = score_chunks([PROSE])[0].score
+def test_custom_scorer_that_raises_counts_as_neutral_and_warns_once():
+    base = score_chunks([PROSE, PROSE])[0].score
 
     @register_scorer("broken", weight=0.5)
     def _broken(text: str) -> float:
         raise RuntimeError("boom")
 
-    assert score_chunks([PROSE])[0].score == round(0.5 * base + 0.25, 3)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        scored = score_chunks([PROSE, PROSE])
+
+    assert [chunk.score for chunk in scored] == [round(0.5 * base + 0.25, 3)] * 2
+    assert len(caught) == 1
+    assert issubclass(caught[0].category, UserWarning)
+    assert "'broken'" in str(caught[0].message)
+    assert "RuntimeError: boom" in str(caught[0].message)
+
+
+def test_scorer_registered_while_scoring_applies_from_the_next_call():
+    base = score_chunks([PROSE])[0].score
+
+    def _one(text: str) -> float:
+        return 1.0
+
+    @register_scorer("registers_another", weight=0.5)
+    def _zero(text: str) -> float:
+        if not registered:
+            registered.append(register_scorer("late", weight=0.5)(_one))
+        return 0.0
+
+    registered: list[object] = []
+
+    assert score_chunks([PROSE])[0].score == round(0.5 * base, 3)
+    assert score_chunks([PROSE])[0].score == 0.5
+
+
+class _HuggingFaceLikeTokenizer:
+    """Returns a mapping of encodings, like a transformers tokenizer's __call__."""
+
+    def __call__(self, text: str) -> UserDict:
+        ids = list(range(len(text.split())))
+        return UserDict(input_ids=ids, attention_mask=[1] * len(ids))
+
+
+def test_tokenizer_returning_a_mapping_is_rejected_with_usage_hint():
+    with pytest.raises(TypeError, match=r"hf_tokenizer\.tokenize"):
+        score_chunks([PROSE], tokenizer=_HuggingFaceLikeTokenizer())
 
 
 @pytest.mark.parametrize("flag", ["exact", "normalized", "near_duplicates"])

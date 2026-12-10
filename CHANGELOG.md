@@ -64,6 +64,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `preembed check --report` and `export -o` refuse (exit 2) the input file under any name (`check notes.md --report notes.md` overwrote it) and paths inside the SOURCE folder with a suffix preembed reads, which later runs would ingest. Hidden folders and unread suffixes such as `.jsonl` stay allowed.
 - A relative `FILE.py:FUNCTION` in a config file's `keep` or `group` is found next to the config file, not in the current directory. `--keep`/`--group` flags are unchanged.
 - `preembed check` on documents that all produce no chunks no longer processes the corpus a second time (each reader and `keep`/`group` function ran twice).
+- `register_scorer()` during scoring no longer changes that call's scores (a scorer registered mid-call could push every chunk to 1.0); custom scorers are an immutable snapshot read once per call, like the rule registries.
+- A custom scorer that raises still scores 0.5 but now emits a `UserWarning` naming the scorer and error, once per scorer per call.
+- A tokenizer returning a mapping (a Hugging Face tokenizer object's `BatchEncoding`) counted its keys as tokens; it now raises `TypeError` pointing to `hf_tokenizer.tokenize`.
+- `preembed.compare.baseline_chunks` raises `ValueError` when one character exceeds a token `chunk_size`, like the pipeline, instead of emitting an oversized chunk.
+- CSV/TSV/JSON records starting with one or two backticks or tildes (`~10 dollars`) are no longer escaped with a backslash; only fence openers (three or more) are.
+- `PreembedTextSplitter` and `PreembedNodeParser` raise `TypeError` for a non-integer or boolean `chunk_size`/`chunk_overlap` at construction.
+- `chunk_size` above `sys.maxsize` raises `ValueError` instead of `PreembedError` (`chunk_text`, `chunk_spans`, `Pipeline`), and `Pipeline.stream(batch_size=...)` rejects non-integers and booleans with `TypeError`.
+- `dedupe_chunks` has type annotations, with overloads returning `list[str]` or `DedupeResult` depending on `return_stats`.
 
 ### Performance
 - Faster and leaner than 0.4.0: `Pipeline.run`, `Pipeline.stream`, cleaning, chunking and dedupe all got faster. `run()`, `clean_text`, `chunk_text` and `dedupe_chunks` give identical output; `stream()` output changes because it now dedupes across batches (25,978 instead of 27,312 chunks on the 100 MiB synthetic corpus), so re-index streamed corpora. `run()` peak memory fell by about two thirds on that corpus. End to end, `Pipeline.run` is faster than a minimal BeautifulSoup + LangChain + exact-dedupe recipe. Before and after numbers for each are in [`benchmarks/README.md`, "Changes since 0.4.0"](benchmarks/README.md#changes-since-040).

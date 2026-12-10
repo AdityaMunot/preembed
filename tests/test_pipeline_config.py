@@ -11,6 +11,7 @@ from preembed import (
     clear_scorers,
     register_cleaner,
     register_score_rule,
+    chunk_text,
     register_scorer,
 )
 from preembed.cli import main
@@ -281,6 +282,19 @@ def test_cli_check_scores_even_when_config_disables_scoring(tmp_path, capsys):
 def test_from_config_rejects_wrong_primitive_types(config, message):
     with pytest.raises(TypeError, match=message):
         Pipeline.from_config(config)
+
+
+def test_chunk_size_too_large_for_the_native_core_is_a_value_error():
+    with pytest.raises(ValueError, match="chunk_size must be at most"):
+        chunk_text("a b", 2**70, 0)
+    with pytest.raises(ValueError, match="chunk_size must be at most"):
+        Pipeline(chunk_size=2**70).run("a b")
+
+
+@pytest.mark.parametrize("batch_size", [True, 2.0, "2"])
+def test_stream_rejects_non_integer_batch_size(batch_size):
+    with pytest.raises(TypeError, match="batch_size must be an integer"):
+        next(Pipeline().stream("a b", batch_size=batch_size))
 
 
 def test_cli_reports_malformed_yaml_config(tmp_path, capsys):

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import html
+import sys
+import warnings
 from bisect import bisect_left, bisect_right
 from itertools import accumulate
 import re
 import unicodedata
 from dataclasses import asdict
-from typing import Any
-from collections.abc import Callable, Iterable
+from typing import Any, Literal, overload
+from collections.abc import Callable, Iterable, Mapping
 
 from . import preembed_core as _core
 from .types import Chunk, DedupeResult, ScoreConfig, Scorer, Tokenizer
@@ -97,7 +99,8 @@ def clear_score_rules() -> None:
 
 # --- Custom scorers (Python functions) ---
 
-_custom_scorers: list[tuple[str, float, Callable[[str], float]]] = []
+# One immutable snapshot, replaced whole on register/clear like the rule registries.
+_custom_scorers: tuple[tuple[str, float, Callable[[str], float]], ...] = ()
 
 
 def register_scorer(name: str, *, weight: float = 0.1) -> Callable[[Scorer], Scorer]:
@@ -114,9 +117,10 @@ def register_scorer(name: str, *, weight: float = 0.1) -> Callable[[Scorer], Sco
         raise ValueError("weight must be between 0 (exclusive) and 1 (inclusive)")
 
     def decorator(fn: Scorer) -> Scorer:
+        global _custom_scorers
         if not callable(fn):
             raise TypeError("scorer must be callable")
-        _custom_scorers.append((name, weight, fn))
+        _custom_scorers = (*_custom_scorers, (name, weight, fn))
         return fn
 
     return decorator
@@ -124,7 +128,8 @@ def register_scorer(name: str, *, weight: float = 0.1) -> Callable[[Scorer], Sco
 
 def clear_scorers() -> None:
     """Remove all registered custom scorers."""
-    _custom_scorers.clear()
+    global _custom_scorers
+    _custom_scorers = ()
 
 
 def _active_registrations(*, clean: bool, score: bool) -> list[str]:
@@ -255,10 +260,17 @@ def _validate_chunk_config(text: str, chunk_size: int, overlap: int) -> None:
             raise TypeError(f"{name} must be an integer.")
     if chunk_size <= 0:
         raise ValueError("chunk_size must be greater than 0.")
+    _validate_chunk_size_limit(chunk_size)
     if overlap < 0:
         raise ValueError("overlap must be greater than or equal to 0.")
     if overlap >= chunk_size:
         raise ValueError("overlap must be smaller than chunk_size.")
+
+
+def _validate_chunk_size_limit(chunk_size: int) -> None:
+    # The native core takes sizes as machine-sized unsigned integers.
+    if chunk_size > sys.maxsize:
+        raise ValueError(f"chunk_size must be at most {sys.maxsize}.")
 
 
 # --- Token-mode chunking (Python, uses caller's tokenizer) ---
@@ -770,8 +782,17 @@ def _split_oversized_word(
 
 
 def _token_count(text: str, tokenizer: Tokenizer) -> int:
+    tokens = tokenizer(text)
+    # A Hugging Face tokenizer object returns a BatchEncoding mapping, whose length is
+    # its number of keys, not tokens.
+    if isinstance(tokens, Mapping):
+        raise TypeError(
+            "tokenizer returned a mapping, not a sequence of tokens; for a Hugging "
+            "Face tokenizer pass hf_tokenizer.tokenize or "
+            "lambda s: hf_tokenizer.encode(s, add_special_tokens=False)."
+        )
     try:
-        return len(list(tokenizer(text)))
+        return len(list(tokens))
     except TypeError as error:
         raise TypeError("tokenizer must return an iterable of tokens.") from error
 
@@ -779,15 +800,51 @@ def _token_count(text: str, tokenizer: Tokenizer) -> int:
 # --- Dedupe ---
 
 
+@overload
 def dedupe_chunks(
-    chunks,
+    chunks: Iterable[str],
+    *,
+    return_stats: Literal[False] = False,
+    near_duplicate_threshold: float = 0.9,
+    exact: bool = True,
+    normalized: bool = True,
+    near_duplicates: bool = True,
+) -> list[str]: ...
+
+
+@overload
+def dedupe_chunks(
+    chunks: Iterable[str],
+    *,
+    return_stats: Literal[True],
+    near_duplicate_threshold: float = 0.9,
+    exact: bool = True,
+    normalized: bool = True,
+    near_duplicates: bool = True,
+) -> DedupeResult: ...
+
+
+@overload
+def dedupe_chunks(
+    chunks: Iterable[str],
+    *,
+    return_stats: bool,
+    near_duplicate_threshold: float = 0.9,
+    exact: bool = True,
+    normalized: bool = True,
+    near_duplicates: bool = True,
+) -> list[str] | DedupeResult: ...
+
+
+def dedupe_chunks(
+    chunks: Iterable[str],
     *,
     return_stats: bool = False,
     near_duplicate_threshold: float = 0.9,
     exact: bool = True,
     normalized: bool = True,
     near_duplicates: bool = True,
-):
+) -> list[str] | DedupeResult:
     """Remove duplicate and near-duplicate chunks."""
     chunk_texts = _validate_chunk_iterable(chunks, "dedupe_chunks")
     _validate_threshold(near_duplicate_threshold)
@@ -893,8 +950,9 @@ def _score(
     if tokenizer is not None:
         for chunk in scored:
             chunk.tokens = _token_count(chunk.text, tokenizer)
-    if _custom_scorers:
-        _blend_custom_scorers(scored)
+    scorers = _custom_scorers
+    if scorers:
+        _blend_custom_scorers(scored, scorers)
     score_rules = _score_rules
     if score_rules is not None and scored:
         patterns, rules = score_rules
@@ -903,19 +961,31 @@ def _score(
     return scored, words
 
 
-def _blend_custom_scorers(scored: list[Chunk]) -> None:
+def _blend_custom_scorers(
+    scored: list[Chunk],
+    scorers: tuple[tuple[str, float, Callable[[str], float]], ...],
+) -> None:
     # Weights above 1 in total are scaled down proportionally so each scorer keeps its share.
-    total_custom_weight = sum(weight for _, weight, _ in _custom_scorers)
+    total_custom_weight = sum(weight for _, weight, _ in scorers)
     scale = 1.0 / total_custom_weight if total_custom_weight > 1 else 1.0
     base_weight = max(0.0, 1.0 - total_custom_weight * scale)
+    failed: set[int] = set()
 
     for chunk in scored:
         custom_total = 0.0
-        for _, weight, fn in _custom_scorers:
+        for index, (name, weight, fn) in enumerate(scorers):
             try:
                 value = max(0.0, min(1.0, float(fn(chunk.text))))
-            except Exception:
+            except Exception as error:
                 value = 0.5  # neutral on error
+                if index not in failed:
+                    failed.add(index)
+                    warnings.warn(
+                        f"custom scorer {name!r} raised {type(error).__name__}: "
+                        f"{error}; its failing chunks score a neutral 0.5",
+                        UserWarning,
+                        stacklevel=2,
+                    )
             custom_total += weight * scale * value
         blended = base_weight * (chunk.score or 0.0) + custom_total
         chunk.score = round(max(0.0, min(1.0, blended)), 3)

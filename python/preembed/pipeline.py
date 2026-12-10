@@ -54,6 +54,7 @@ from .text import (
     _native_text_call,
     _score,
     _token_count,
+    _validate_chunk_size_limit,
     _validate_threshold,
     chunk_spans,
     clean_text,
@@ -464,6 +465,8 @@ class Pipeline:
         """stream(), adding the thread pool it creates, if any, to ``pools``."""
         if not isinstance(source, str):
             raise TypeError("Pipeline.stream() expects a path string")
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int):
+            raise TypeError("batch_size must be an integer")
         if batch_size <= 0:
             raise ValueError("batch_size must be greater than 0")
         self._validate_config()
@@ -956,6 +959,7 @@ class Pipeline:
         _validate_threshold(self.near_duplicate_threshold)
         if self.chunk_size <= 0:
             raise ValueError("chunk_size must be greater than 0")
+        _validate_chunk_size_limit(self.chunk_size)
         if self.overlap < 0:
             raise ValueError("overlap must be greater than or equal to 0")
         if self.overlap >= self.chunk_size:
@@ -1615,10 +1619,6 @@ def _whole_record_overlap(
                 )
         result.append((start, end))
     return result
-
-
-def _is_supported_text_file(path: Path) -> bool:
-    return path.suffix.lower() in DEFAULT_READERS
 
 
 def _frontmatter_text(values: dict[str, Any]) -> str:

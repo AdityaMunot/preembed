@@ -302,6 +302,24 @@ def test_fence_like_field_names_do_not_split_records(tmp_path, suffix, clean):
     assert all(meta.code_language is None for meta in result.chunk_metadata)
 
 
+@pytest.mark.parametrize(
+    ("value", "escaped"),
+    [
+        ("~10 dollars", False),
+        ("~~10 dollars", False),
+        ("~~~10 dollars", True),
+        ("`x` value", False),
+        ("``x`` value", False),
+        ("```x value", True),
+    ],
+)
+def test_only_fence_openers_in_record_lines_are_escaped(tmp_path, value, escaped):
+    path = tmp_path / "items.json"
+    path.write_text(json.dumps([value]), encoding="utf-8")
+
+    assert DEFAULT_READERS[".json"](path) == ("\\" + value if escaped else value)
+
+
 def test_record_overlap_keeps_original_span_when_no_trim_fits(tmp_path):
     data = [{"x": "a b"}, {"q": "c"}]
     (tmp_path / "items.json").write_text(json.dumps(data), encoding="utf-8")
