@@ -150,3 +150,9 @@
 
 /* Break inline code in tables at spaces only, not mid-identifier; narrow tables scroll. */
 .md-typeset table:not([class]) code { word-break: normal; }
+
+/* Keep the header logo visible next to the menu button on narrow screens. */
+@media screen and (max-width: 76.2344em) {
+  .md-header__button.md-logo { display: inline-block; margin-left: 0; }
+  .md-header__button[for="__drawer"] { order: -1; }
+}
