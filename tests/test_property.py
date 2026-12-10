@@ -360,3 +360,50 @@ def test_no_chunk_but_the_last_ends_with_a_heading(
         assert chunk in text
     for chunk in chunks[:-1]:
         assert not chunk.splitlines()[-1].startswith("#"), chunks
+
+
+class _StartSensitive:
+    """One token per character, plus 5 when the text starts with "q"."""
+
+    def __call__(self, text: str) -> list[str]:
+        return list(text) + (["!"] * 5 if text.startswith("q") else [])
+
+    def token_spans(self, text: str) -> list[tuple[int, int]]:
+        return [(i, i + 1) for i in range(len(text))]
+
+
+_SMALL_SECTIONS = st.lists(
+    st.tuples(
+        st.sampled_from(["# h", "# long h", "## z"]),
+        st.lists(
+            st.sampled_from(["q", "qq a", "aaaa", "bbbbbbbbb"]), min_size=1, max_size=3
+        ),
+    ),
+    min_size=1,
+    max_size=5,
+).map(
+    lambda sections: "\n\n".join(
+        "\n\n".join([heading, *blocks]) for heading, blocks in sections
+    )
+)
+
+
+@given(
+    text=_SMALL_SECTIONS,
+    chunk_size=st.integers(min_value=26, max_value=60),
+    overlap=st.integers(min_value=0, max_value=59),
+)
+@settings(max_examples=300)
+def test_token_overlap_with_start_sensitive_tokenizer(
+    text: str, chunk_size: int, overlap: int
+):
+    assume(overlap < chunk_size)
+    tokenizer = _StartSensitive()
+
+    chunks = chunk_text(text, chunk_size, overlap, mode="token", tokenizer=tokenizer)
+
+    for chunk in chunks:
+        assert chunk in text
+        assert len(tokenizer(chunk)) <= chunk_size
+    for chunk in chunks[:-1]:
+        assert not chunk.splitlines()[-1].startswith("#"), chunks

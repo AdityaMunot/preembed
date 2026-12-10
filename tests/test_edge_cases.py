@@ -297,6 +297,13 @@ def test_overlap_after_a_heading_respects_the_token_limit():
 
     assert chunks == ["aaaaaaaaaa\n\n# h\n\nq", "bbbbbbbbbbbb"]
 
+    # "q" fits overlap 6, but "q" plus the next section would exceed chunk_size.
+    source = "aaaa\n\n# long h\n\nq\n\n# z\n\nbbbbbbbbb"
+
+    chunks = chunk_text(source, 20, 6, mode="token", tokenizer=StartSensitive())
+
+    assert chunks == ["aaaa\n\n# long h\n\nq", "# z\n\nbbbbbbbbb"]
+
 
 @pytest.mark.parametrize(
     "text",
