@@ -264,6 +264,11 @@ class _DocumentRow:
     removed: int = 0
     warnings: int = 0
 
+    def add_score(self, score: float) -> None:
+        # One float at a time, in chunk order: sum() rounds differently on 3.12+.
+        self.score_total += score
+        self.scored += 1
+
     def mean(self) -> float | None:
         return self.score_total / self.scored if self.scored else None
 
@@ -431,8 +436,7 @@ def _save_html(result, path: str) -> None:
         chunk_warnings.update(warnings)
         if score is not None:
             score_bins[_score_bin(score)] += 1
-            row.score_total += score
-            row.scored += 1
+            row.add_score(score)
     for d in result.duplicates:
         _document_row(rows, d.removed.source_document).removed += 1
     html = _html_report(

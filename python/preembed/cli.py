@@ -13,7 +13,7 @@ import sys
 from array import array
 from bisect import bisect_left
 from collections import Counter
-from dataclasses import asdict, dataclass, field, fields, replace
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -707,104 +707,91 @@ def _stream_summary(
             chunk_index=chunk.chunk_index,
         )
 
-    logger = logging.getLogger("preembed")
-    totals = _FinishedTotals(logger.getEffectiveLevel())
-    previous_level = logger.level
-    logger.addFilter(totals)
-    logger.setLevel(min(totals.level, logging.INFO))
+    # Whole-stream totals, for a stream that yields nothing (no documents, or only
+    # documents without chunks).
+    totals = PipelineMetrics()
     streamed = False
-    try:
-        for batch in pipeline.stream(source, batch_size=_CHECK_BATCH_SIZE):
-            streamed = True
-            _add_metrics(metrics, batch.metrics)
-            warnings.extend(
-                w
-                for w in batch.warnings
-                if w != "all_chunks_duplicate"
-                and not w.startswith("skipped_failed_documents:")
-            )
-            failures.extend(batch.errors)
-            superseded.update(batch.superseded)
-            kinds.update(d.kind for d in batch.duplicates)
-            duplicate_count += len(batch.duplicates)
-            near = heapq.nsmallest(
-                _NEAR_DUPLICATE_COUNT,
-                near + [d for d in batch.duplicates if d.kind == "near_duplicate"],
-                key=lambda d: (d.similarity, d.removed.source_document),
-            )
-            chunks = batch.scored_chunks
-            worst = heapq.nsmallest(_WORST_CHUNK_COUNT, worst + chunks, key=_worst_key)
-            # The scorer's str.split() word counts, which the batch averages exactly.
-            words += round(batch.stats.average_chunk_size * batch.stats.total_chunks)
+    for batch in pipeline._totaled_stream(source, _CHECK_BATCH_SIZE, None, totals):
+        streamed = True
+        _add_metrics(metrics, batch.metrics)
+        warnings.extend(
+            w
+            for w in batch.warnings
+            if w != "all_chunks_duplicate"
+            and not w.startswith("skipped_failed_documents:")
+        )
+        failures.extend(batch.errors)
+        superseded.update(batch.superseded)
+        kinds.update(d.kind for d in batch.duplicates)
+        duplicate_count += len(batch.duplicates)
+        near = heapq.nsmallest(
+            _NEAR_DUPLICATE_COUNT,
+            near + [d for d in batch.duplicates if d.kind == "near_duplicate"],
+            key=lambda d: (d.similarity, d.removed.source_document),
+        )
+        chunks = batch.scored_chunks
+        worst = heapq.nsmallest(_WORST_CHUNK_COUNT, worst + chunks, key=_worst_key)
+        # The scorer's str.split() word counts, which the batch averages exactly.
+        words += round(batch.stats.average_chunk_size * batch.stats.total_chunks)
+        if html is not None:
+            html.remove(batch.duplicates)
+        matches = None if repeats is None else repeats.add([c.text for c in chunks])
+        first_copies: list[tuple[int, Chunk]] = []
+        for position, chunk in enumerate(chunks):
+            chunk_count += 1
+            sizes[len(chunk.text)] += 1
             if html is not None:
-                html.remove(batch.duplicates)
-            matches = None if repeats is None else repeats.add([c.text for c in chunks])
-            first_copies: list[tuple[int, Chunk]] = []
-            for position, chunk in enumerate(chunks):
-                chunk_count += 1
-                sizes[len(chunk.text)] += 1
-                if html is not None:
-                    html.add(chunk)
-                count(chunk, 1)
-                flagged = "duplicate_likelihood" in chunk.warnings
-                match = None if matches is None else matches[position]
-                if match is not None:
-                    earlier = pending.pop(match[0], None)
-                    if earlier is not None:
-                        rescore(*earlier)
-                    continue
-                empty = (
-                    not wordless_settled
-                    and not _WORD_CHARACTER.search(chunk.text)
-                    and (
-                        (flagged and repeats is None)
-                        or _normalizes_to_empty(pipeline, chunk.text)
-                    )
+                html.add(chunk)
+            count(chunk, 1)
+            flagged = "duplicate_likelihood" in chunk.warnings
+            match = None if matches is None else matches[position]
+            if match is not None:
+                earlier = pending.pop(match[0], None)
+                if earlier is not None:
+                    rescore(*earlier)
+                continue
+            empty = (
+                not wordless_settled
+                and not _WORD_CHARACTER.search(chunk.text)
+                and (
+                    (flagged and repeats is None)
+                    or _normalizes_to_empty(pipeline, chunk.text)
                 )
-                if empty:
-                    if wordless is not None:
-                        # A later batch repeats it: score it as run() does.
-                        fixed = score_chunks(
-                            [wordless.text, wordless.text],
-                            tokenizer=pipeline.tokenizer,
-                            config=pipeline.score_config,
-                        )[0]
-                        rescore(wordless, light(wordless, fixed, wordless.text))
-                        wordless, wordless_settled = None, True
-                    elif flagged:
-                        wordless_settled = True
-                    else:
-                        wordless = chunk
-                elif matches is not None and not flagged:
-                    first_copies.append((ids, chunk))
-                if matches is not None:
-                    ids += 1
-            if first_copies:
-                # How run() scores each first copy if a later batch repeats it.
-                texts = [chunk.text for _, chunk in first_copies]
-                repeated = score_chunks(
-                    texts + texts,
-                    tokenizer=pipeline.tokenizer,
-                    config=pipeline.score_config,
+            )
+            if empty:
+                if wordless is not None:
+                    # A later batch repeats it: score it as run() does.
+                    fixed = score_chunks(
+                        [wordless.text, wordless.text],
+                        tokenizer=pipeline.tokenizer,
+                        config=pipeline.score_config,
+                    )[0]
+                    rescore(wordless, light(wordless, fixed, wordless.text))
+                    wordless, wordless_settled = None, True
+                elif flagged:
+                    wordless_settled = True
+                else:
+                    wordless = chunk
+            elif matches is not None and not flagged:
+                first_copies.append((ids, chunk))
+            if matches is not None:
+                ids += 1
+        if first_copies:
+            # How run() scores each first copy if a later batch repeats it.
+            texts = [chunk.text for _, chunk in first_copies]
+            repeated = score_chunks(
+                texts + texts,
+                tokenizer=pipeline.tokenizer,
+                config=pipeline.score_config,
+            )
+            for (chunk_id, chunk), fixed in zip(first_copies, repeated):
+                preview = _preview(chunk.text)
+                pending[chunk_id] = (
+                    light(chunk, chunk, preview),
+                    light(chunk, fixed, preview),
                 )
-                for (chunk_id, chunk), fixed in zip(first_copies, repeated):
-                    preview = _preview(chunk.text)
-                    pending[chunk_id] = (
-                        light(chunk, chunk, preview),
-                        light(chunk, fixed, preview),
-                    )
-    finally:
-        logger.removeFilter(totals)
-        logger.setLevel(previous_level)
     if not streamed:
-        # A stream that yields nothing (no documents, or only documents without
-        # chunks) yields no totals; it logs them as it ends.
-        if totals.metrics is None:
-            result = pipeline.run(source)
-            if html_report is not None:
-                result.save_report(html_report)
-            return _summarize(result, min_score=min_score)
-        metrics = totals.metrics
+        metrics = totals
     failures.sort(key=lambda failure: _input_order(failure.name))
     if failures:
         warnings.append(_failed_warning(failures))
@@ -865,30 +852,6 @@ def _stream_summary(
         "worst_chunks": [_chunk_summary(chunk) for chunk in worst],
         "metrics": asdict(metrics),
     }
-
-
-class _FinishedTotals(logging.Filter):
-    """Keeps the totals a stream logs as it ends; passes only records at ``level``+.
-
-    The preembed logger is lowered to INFO while it is attached so the totals are
-    logged; records the logger would have dropped before are dropped here instead.
-    """
-
-    def __init__(self, level: int) -> None:
-        super().__init__()
-        self.level = level
-        self.metrics: PipelineMetrics | None = None
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        if getattr(record, "event", None) == "pipeline_finished":
-            self.metrics = PipelineMetrics(
-                **{
-                    f.name: getattr(record, f.name)
-                    for f in fields(PipelineMetrics)
-                    if hasattr(record, f.name)
-                }
-            )
-        return record.levelno >= self.level
 
 
 @dataclass(slots=True)
@@ -975,14 +938,12 @@ class _HtmlTally:
         superseded: int,
     ) -> None:
         rows = {
-            name: report._DocumentRow(
-                kept=row.kept,
-                score_total=sum(row.scores),
-                scored=len(row.scores),
-                warnings=row.warnings,
-            )
+            name: report._DocumentRow(kept=row.kept, warnings=row.warnings)
             for name, row in self.documents.items()
         }
+        for name, row in self.documents.items():
+            for score in row.scores:
+                rows[name].add_score(score)
         for name, removed in self.removed.items():
             rows.setdefault(name, report._DocumentRow()).removed = removed
         shown = sorted(self.details.values(), key=lambda item: item[0])

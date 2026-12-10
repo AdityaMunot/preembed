@@ -295,8 +295,8 @@ def test_check_refuses_unwritable_report_folder_before_processing(
 
     from preembed import Pipeline
 
-    if os.geteuid() == 0:
-        pytest.skip("root can write anywhere")
+    if os.name != "posix" or os.geteuid() == 0:
+        pytest.skip("needs POSIX permissions that bind the user")
     doc = tmp_path / "doc.md"
     doc.write_text(PROSE, encoding="utf-8")
     locked = tmp_path / "locked"
@@ -310,6 +310,46 @@ def test_check_refuses_unwritable_report_folder_before_processing(
 
     assert code == 2
     assert "cannot write" in capsys.readouterr().err
+
+
+def test_streamed_html_ranks_documents_like_save_report(tmp_path):
+    from collections import Counter
+
+    import preembed.cli as cli
+    from preembed import Chunk, PipelineMetrics, PipelineResult, PipelineStats
+
+    # Equal mean scores, but ten 0.1s added one by one fall just below 0.1, which
+    # sum() on Python 3.12+ would not: both reports must rank b.md the same way.
+    chunks = [Chunk("a", tokens=1, score=0.1, source_document="a.md", chunk_index=0)]
+    chunks += [
+        Chunk("b", tokens=1, score=0.1, source_document="b.md", chunk_index=i)
+        for i in range(10)
+    ]
+    stats = PipelineStats(2, len(chunks), 1.0, 0.0, len(chunks))
+    PipelineResult(
+        chunks=[c.text for c in chunks],
+        scored_chunks=chunks,
+        stats=stats,
+        chunk_metadata=[],
+        warnings=[],
+        metrics=PipelineMetrics(),
+    ).save_report(str(tmp_path / "full.html"))
+    tally = cli._HtmlTally()
+    for chunk in chunks:
+        tally.add(chunk)
+        tally.count(chunk, 1)
+    tally.write(
+        str(tmp_path / "streamed.html"),
+        stats=stats,
+        metrics=PipelineMetrics(),
+        warnings=[],
+        chunk_warnings=set(),
+        duplicates=Counter(),
+        superseded=0,
+    )
+
+    full = (tmp_path / "full.html").read_text(encoding="utf-8")
+    assert (tmp_path / "streamed.html").read_text(encoding="utf-8") == full
 
 
 def test_check_refuses_report_over_the_input_file(tmp_path, capsys):
@@ -360,9 +400,12 @@ def test_check_reuses_the_batch_word_counts(tmp_path, capsys, monkeypatch):
     assert json.loads(capsys.readouterr().out)["average_chunk_size"] == 7.0
 
 
+@pytest.mark.parametrize("logging_disabled", [False, True])
 def test_check_reads_documents_once_when_none_has_chunks(
-    tmp_path, capsys, monkeypatch, caplog
+    tmp_path, capsys, monkeypatch, caplog, logging_disabled
 ):
+    import logging
+
     import preembed.pipeline as pipeline_module
 
     corpus = tmp_path / "empty"
@@ -378,14 +421,18 @@ def test_check_reads_documents_once_when_none_has_chunks(
 
     monkeypatch.setattr(pipeline_module, "_read_file", counting_read)
 
-    assert main(["check", str(corpus), "--format", "json"]) == 1
+    # The totals must not depend on log records being created.
+    logging.disable(logging.INFO if logging_disabled else logging.NOTSET)
+    try:
+        assert main(["check", str(corpus), "--format", "json"]) == 1
+    finally:
+        logging.disable(logging.NOTSET)
 
     summary = json.loads(capsys.readouterr().out)
     assert summary["documents"] == 10
     assert summary["metrics"]["input_documents"] == 10
     assert summary["metrics"]["wall_seconds"] > 0
     assert len(reads) == 10
-    # The stream logs its totals for check to read; no record reaches a handler.
     assert not [r for r in caplog.records if r.name == "preembed"]
 
 
