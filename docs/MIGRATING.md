@@ -106,4 +106,6 @@ No code changes are needed.
         print(error.name, error.message)
     ```
 
+- `preembed check --report PATH` and `preembed export -o PATH` exit with code 2 when PATH is the input file (under any name, such as a hardlink) or a file inside the SOURCE folder with a suffix preembed reads (`.md`, `.json`, `.html`, ...), which later runs would ingest. Write reports outside SOURCE, or into a hidden folder such as `SOURCE/.reports/`; `export` may still write `.jsonl` inside SOURCE.
+
 - Also new, with defaults that keep 0.4 behavior: `ScoreConfig` (with `code()`, `legal()`, `medical()` presets and `--score-preset`), `Chunk.code_language` and `ChunkMetadata.code_language`, `Pipeline(readers=...)`, `chunk_mode="semantic"`, `max_workers`, `arun()` / `astream()`, and config files (`to_config()`, `from_config()`, `--config`).

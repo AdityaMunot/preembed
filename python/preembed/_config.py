@@ -14,6 +14,8 @@ VERSION_KEY = "preembed_version"
 _JSON_SUFFIXES = (".json",)
 _YAML_SUFFIXES = (".yaml", ".yml")
 _TOML_SUFFIXES = (".toml",)
+# Config keys that may name a function; their FILE.py paths are relative to the file.
+_FUNCTION_KEYS = ("keep", "group")
 
 
 def load_function(spec: str, option: str, choices: str = "") -> Callable[..., Any]:
@@ -50,7 +52,11 @@ def load_function(spec: str, option: str, choices: str = "") -> Callable[..., An
 
 
 def read_config(path: Path) -> dict[str, Any]:
-    """Parse a config file, choosing the format by suffix."""
+    """Parse a config file, choosing the format by suffix.
+
+    A relative ``FILE.py`` in ``keep`` or ``group`` is resolved against the config
+    file's folder, not the current directory.
+    """
     suffix = path.suffix.lower()
     if suffix in _JSON_SUFFIXES:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -73,7 +79,18 @@ def read_config(path: Path) -> dict[str, Any]:
         raise ValueError(_suffix_message(path, (".json", ".yaml", ".yml", ".toml")))
     if not isinstance(data, dict):
         raise ValueError(f"pipeline config {path} must contain a mapping at the top")
+    for key in _FUNCTION_KEYS:
+        if isinstance(data.get(key), str):
+            data[key] = _relative_to(path.parent, data[key])
     return data
+
+
+def _relative_to(folder: Path, spec: str) -> str:
+    """A relative ``FILE.py:FUNCTION`` as a path from ``folder``; others unchanged."""
+    target, sep, name = spec.rpartition(":")
+    if not sep or not target.endswith(".py") or Path(target).is_absolute():
+        return spec
+    return f"{folder / target}:{name}"
 
 
 def write_config(path: Path, config: dict[str, Any]) -> None:
