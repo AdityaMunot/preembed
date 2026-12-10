@@ -75,7 +75,7 @@ jobs:
       - name: Smoke test wheel
         if: matrix.target == 'x86_64'
         run: |
-          python -m pip install --no-index --find-links dist preembed
+          python -m pip install --pre --no-index --find-links dist preembed
           python -c "$WHEEL_SMOKE"
           preembed --version
 
@@ -124,7 +124,7 @@ jobs:
         run: |
           for py in python3.10 python3.11 python3.12 python3.13 python3.14; do
             "$py" -m venv "smoke-$py"
-            "smoke-$py/bin/python" -m pip install -q --no-index --find-links dist preembed
+            "smoke-$py/bin/python" -m pip install -q --pre --no-index --find-links dist preembed
             "smoke-$py/bin/python" -c "$WHEEL_SMOKE"
             "smoke-$py/bin/python" -m preembed --version
           done
@@ -162,7 +162,7 @@ jobs:
       - name: Smoke test wheel
         shell: bash
         run: |
-          python -m pip install --no-index --find-links dist preembed
+          python -m pip install --pre --no-index --find-links dist preembed
           python -c "$WHEEL_SMOKE"
           preembed --version
 
