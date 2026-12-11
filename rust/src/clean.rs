@@ -1388,14 +1388,15 @@ mod tests {
 
     #[test]
     fn many_ampersands_in_a_class_are_linear() {
+        // Quadratic decoding takes about a minute on this input; linear takes well under a
+        // second. assert_fast's generous bound keeps the test stable on busy CI runners.
         let source = format!(
             "<pre><code class=\"language-python {}\">x</code></pre>",
-            "&".repeat(1_000_000)
+            "&".repeat(2_000_000)
         );
-        let start = std::time::Instant::now();
 
         assert!(clean_text_structured(&source).starts_with("```python"));
-        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        assert_fast(&source, clean_text_structured);
     }
 
     #[test]

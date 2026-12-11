@@ -901,7 +901,8 @@ mod tests {
         let chunks = semantic_chunks(&text, 2, 0, true);
 
         assert_eq!(chunks.len(), 2);
-        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        // Quadratic scanning takes minutes here; the bound is loose for busy CI runners.
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
     }
 
     #[test]
