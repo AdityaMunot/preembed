@@ -35,11 +35,11 @@ Without `preserve_structure`, all whitespace collapses to single spaces. `Pipeli
 from preembed import clean_text, clear_cleaners, register_cleaner
 
 register_cleaner(r"Page \d+ of \d+")
-clean_text("Intro text. Page 3 of 9 More text.")  # 'Intro text.  More text.'
+clean_text("Intro text. Page 3 of 9 More text.")  # 'Intro text. More text.'
 clear_cleaners()
 ```
 
-Rules run after the built-in cleaning has normalized whitespace, so removing text from between two spaces leaves both, as in the example above. Include the surrounding whitespace in the pattern to avoid that: `register_cleaner(r" ?Page \d+ of \d+")` gives `'Intro text. More text.'`.
+Rules run after the built-in cleaning. When a rule changes the text, whitespace is normalized again the same way, so removing text does not leave doubled or trailing spaces, and paragraph breaks are kept with `preserve_structure=True`.
 
 Rules are process-wide: they apply to every `Pipeline` in the process, are not saved by `to_config()`, and `clear_cleaners()` removes them all.
 

@@ -194,3 +194,22 @@ jobs:
       - name: Run Rust tests
         working-directory: rust
         run: cargo test
+
+  rust-msrv:
+    name: Rust MSRV (1.85)
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      # rust-version in rust/Cargo.toml. Only the library is built: dev-dependencies such
+      # as proptest may need a newer compiler for the test suite.
+      - uses: dtolnay/rust-toolchain@1.85
+
+      - name: Build the library with the minimum supported Rust
+        working-directory: rust
+        run: cargo build --locked --lib

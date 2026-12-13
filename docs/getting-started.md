@@ -10,7 +10,7 @@ description: Install preembed and run your first check and export from the comma
 pip install preembed
 ```
 
-Wheels are published for CPython 3.10 to 3.14 on Linux, macOS, and Windows. Optional extras:
+Wheels are published for CPython 3.10 to 3.14 on Linux (glibc and musl, such as Alpine, on x86_64 and aarch64), macOS, and Windows x64. Optional extras:
 
 | Extra | Adds |
 |---|---|

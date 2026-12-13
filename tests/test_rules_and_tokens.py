@@ -45,8 +45,16 @@ def test_register_cleaner_applies_rules_in_order_with_groups():
     register_cleaner(r"Page \d+ of \d+")
     register_cleaner(r"(\w+)@example\.com", "$1@redacted")
 
-    assert clean_text("<p>Page 2 of 9 mail bob@example.com</p>") == (
-        " mail bob@redacted"
+    assert clean_text("<p>Page 2 of 9 mail bob@example.com</p>") == "mail bob@redacted"
+
+
+def test_whitespace_left_by_a_cleaning_rule_is_normalized():
+    register_cleaner(r"Page \d+ of \d+")
+
+    assert clean_text("Intro text. Page 3 of 9 More text.") == "Intro text. More text."
+    assert (
+        clean_text("# T\n\nIntro. Page 3 of 9\n\nNext.", preserve_structure=True)
+        == "# T\n\nIntro.\n\nNext."
     )
 
 
@@ -56,7 +64,7 @@ def test_register_cleaner_rejects_invalid_pattern_and_keeps_existing_rules():
     with pytest.raises(ValueError, match="invalid regex"):
         register_cleaner("(")
 
-    assert clean_text("foo bar") == " bar"
+    assert clean_text("foo bar") == "bar"
 
 
 def test_clear_cleaners_restores_default_cleaning():

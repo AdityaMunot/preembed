@@ -1,7 +1,7 @@
 name: Wheels
 
-# Weekly check that wheels still build on every platform. Release wheels are built once,
-# by publish.yml, when a GitHub release is published.
+# Weekly check that wheels still build on every platform, with the same build profile as
+# releases. Release wheels are built once, by publish.yml, when a GitHub release is published.
 on:
   workflow_dispatch:
   schedule:
@@ -12,6 +12,7 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  WHEEL_SMOKE: 'import preembed; assert "Hello" in preembed.clean_text("<p>Hello</p>"); print("preembed", preembed.__version__)'
 
 jobs:
   build-linux-wheels:
@@ -35,12 +36,50 @@ jobs:
         with:
           target: ${{ matrix.target }}
           command: build
-          args: --release --out dist -i python${{ matrix.python-version }}
+          args: --profile dist --out dist -i python${{ matrix.python-version }}
           manylinux: auto
 
       - uses: actions/upload-artifact@v7
         with:
           name: wheels-linux-${{ matrix.target }}-py${{ matrix.python-version }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  build-musllinux-wheels:
+    name: Build musllinux ${{ matrix.target }} wheels (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        target: [x86_64, aarch64]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          command: build
+          args: --profile dist --out dist -i python${{ matrix.python-version }}
+          manylinux: musllinux_1_2
+
+      # Install and import the x86_64 wheel on Alpine (musl); aarch64 is cross-compiled.
+      - name: Smoke test wheel on Alpine
+        if: matrix.target == 'x86_64'
+        run: |
+          docker run --rm -v "$PWD/dist:/dist:ro" -e WHEEL_SMOKE \
+            python:${{ matrix.python-version }}-alpine sh -c \
+            'pip install -q --pre --no-index --find-links /dist preembed && python -c "$WHEEL_SMOKE" && preembed --version'
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-musllinux-${{ matrix.target }}-py${{ matrix.python-version }}
           path: dist/*.whl
           if-no-files-found: error
 
@@ -74,7 +113,7 @@ jobs:
         with:
           target: ${{ matrix.target }}
           command: build
-          args: --release --out dist -i python3.10 python3.11 python3.12 python3.13 python3.14
+          args: --profile dist --out dist -i python3.10 python3.11 python3.12 python3.13 python3.14
 
       - uses: actions/upload-artifact@v7
         with:
@@ -103,7 +142,7 @@ jobs:
         uses: PyO3/maturin-action@v1
         with:
           command: build
-          args: --release --out dist
+          args: --profile dist --out dist
 
       - uses: actions/upload-artifact@v7
         with:
