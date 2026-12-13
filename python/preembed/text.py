@@ -161,17 +161,18 @@ def clean_text(text: str, *, preserve_structure: bool = False) -> str:
     )
     # Decode entities only after tags are stripped so escaped markup survives as text.
     unescaped = _unescape_if_needed(result)
+    renormalize = (
+        _core.normalize_structure if preserve_structure else _core.normalize_whitespace
+    )
     if unescaped != result:
-        renormalize = (
-            _core.normalize_structure
-            if preserve_structure
-            else _core.normalize_whitespace
-        )
         result = renormalize(unicodedata.normalize("NFKC", unescaped))
 
     rule_set = _clean_rule_set
     if rule_set is not None:
-        result = rule_set.apply(result)
+        ruled = rule_set.apply(result)
+        # Removing text can leave doubled or edge whitespace; tidy it like built-in cleaning.
+        if ruled is not result:
+            result = renormalize(ruled)
 
     return result
 

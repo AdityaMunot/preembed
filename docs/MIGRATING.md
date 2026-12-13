@@ -92,6 +92,7 @@ No code changes are needed.
 - **`keep="newest"` / `"oldest"` prefer frontmatter dates** (`updated`, `lastmod`, `last_modified`, `date`) over file modification time, so the copy kept can change. Ranking reads the whole frontmatter block, up to 1 MiB (a longer one is ignored with a `UserWarning`).
 - **Headings start the chunk that holds their body.** With `preserve_headings=True` (the default), a heading is no longer the last line of a chunk whose section continues in the next one; it moves to the next chunk, in every chunk mode. Chunk boundaries change for documents with headings. `preserve_headings=False` does not keep headings with their body.
 - **HTML code blocks keep their language.** `<pre><code class="language-xxx">` (or `lang-xxx`) is cleaned to a ```` ```xxx ```` fence instead of a bare one, so chunk text changes and `code_language` is set for those blocks.
+- **Custom cleaning rules no longer leave extra whitespace.** After `register_cleaner` rules change the text, whitespace is normalized again (doubled spaces collapse, leading and trailing spaces are trimmed, paragraph breaks are kept with `preserve_structure=True`). Chunk text changes only if you registered rules.
 - The HTML report is a standalone dashboard and lists at most 200 chunks; JSON and Markdown reports are unchanged.
 
 ### New options and behavior to know
