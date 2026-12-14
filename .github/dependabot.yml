@@ -5,6 +5,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # rust-toolchain is pinned to the minimum supported Rust (rust-version) in the
+    # MSRV job; its @stable and @nightly refs are branches and never updated.
+    ignore:
+      - dependency-name: dtolnay/rust-toolchain
     groups:
       actions:
         patterns: ["*"]
