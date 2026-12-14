@@ -657,10 +657,13 @@ fn reference(text: &str) -> Option<(usize, bool)> {
         if length == 0 {
             return None;
         }
-        let space = u32::from_str_radix(&digits[..length.min(8)], radix)
-            .ok()
-            .and_then(char::from_u32)
-            .is_some_and(char::is_whitespace);
+        // Leading zeros do not change the value; longer values are out of range.
+        let value = digits[..length].trim_start_matches('0');
+        let space = value.len() <= 8
+            && u32::from_str_radix(if value.is_empty() { "0" } else { value }, radix)
+                .ok()
+                .and_then(char::from_u32)
+                .is_some_and(char::is_whitespace);
         let semicolon = usize::from(digits[length..].starts_with(';'));
         return Some((1 + prefix + length + semicolon, space));
     }
@@ -1773,6 +1776,10 @@ mod tests {
             format!(
                 "{story}<p>{}</p>",
                 "&hairsp;&ThickSpace;&nbsp &#xA0".repeat(100)
+            ),
+            format!(
+                "{story}<p>{}</p>",
+                "&#000000000160;&#x00000000A0;".repeat(100)
             ),
             // A quoted `>` does not end a tag.
             format!("{story}<span title=\"a > {}\"></span>", "b".repeat(200)),
