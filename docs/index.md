@@ -137,8 +137,5 @@ preembed is a Python library and CLI with a Rust core. It sits between your raw 
 
 </div>
 
-!!! note "Docs track `main`"
-    This site is built from the `main` branch. Features listed under *Unreleased* in the [changelog](https://github.com/AdityaMunot/preembed/blob/main/CHANGELOG.md) are not yet on PyPI; install from source (`pip install git+https://github.com/AdityaMunot/preembed`, which needs a Rust toolchain) to use them early.
-
 !!! warning "Pre-1.0"
     A minor release can change chunk boundaries and cleaning output. Pin an exact version in production and read [Migrating](MIGRATING.md) before upgrading.
