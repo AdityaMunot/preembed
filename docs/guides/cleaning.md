@@ -11,7 +11,7 @@ description: How preembed strips HTML boilerplate, reduces frontmatter, and norm
 - drops elements whose class, id, `aria-label`, or role mark them as page chrome such as cookie banners, newsletters, share or related links, ads, or sidebars, and `<aside>` elements unless they are notes or warnings (see [Boilerplate elements](#boilerplate-elements));
 - keeps text that only looks like a tag (`a<b`, `List<T>`) and markdown code;
 - decodes HTML entities after tags are stripped, so `&lt;div&gt;` survives as text;
-- normalizes whitespace and Unicode (NFKC), keeping code indentation and paragraph boundaries.
+- normalizes whitespace and Unicode (NFKC, applied after tags are removed, so full-width `＜` and `＞` stay text), keeping code indentation and paragraph boundaries.
 
 ## `clean_text`
 
@@ -51,7 +51,7 @@ An HTML element is dropped as boilerplate when its `class`, `id`, or `aria-label
 
 or when its `role` is `navigation`, `banner`, `contentinfo`, `search`, `dialog`, or `alertdialog`. Attribute values are compared in lowercase. An `<aside>` is dropped unless one of these tokens marks it as a callout: `note`, `notice`, `tip`, `tips`, `hint`, `info`, `important`, `warning`, `caution`, `danger`, `alert`, `callout`, `admonition`, `example`. `<html>`, `<body>`, `<main>`, and `<article>` are never dropped for their attributes.
 
-An element matched only by its attributes is dropped only when it spans at most half of the document's length in UTF-8 bytes, markup included. This compares raw bytes, not visible text, so on pages with multi-byte characters an element shorter than half the characters can still be kept. A page-level wrapper such as `<div class="has-sidebar">` around the whole article, or a banner on an otherwise almost empty page, is kept:
+An element matched only by its attributes is dropped only when it holds at most half of the page's visible text, and at most half of the visible text of the `<article>` or `<main>` element it is in. Visible text counts non-whitespace characters outside tags, comments, and always-dropped blocks such as `<script>`, so a large `<head>` full of scripts does not count. A layout wrapper whose class happens to contain a token, such as `<div class="Page-ad-margins">` or `<div class="content-with-sidebar-wrp">` around the whole article, or a banner on an otherwise almost empty page, is kept:
 
 ```python
 from preembed import clean_text

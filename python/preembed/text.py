@@ -156,16 +156,18 @@ def clean_text(text: str, *, preserve_structure: bool = False) -> str:
         raise TypeError("preserve_structure must be a boolean.")
 
     native = _core.clean_text_structured if preserve_structure else _core.clean_text
-    result = _native_text_call(
-        native, unicodedata.normalize("NFKC", text), context="clean_text"
-    )
-    # Decode entities only after tags are stripped so escaped markup survives as text.
-    unescaped = _unescape_if_needed(result)
+    result = _native_text_call(native, text, context="clean_text")
+    # Decode entities and apply NFKC only after tags are stripped: escaped markup survives
+    # as text, full-width brackets cannot form tags, and scripts and markup (most of a
+    # typical web page) are not normalized.
+    normalized = _unescape_if_needed(result)
+    if not normalized.isascii():
+        normalized = unicodedata.normalize("NFKC", normalized)
     renormalize = (
         _core.normalize_structure if preserve_structure else _core.normalize_whitespace
     )
-    if unescaped != result:
-        result = renormalize(unicodedata.normalize("NFKC", unescaped))
+    if normalized != result:
+        result = renormalize(normalized)
 
     rule_set = _clean_rule_set
     if rule_set is not None:
