@@ -17,7 +17,7 @@ preembed's public API is the names in `preembed.__all__`, the names in the `__al
 | `Pipeline` | stable | 0.1.0 | `run()`, `stream()`, and the `clean`, `chunk_size`, `overlap`, `dedupe`, `score`, `tokenizer` fields. The `keep`, `group`, `on_error`, `score_config`, `frontmatter`, `chunk_mode`, `readers`, `max_workers`, `near_duplicate_threshold`, and `near_duplicates` fields and the `to_config()`, `from_config()`, `save_config()`, `arun()`, and `astream()` methods are experimental. |
 | `PipelineResult` | stable | 0.1.0 | `duplicates`, `superseded`, `errors`, and `metrics` are experimental. |
 | `PipelineStats` | stable | 0.1.0 | |
-| `PipelineMetrics` | experimental | Unreleased | Per-stage timings and chunk size distribution. |
+| `PipelineMetrics` | experimental | 0.5.0 | Per-stage timings and chunk size distribution. |
 | `Chunk` | stable | 0.1.0 | `code_language` is experimental. |
 | `ChunkMetadata` | stable | 0.1.0 | `code_language` is experimental. |
 | `DedupeResult` | stable | 0.1.0 | |
@@ -38,8 +38,8 @@ preembed's public API is the names in `preembed.__all__`, the names in the `__al
 | `clear_score_rules` | stable | 0.2.0 | |
 | `DocumentInfo` | experimental | 0.4.0 | Passed to `keep` and `group` functions. |
 | `DuplicateInfo` | experimental | 0.4.0 | |
-| `DocumentError` | experimental | Unreleased | |
-| `ScoreConfig` | experimental | Unreleased | Field names and defaults may change. |
+| `DocumentError` | experimental | 0.5.0 | |
+| `ScoreConfig` | experimental | 0.5.0 | Field names and defaults may change. |
 
 ### Framework adapters
 
@@ -58,8 +58,8 @@ Import from `preembed.progress`; tqdm is only imported when you call it (`pip in
 
 | Name | Module | Status | Since |
 |---|---|---|---|
-| `tqdm_progress` | `preembed.progress` | experimental | Unreleased |
-| `TqdmProgress` | `preembed.progress` | experimental | Unreleased |
+| `tqdm_progress` | `preembed.progress` | experimental | 0.5.0 |
+| `TqdmProgress` | `preembed.progress` | experimental | 0.5.0 |
 
 ## Versioning and deprecation
 

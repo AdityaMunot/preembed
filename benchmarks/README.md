@@ -23,56 +23,56 @@ The report prints to stdout, and full results (every repeat, machine details, li
 
 **Method.** One process, one warmup, median of 5 runs (`--repeats 5`; the script defaults to 3). Chunkers all receive the same cleaned text and target 256 words with 32 overlap (LangChain's character splitter gets the equivalent character count); the token table uses tiktoken `cl100k_base`, with special-token text treated as plain text everywhere. Dedupe rows all receive the same preembed chunks. The quality table compares `Pipeline.run` with BeautifulSoup + LangChain + exact-set dedupe.
 
-Measured on a single arm64 machine with CPython 3.12.2 and preembed `main` after 0.4.0 (the 0.5.0 candidate), beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0, semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, and datasketch 2.0.0. All tables are from the current corpus (2,000 documents, 21.6 MB), measured 2026-12-10 on `main` at commit `240a820`, median of 5 runs.
+Measured on a single arm64 machine with CPython 3.12.2, preembed 0.5.0, beautifulsoup4 4.15.0, langchain-text-splitters 1.2.0, semchunk 4.1.1, chonkie 1.7.0, tiktoken 0.14.0, and datasketch 2.0.0. All tables are from the current corpus (2,000 documents, 21.6 MB), measured 2026-12-13 on the 0.5.0 release commit, median of 5 runs.
 
 ### Cleaning (21.6 MB, all documents)
 
 | implementation | median (s) | MB/s |
 |---|---:|---:|
-| preembed `clean_text` | 0.044 | 491 |
-| preembed `clean_text(preserve_structure=True)` | 0.047 | 463 |
-| stdlib regex (script/style + tags) | 0.283 | 76 |
-| BeautifulSoup (`html.parser`) `get_text` | 0.421 | 51 |
+| preembed `clean_text` | 0.043 | 500 |
+| preembed `clean_text(preserve_structure=True)` | 0.047 | 458 |
+| stdlib regex (script/style + tags) | 0.280 | 77 |
+| BeautifulSoup (`html.parser`) `get_text` | 0.431 | 50 |
 
 ### Chunking, word units (256 words, overlap 32)
 
 | implementation | unit | median (s) | MB/s | chunks | mean words | max words |
 |---|---|---:|---:|---:|---:|---:|
-| preembed `chunk_text` | 256 words | 0.030 | 681 | 12583 | 222 | 256 |
-| LangChain `RecursiveCharacterTextSplitter` | 2167 chars | 0.045 | 459 | 11757 | 220 | 315 |
+| preembed `chunk_text` | 256 words | 0.032 | 655 | 12597 | 222 | 256 |
+| LangChain `RecursiveCharacterTextSplitter` | 2167 chars | 0.045 | 458 | 11757 | 220 | 315 |
 | semchunk (word counter) | 256 words | 0.493 | 42 | 16435 | 169 | 249 |
-| chonkie `TokenChunker(word)` | 256 words | 0.285 | 73 | 11115 | 248 | 294 |
-| chonkie `RecursiveChunker(word)`, no overlap | 256 words | 0.141 | 147 | 11401 | 215 | 259 |
+| chonkie `TokenChunker(word)` | 256 words | 0.292 | 71 | 11115 | 248 | 294 |
+| chonkie `RecursiveChunker(word)`, no overlap | 256 words | 0.145 | 143 | 11401 | 215 | 259 |
 
 ### Chunking, token units (cl100k_base, 256 tokens, overlap 32, first 100 documents)
 
 | implementation | median (s) | MB/s | chunks | mean tokens | max tokens |
 |---|---:|---:|---:|---:|---:|
-| preembed `chunk_text(mode="token")` | 0.139 | 7.9 | 1290 | 234 | 256 |
-| LangChain recursive (tiktoken) | 0.106 | 10.4 | 1219 | 222 | 255 |
-| semchunk (tiktoken) | 0.041 | 26.9 | 1836 | 165 | 211 |
-| chonkie `TokenChunker` (tiktoken) | 0.042 | 26.1 | 1227 | 246 | 256 |
+| preembed `chunk_text(mode="token")` | 0.143 | 7.7 | 1290 | 234 | 256 |
+| LangChain recursive (tiktoken) | 0.103 | 10.7 | 1219 | 222 | 255 |
+| semchunk (tiktoken) | 0.040 | 27.8 | 1836 | 165 | 211 |
+| chonkie `TokenChunker` (tiktoken) | 0.041 | 26.8 | 1227 | 246 | 256 |
 
-### Dedupe (12,583 preembed chunks)
+### Dedupe (12,597 preembed chunks)
 
 | implementation | median (s) | removed |
 |---|---:|---:|
-| preembed `dedupe_chunks` (exact + normalized + near @ 0.9) | 0.142 | 1022 |
-| preembed `dedupe_chunks` (exact only) | 0.014 | 703 |
-| Python `dict.fromkeys` (exact) | 0.0005 | 703 |
-| Python set, casefold + whitespace normalized | 0.092 | 703 |
-| datasketch `MinHashLSH` (128 perm, 0.9) | 2.272 | 957 |
-| datasketch `MinHashLSH` + exact Jaccard check (0.9) | 2.293 | 933 |
+| preembed `dedupe_chunks` (exact + normalized + near @ 0.9) | 0.140 | 1025 |
+| preembed `dedupe_chunks` (exact only) | 0.014 | 705 |
+| Python `dict.fromkeys` (exact) | 0.0005 | 705 |
+| Python set, casefold + whitespace normalized | 0.094 | 705 |
+| datasketch `MinHashLSH` (128 perm, 0.9) | 2.304 | 962 |
+| datasketch `MinHashLSH` + exact Jaccard check (0.9) | 2.284 | 938 |
 
-Both datasketch rows use the same normalized 3-word shingles as preembed and build signatures with `MinHash.bulk`. The first removes a chunk whenever LSH returns a candidate; the second only when a candidate reaches 0.9 exact Jaccard, which is what preembed computes. The verified row removes fewer chunks than preembed because LSH misses some pairs at or above the threshold: a greedy exact Jaccard pass over all shingle-sharing pairs also removes 1022, the same as preembed.
+Both datasketch rows use the same normalized 3-word shingles as preembed and build signatures with `MinHash.bulk`. The first removes a chunk whenever LSH returns a candidate; the second only when a candidate reaches 0.9 exact Jaccard, which is what preembed computes. The verified row removes fewer chunks than preembed (938 against 1,025) because LSH misses some pairs at or above the threshold; preembed checks every candidate that shares a shingle.
 
 ### End-to-end (2000 files from disk)
 
 | pipeline | median (s) | MB/s | docs/s | output chunks |
 |---|---:|---:|---:|---:|
-| preembed `Pipeline.run` (clean + chunk + dedupe + score) | 0.362 | 59.8 | 5531 | 11561 |
-| bs4 + LangChain + exact dedupe | 0.598 | 36.1 | 3342 | 11429 |
-| bs4 (also drops nav/footer) + LangChain + exact dedupe | 0.590 | 36.7 | 3391 | 11402 |
+| preembed `Pipeline.run` (clean + chunk + dedupe + score) | 0.369 | 58.6 | 5416 | 11572 |
+| bs4 + LangChain + exact dedupe | 0.589 | 36.7 | 3397 | 11429 |
+| bs4 (also drops nav/footer) + LangChain + exact dedupe | 0.578 | 37.4 | 3458 | 11402 |
 
 ### Quality (synthetic ground truth; about 43 duplicate documents of each kind)
 
@@ -81,7 +81,7 @@ Share of chunks from injected duplicate documents that each pipeline removed, ro
 | pipeline | exact | reformatted | 1% words | 5% words | 15% words | sentences edited | blocks reordered | original chunks removed |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | *text differs from source?* | *no* | *whitespace only* | *yes* | *yes* | *yes* | *yes* | *yes* | |
-| preembed `Pipeline.run` | 100% | 100% | 94% | 27% | 0% | 39% | 3% | 0 |
+| preembed `Pipeline.run` | 100% | 100% | 93% | 27% | 0% | 39% | 3% | 0 |
 | bs4 + LangChain + exact dedupe | 100% | 12% | 23% | 1% | <1% | 19% | 1% | 16 |
 | bs4 (also drops nav/footer) + LangChain + exact dedupe | 100% | 12% | 23% | 1% | <1% | 20% | 1% | 0 |
 
@@ -100,16 +100,16 @@ preembed removes banners whose class or id contains a token such as `cookie`, `c
 ### Summary
 
 - Cleaning is about 10x faster than BeautifulSoup with `html.parser` and about 6x faster than the stdlib regex baseline, and word chunking is the fastest tested while emitting exact slices of the cleaned text.
-- Near-duplicate removal computes exact Jaccard on candidates and is about 16x faster than datasketch MinHashLSH on the same shingles, with or without an exact check. It removed all reformatted copies and 94% of 1% edits; exact-set baselines kept 77 to 88% of them. It removes few heavier edits (5% and 15% substitutions, reordered blocks).
-- Token-mode chunking is about 1.3x slower than LangChain and about 3x behind semchunk and chonkie. preembed verifies every chunk against the token budget, but this cost has not been isolated from the rest of the chunker.
-- End to end, preembed is about 1.65x faster than the minimal BeautifulSoup + LangChain + exact-set recipe (0.36 s against 0.60 s) while also removing near duplicates and scoring every chunk.
+- Near-duplicate removal computes exact Jaccard on candidates and is about 16x faster than datasketch MinHashLSH on the same shingles, with or without an exact check. It removed all reformatted copies and 93% of 1% edits; exact-set baselines kept 77 to 88% of them. It removes few heavier edits (5% and 15% substitutions, reordered blocks).
+- Token-mode chunking is about 1.4x slower than LangChain and about 3.5x behind semchunk and chonkie. preembed verifies every chunk against the token budget and keeps headings with their body, which re-tokenizes each chunk's overlap together with the block that follows it.
+- End to end, preembed is about 1.6x faster than the minimal BeautifulSoup + LangChain + exact-set recipe (0.37 s against 0.59 s) while also removing near duplicates and scoring every chunk.
 - preembed removes cookie banners whose class or id names are in its list; held-out names leak as they do for the baselines.
 
 ## Changes since 0.4.0
 
-Same machine, 0.4.0 and the 0.5.0 candidate (commit `240a820`) both built from source with `maturin develop --release`, runs interleaved, best of 21 timings, on the 2,000-document synthetic corpus as it was before the harder duplicate kinds were added (21.5 MB) unless noted; 100 MiB rows are best of 2 fresh processes, so they differ slightly from the single runs in [Scale and memory](#scale-and-memory). Output is identical between the two versions for `run()` and the primitives (10,607 chunks); `stream()` output changes because it now removes duplicates across batches.
+Same machine, 0.4.0 and 0.5.0 as of commit `240a820` both built from source with `maturin develop --release`, runs interleaved, best of 21 timings, on the 2,000-document synthetic corpus as it was before the harder duplicate kinds were added (21.5 MB) unless noted; 100 MiB rows are best of 2 fresh processes, so they differ slightly from the single runs in [Scale and memory](#scale-and-memory). Output is identical between the two versions for `run()` and the primitives (10,607 chunks); `stream()` output changes because it now removes duplicates across batches.
 
-| measurement | 0.4.0 | 0.5.0 candidate | change |
+| measurement | 0.4.0 | 0.5.0 (`240a820`) | change |
 |---|---:|---:|---:|
 | `clean_text` | 65.5 ms | 43.4 ms | 34% faster |
 | `clean_text(preserve_structure=True)` | 73.6 ms | 48.2 ms | 34% faster |
@@ -126,6 +126,7 @@ Same machine, 0.4.0 and the 0.5.0 candidate (commit `240a820`) both built from s
 - `run()` passes chunks to the native core in batches instead of copying the whole corpus twice.
 - `stream()` in 0.4.0 missed 1,334 duplicates that crossed batch boundaries; it now keeps exactly the chunks `run()` keeps, and its memory grows with the unique content retained (`near_duplicates=False` keeps it near flat: 40 MiB at 100 MiB).
 - Word chunking: a word-splitting helper is forced inline again and reuses one buffer.
+- After `240a820`, 0.5.0 keeps Markdown headings with their body. Chunk boundaries move slightly (25,985 instead of 25,978 chunks on the 100 MiB synthetic corpus) and word and semantic chunking speed is unchanged. Token-mode chunking with tiktoken is about 10% slower, because each chunk's overlap is re-tokenized exactly together with the block that follows it; on the crewAI corpus below the `preembed Pipeline` row went from 21.7 s to 24.2 s.
 
 ## Real corpus: a versioned docs folder
 
@@ -138,27 +139,27 @@ git -C crewAI checkout 02b55fea7471c8f6f1efd3e9696ca29ddfab2313
 python benchmarks/real_docs.py crewAI/docs --lang en
 ```
 
-Every recipe chunks at 512 `cl100k_base` tokens with 64 overlap. The selected files are first copied to a staging folder (not timed); every recipe is then timed on reading those files and processing them, best of 3 runs. Dedupe rows built on the LangChain output include its time. *hit@5 (version-aware)* counts a hit only if a top-5 chunk comes from the queried page in the `edge` release; *hit@5 (any version)* also accepts the same page from an older release. *Redundant* means a top-5 result whose 5-word shingles have Jaccard similarity of at least 0.8 with a higher-ranked result. Measured 2026-12-10 at commit `240a820`; the MinHash rows use the same 3-word shingles as preembed.
+Every recipe chunks at 512 `cl100k_base` tokens with 64 overlap. The selected files are first copied to a staging folder (not timed); every recipe is then timed on reading those files and processing them, best of 3 runs. Dedupe rows built on the LangChain output include its time. *hit@5 (version-aware)* counts a hit only if a top-5 chunk comes from the queried page in the `edge` release; *hit@5 (any version)* also accepts the same page from an older release. *Redundant* means a top-5 result whose 5-word shingles have Jaccard similarity of at least 0.8 with a higher-ranked result. Measured 2026-12-13 on the 0.5.0 release commit; the MinHash rows use the same 3-word shingles as preembed.
 
 | recipe | seconds | chunks | tokens to embed | hit@5 (version-aware) | hit@5 (any version) | redundant in top-5 | distinct pages in top-5 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| LangChain recursive splitter | 12.8 | 65,416 | 27.90M | 82% | 97% | 78% | 1.0 |
-| LlamaIndex SentenceSplitter | 24.0 | 70,216 | 27.97M | 74% | 97% | 78% | 1.0 |
-| chonkie TokenChunker | 5.4 | 63,689 | 29.37M | 80% | 97% | 78% | 1.0 |
-| LangChain + exact content-hash dedupe | 12.9 | 2,370 | 0.93M | 99% | 100% | 10% | 3.0 |
-| LangChain + datasketch MinHashLSH (0.9) | 23.7 | 2,190 | 0.85M | 100% | 100% | 4% | 3.2 |
-| LangChain + MinHashLSH + exact Jaccard check (0.9) | 24.6 | 2,215 | 0.86M | 100% | 100% | 4% | 3.2 |
-| preembed `Pipeline` | 21.7 | 1,878 | 0.81M | 100% | 100% | 5% | 3.2 |
-| preembed `Pipeline`, latest version per page (`keep` + `group`) | 1.5 | 1,118 | 0.47M | 100% | 100% | 0% | 3.8 |
+| LangChain recursive splitter | 12.6 | 65,416 | 27.90M | 82% | 97% | 78% | 1.0 |
+| LlamaIndex SentenceSplitter | 18.6 | 70,216 | 27.97M | 74% | 97% | 78% | 1.0 |
+| chonkie TokenChunker | 5.9 | 63,689 | 29.37M | 80% | 97% | 78% | 1.0 |
+| LangChain + exact content-hash dedupe | 12.7 | 2,370 | 0.93M | 99% | 100% | 10% | 3.0 |
+| LangChain + datasketch MinHashLSH (0.9) | 23.2 | 2,190 | 0.85M | 100% | 100% | 4% | 3.2 |
+| LangChain + MinHashLSH + exact Jaccard check (0.9) | 24.1 | 2,215 | 0.86M | 100% | 100% | 4% | 3.2 |
+| preembed `Pipeline` | 24.2 | 1,886 | 0.81M | 100% | 100% | 5% | 3.2 |
+| preembed `Pipeline`, latest version per page (`keep` + `group`) | 1.7 | 1,120 | 0.47M | 100% | 100% | 0% | 3.7 |
 
 - Without dedupe, 78% of top-5 results are copies, so an agent sees about one distinct page per query, and the index holds about 31x more vectors. The copies also crowd out the current release: only 74 to 82% of queries get the `edge` page in the top 5.
 - LangChain's `index()` and the LlamaIndex docstore hash content together with metadata. The source path differs between release folders, so neither removes these copies.
-- A plain content hash removes most of them, and on this test hash and MinHash dedupe already reach 99 to 100% version-aware hit@5 (the queries are the pages' own descriptions), so hit@5 does not separate them from preembed. preembed keeps about 21% fewer chunks than the hash and 14 to 15% fewer than MinHash, while also cleaning and scoring. The dedupe rows keep the first copy in file order, and `edge` sorts before the `v*` folders, so they keep the current version. Frontmatter syntax is dropped but each page's title and description stay as text; 0.4.0 kept the whole block (2,145 chunks), and stripping it entirely lowers hit@5 to 90% because those descriptions are what the queries ask about.
+- A plain content hash removes most of them, and on this test hash and MinHash dedupe already reach 99 to 100% version-aware hit@5 (the queries are the pages' own descriptions), so hit@5 does not separate them from preembed. preembed keeps about 20% fewer chunks than the hash and 14 to 15% fewer than MinHash, while also cleaning and scoring. The dedupe rows keep the first copy in file order, and `edge` sorts before the `v*` folders, so they keep the current version. Frontmatter syntax is dropped but each page's title and description stay as text; 0.4.0 kept the whole block (2,145 chunks), and stripping it entirely lowers hit@5 to 90% because those descriptions are what the queries ask about.
 - With `keep` and `group`, preembed reads one version of each page, preferring the newest release that has it (212 files here): no redundant results and more distinct pages per query. It is also fastest because it reads only those files.
 
 ## Generalization: clean single-version docs
 
-The crewAI result comes from duplication: 65 copies of the docs. On docs that keep one version of each page, preembed has little to remove. `generalization.py` shallow-clones FastAPI and pydantic into `~/.cache/preembed-bench/` and chunks their docs with the same settings as above (512 `cl100k_base` tokens, overlap 64), with and without dedupe. Measured 2026-12-10 at preembed commit `ef2695c`.
+The crewAI result comes from duplication: 65 copies of the docs. On docs that keep one version of each page, preembed has little to remove. `generalization.py` shallow-clones FastAPI and pydantic into `~/.cache/preembed-bench/` and chunks their docs with the same settings as above (512 `cl100k_base` tokens, overlap 64), with and without dedupe. Measured 2026-12-13 on the 0.5.0 release commit.
 
 ```bash
 python benchmarks/generalization.py --folder "crewAI edge/en=crewAI/docs/edge/en"
@@ -166,11 +167,11 @@ python benchmarks/generalization.py --folder "crewAI edge/en=crewAI/docs/edge/en
 
 | corpus | commit | files | chunks without dedupe | removed by dedupe |
 |---|---|---:|---:|---:|
-| FastAPI `docs/en` | [`91a9707`](https://github.com/fastapi/fastapi/tree/91a970723a78d4d7fc0ec91f67a143c5eb61a616/docs/en) | 162 | 1,145 | 35 (3.1%): 34 exact, 1 formatting-only |
-| pydantic `docs` | [`84e14d2`](https://github.com/pydantic/pydantic/tree/84e14d21349f98ac68a3de7d0df7d8904f591b5f/docs) | 97 | 484 | 0 |
-| crewAI `docs/edge/en` (latest release only) | `02b55fe` | 212 | 1,118 | 0 |
+| FastAPI `docs/en` | [`91a9707`](https://github.com/fastapi/fastapi/tree/91a970723a78d4d7fc0ec91f67a143c5eb61a616/docs/en) | 162 | 1,101 | 1 (0.1%): formatting-only |
+| pydantic `docs` | [`84e14d2`](https://github.com/pydantic/pydantic/tree/84e14d21349f98ac68a3de7d0df7d8904f591b5f/docs) | 97 | 483 | 0 |
+| crewAI `docs/edge/en` (latest release only) | `02b55fe` | 212 | 1,120 | 0 |
 
-34 of the 35 FastAPI removals are repeated chunks inside `release-notes.md`; the content pages lose nothing. preembed's gains depend on duplication in the corpus (versioned folders, scraped sites, exports with repeated pages) and are close to zero on clean single-version docs, where it mainly cleans and scores.
+Before 0.5.0 kept headings with their body, FastAPI's `release-notes.md` produced 34 identical chunks (repeated section headings with short bodies); they are now part of distinct chunks, and the content pages lose nothing. preembed's gains depend on duplication in the corpus (versioned folders, scraped sites, exports with repeated pages) and are close to zero on clean single-version docs, where it mainly cleans and scores.
 
 ## Scale and memory
 
@@ -183,20 +184,20 @@ python benchmarks/scale.py --synthetic --size-mb 1024 --duplicate-rate 0.15
 python benchmarks/scale.py --synthetic --size-mb 100 --workers 4
 ```
 
-All sizes in this section are binary MiB (1,048,576 bytes), as `scale.py` reports them. Measured on a single arm64 machine with 24 GB of RAM and CPython 3.12.2, default `Pipeline()` (512 words, overlap 64, dedupe and scoring on), `batch_size=50`. All rows use the synthetic corpus (`--synthetic`, 15% duplicate documents), measured on 2026-12-10 at commit `240a820`. `stream-nodedupe` is `stream()` with `dedupe=False`, the floor without the dedupe index. One run each (not best of N).
+All sizes in this section are binary MiB (1,048,576 bytes), as `scale.py` reports them. Measured on a single arm64 machine with 24 GB of RAM and CPython 3.12.2, default `Pipeline()` (512 words, overlap 64, dedupe and scoring on), `batch_size=50`. All rows use the synthetic corpus (`--synthetic`, 15% duplicate documents). The 100 MiB rows are the best of 3 runs on 2026-12-13 on the 0.5.0 release commit. The 1,024 MiB rows are single runs from 2026-12-10 at commit `240a820`: on a busy machine 1,024 MiB timings varied by up to 50% between runs, and an interleaved A/B of `run` against the commit before the heading change showed no difference beyond that noise; 0.5.0 keeps headings with their body, which changes the chunk counts there by under 0.05%. `stream-nodedupe` is `stream()` with `dedupe=False`, the floor without the dedupe index.
 
 | corpus | mode | seconds | MiB/s | peak RSS (MiB) | chunks kept | duplicates removed |
 |---|---|---:|---:|---:|---:|---:|
-| synthetic, 100 MiB, 15% duplicate docs | `run` | 1.8 | 56.7 | 362 | 25,978 | 4,722 |
-| | `stream` | 2.0 | 49.0 | 226 | 25,978 | 4,722 |
-| | `stream`, no dedupe | 1.6 | 63.1 | 48 | 30,700 | 0 |
+| synthetic, 100 MiB, 15% duplicate docs | `run` | 1.7 | 58.3 | 362 | 25,985 | 4,722 |
+| | `stream` | 2.0 | 51.3 | 226 | 25,985 | 4,722 |
+| | `stream`, no dedupe | 1.6 | 63.5 | 47 | 30,707 | 0 |
 | synthetic, 1,024 MiB, 101,647 files | `run` | 21.0 | 48.8 | 2,958 | 267,579 | 46,972 |
 | | `stream` | 28.5 | 36.0 | 1,612 | 267,579 | 46,972 |
 | | `stream`, no dedupe | 38.8 | 26.4 | 254 | 314,551 | 0 |
 
 `run` and `stream` keep identical chunks. All but one synthetic chunk score at least 0.8. Every result file also has the full score histogram and the RSS curve after each batch.
 
-**Parallel documents (`--workers`, `Pipeline(max_workers=N)`).** Threads overlap reading, cleaning and chunking (the native calls release the GIL), with small documents grouped into jobs of up to 64 KB or 8 files; dedupe and scoring stay sequential. On the 100 MiB synthetic corpus, same machine, one run each (not best of N), commit `240a820`:
+**Parallel documents (`--workers`, `Pipeline(max_workers=N)`).** Threads overlap reading, cleaning and chunking (the native calls release the GIL), with small documents grouped into jobs of up to 64 KB or 8 files; dedupe and scoring stay sequential. On the 100 MiB synthetic corpus, same machine, one run each (not best of N), commit `240a820` (a 0.5.0 check with 4 workers gave 1.41 s and 1.43 s):
 
 | workers | `run` seconds | `stream` seconds |
 |---:|---:|---:|

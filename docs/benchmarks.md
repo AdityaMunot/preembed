@@ -4,7 +4,7 @@ description: Speed, memory and chunk reduction of preembed against common Python
 
 # Benchmarks
 
-Measured on a single arm64 machine with the 0.5.0 candidate (`main`). Absolute times depend on hardware; compare the ratios. See [Changes since 0.4.0](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#changes-since-040) for what got faster or slower. Methodology, every table, library versions, and how to reproduce the runs are in [benchmarks/README.md](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
+Measured on a single arm64 machine with preembed 0.5.0. Absolute times depend on hardware; compare the ratios. See [Changes since 0.4.0](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#changes-since-040) for what got faster or slower. Methodology, every table, library versions, and how to reproduce the runs are in [benchmarks/README.md](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md).
 
 How much preembed removes depends on how much duplication the corpus has: most of a versioned docs folder, close to nothing on clean single-version docs such as FastAPI's or pydantic's ([generalization](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#generalization-clean-single-version-docs)).
 
@@ -12,17 +12,17 @@ How much preembed removes depends on how much duplication the corpus has: most o
 
 | Task | preembed | Comparison |
 |---|---|---|
-| HTML cleaning | 0.044 s (`clean_text`) | BeautifulSoup (`html.parser`) `get_text`: 0.421 s (about 10x slower); stdlib regex: 0.283 s (about 6x slower) |
-| Near-duplicate removal (12,583 chunks) | 0.142 s, verified Jaccard at 0.9 on 3-word shingles | datasketch `MinHashLSH`, same shingles: 2.27 s (about 16x slower), with or without an exact check |
-| Word chunking (256 words) | 0.030 s | LangChain recursive splitter: 0.045 s |
-| Token chunking (cl100k_base, 100 documents) | 0.139 s, every chunk verified | chonkie `TokenChunker`: 0.042 s (about 3x faster) |
-| End to end, 2,000 files | 0.362 s, with near-dedupe and scoring | BeautifulSoup + LangChain + exact dedupe: 0.598 s |
+| HTML cleaning | 0.043 s (`clean_text`) | BeautifulSoup (`html.parser`) `get_text`: 0.431 s (about 10x slower); stdlib regex: 0.280 s (about 6x slower) |
+| Near-duplicate removal (12,597 chunks) | 0.140 s, verified Jaccard at 0.9 on 3-word shingles | datasketch `MinHashLSH`, same shingles: 2.30 s (about 16x slower), with or without an exact check |
+| Word chunking (256 words) | 0.032 s | LangChain recursive splitter: 0.045 s |
+| Token chunking (cl100k_base, 100 documents) | 0.143 s, every chunk verified, headings kept with their body | chonkie `TokenChunker`: 0.041 s (about 3.5x faster) |
+| End to end, 2,000 files | 0.369 s, with near-dedupe and scoring | BeautifulSoup + LangChain + exact dedupe: 0.589 s |
 
-On injected duplicates (about 43 documents of each kind, so read these as rough levels), `Pipeline.run` removed 100% of exact and reformatted copies and 94% of copies with 1% of words changed, but only 27% with 5% changed, none with 15% changed, 39% with sentences inserted or deleted, and 3% with sections reordered: it catches light edits, not rewrites. BeautifulSoup + LangChain + exact dedupe removed 12% of reformatted and about 23% of 1% copies. No navigation or footer markers were left in preembed's chunks; cookie banners whose class names are in its list were removed, and banners with held-out names (such as `cc-window` or `onetrust-banner-sdk`) leaked into 3.6% of chunks, as they did for the baselines.
+On injected duplicates (about 43 documents of each kind, so read these as rough levels), `Pipeline.run` removed 100% of exact and reformatted copies and 93% of copies with 1% of words changed, but only 27% with 5% changed, none with 15% changed, 39% with sentences inserted or deleted, and 3% with sections reordered: it catches light edits, not rewrites. BeautifulSoup + LangChain + exact dedupe removed 12% of reformatted and about 23% of 1% copies. No navigation or footer markers were left in preembed's chunks; cookie banners whose class names are in its list were removed, and banners with held-out names (such as `cc-window` or `onetrust-banner-sdk`) leaked into 3.6% of chunks, as they did for the baselines.
 
 ## Real corpus: a versioned docs folder
 
-The crewAI docs keep a copy of every page for each of 65 releases. Standard LangChain, LlamaIndex, and chonkie splitters produce about 65,000 chunks, 78% of top-5 BM25 results repeat a higher-ranked result, and 74 to 82% of queries find the current release's page in the top 5. Any dedupe fixes most of this on this test: a plain content hash or datasketch MinHash already reaches 99 to 100% version-aware hit@5, because the queries are the pages' own descriptions. What is distinctive about preembed: with `keep` and `group` selecting the latest version of each page it keeps 1,118 chunks with no redundant top-5 results in 1.5 s, and without them it keeps 1,878 chunks, fewer than hash (2,370) or MinHash (2,190 to 2,215) dedupe ([details](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)).
+The crewAI docs keep a copy of every page for each of 65 releases. Standard LangChain, LlamaIndex, and chonkie splitters produce about 65,000 chunks, 78% of top-5 BM25 results repeat a higher-ranked result, and 74 to 82% of queries find the current release's page in the top 5. Any dedupe fixes most of this on this test: a plain content hash or datasketch MinHash already reaches 99 to 100% version-aware hit@5, because the queries are the pages' own descriptions. What is distinctive about preembed: with `keep` and `group` selecting the latest version of each page it keeps 1,120 chunks with no redundant top-5 results in 1.7 s, and without them it keeps 1,886 chunks, fewer than hash (2,370) or MinHash (2,190 to 2,215) dedupe ([details](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)).
 
 ## Parallel documents
 
