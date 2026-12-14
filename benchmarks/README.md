@@ -215,6 +215,33 @@ Two to four workers save about 20% end to end. Dedupe and scoring stay sequentia
 - `run()` holds every chunk string, its metadata and its scored `Chunk` and builds the dedupe index on top, so its peak RSS is about 3 to 3.6x the corpus size in the synthetic rows above. The index is released before scoring. Use `stream()` above a few hundred MiB.
 - `run()` used to dedupe through `dedupe_chunks`, which copies each chunk into the native core and returns retained and removed text back to Python (removed text twice). It now uses the same `DedupeIndex` as `stream()`, which returns only ids, and releases the index before scoring. Same output; see [changes since 0.4.0](#changes-since-040) for the before and after (1,540 MiB to 356 MiB peak RSS on 100 MiB of synthetic input).
 
+## Web pages: main-content extraction
+
+The synthetic corpus is generated, and its boilerplate uses class names preembed knows. `web_extraction.py` measures real pages instead: the [Zyte (Scrapinghub) article extraction benchmark](https://github.com/scrapinghub/article-extraction-benchmark) at commit `4a3bc97` (MIT license), 181 news and blog pages (31.5 MB) with hand-labelled article text. Outputs are scored with the dataset's own `evaluate.py`: precision, recall and F1 of word shingles against the labelled article, averaged over pages. Times are the best of 3 runs over all pages, on the same machine, measured 2026-12-15.
+
+```bash
+python benchmarks/web_extraction.py
+```
+
+| extractor | seconds | MB/s | F1 | precision | recall | pages with < 50% of the article |
+|---|---:|---:|---:|---:|---:|---:|
+| preembed `clean_text` | 0.122 | 257 | 0.808 | 0.682 | 0.991 | 0 |
+| preembed + `html_extractor="resiliparse"` | 0.109 | 287 | 0.897 | 0.828 | 0.977 | 0 |
+| preembed + `html_extractor="trafilatura"` | 1.119 | 28 | 0.956 | 0.937 | 0.975 | 2 |
+| BeautifulSoup 4.15.0 `get_text` (`html.parser`) | 1.328 | 24 | 0.665 | 0.499 | 0.994 | 0 |
+| BeautifulSoup 4.15.0 (lxml) + drop chrome tags | 1.117 | 28 | 0.787 | 0.652 | 0.994 | 0 |
+| selectolax 1.0.2 (Lexbor) + drop chrome tags | 0.044 | 716 | 0.795 | 0.662 | 0.994 | 0 |
+| resiliparse 2.1.0, plain text | 0.073 | 434 | 0.653 | 0.486 | 0.992 | 0 |
+| resiliparse 2.1.0, main content | 0.100 | 313 | 0.898 | 0.830 | 0.979 | 0 |
+| trafilatura 2.4.0 | 1.101 | 29 | 0.960 | 0.942 | 0.978 | 2 |
+| readability-lxml 0.9 | 1.620 | 19 | 0.955 | 0.935 | 0.975 | 1 |
+
+"Drop chrome tags" removes `script`, `style`, `noscript`, `nav`, `footer`, `header` and `aside` before taking the text, the usual minimal recipe with a parser.
+
+- On real pages preembed's own cleaner is about 11x faster than BeautifulSoup with `html.parser` and slightly more precise than a parser plus tag dropping, but **selectolax is about 2.7x faster**, and main-content extractors are far more precise. Its rules remove chrome it can recognize by tag, class, id or role; menus and link lists in plain `<div>`s stay.
+- `html_extractor="trafilatura"` gives trafilatura's precision with preembed's chunking, dedupe and scoring: its Markdown output keeps headings for the chunker. `"resiliparse"` is as fast as the default cleaner and much more precise.
+- 0.5.0 lost the whole article on 16 of these pages, when a layout wrapper's class contained a boilerplate token (`Page-ad-margins`, `content-with-sidebar-wrp`); its F1 was 0.741 and it took 0.26 s. See the changelog.
+
 ## Caveats
 
 - Absolute timings come from one machine and vary between runs; ratios are more stable but depend on the competitor versions pinned in the `bench` extra.

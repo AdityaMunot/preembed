@@ -478,3 +478,51 @@ def test_corpus_html_mutations_keep_markup_intact(bench, kind):
         tags = sorted(re.findall(r"</?\w+", copy))
         assert tags == sorted(re.findall(r"</?\w+", source.text))
     assert changed == len(sources)
+
+
+def test_web_extraction_scores_rows_with_the_dataset_scorer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+):
+    import gzip
+
+    monkeypatch.syspath_prepend(str(BENCH_DIR))
+    web = importlib.import_module("web_extraction")
+    dataset = tmp_path / "dataset"
+    (dataset / "html").mkdir(parents=True)
+    article = "Refunds are issued within fourteen days of a return."
+    pages = {
+        "kept": f"<nav>Home About</nav><p>{article}</p>",
+        "lost": f"<script>{article}</script><p>Menu only</p>",
+    }
+    for key, html in pages.items():
+        with gzip.open(dataset / "html" / f"{key}.html.gz", "wt", encoding="utf8") as f:
+            f.write(html)
+    truth = {key: {"articleBody": article, "url": key} for key in pages}
+    (dataset / "ground-truth.json").write_text(json.dumps(truth), encoding="utf8")
+    # A stand-in for the dataset's evaluate.py: word overlap counts.
+    (dataset / "evaluate.py").write_text(
+        "def string_shingle_matching(true, pred):\n"
+        "    t, p = set(true.split()), set(pred.split())\n"
+        "    return len(t & p), len(p - t), len(t - p)\n"
+        "def metrics_from_tp_fp_fns(counts):\n"
+        "    r = sum(tp / (tp + fn) for tp, fp, fn in counts) / len(counts)\n"
+        "    p = sum(tp / (tp + fp) if tp + fp else 0 for tp, fp, fn in counts) / len(counts)\n"
+        "    return {'f1': 2 * p * r / (p + r), 'precision': p, 'recall': r}\n",
+        encoding="utf8",
+    )
+    monkeypatch.setattr(
+        web,
+        "extractors",
+        lambda: {
+            "preembed `clean_text`": ("preembed", __import__("preembed").clean_text)
+        },
+    )
+    out = tmp_path / "web.json"
+
+    assert (
+        web.main(["--dataset", str(dataset), "--repeats", "1", "--out", str(out)]) == 0
+    )
+
+    (row,) = json.loads(out.read_text())["results"]
+    assert row["pages_lost"] == 1
+    assert row["recall"] == pytest.approx(0.5)

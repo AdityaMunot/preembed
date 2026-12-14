@@ -128,6 +128,7 @@ nav:
       - Deduplication: guides/dedupe.md
       - Scoring: guides/scoring.md
       - File readers and errors: guides/readers.md
+      - Web pages: guides/web-pages.md
       - Observability: guides/observability.md
       - Comparing retrieval: guides/compare.md
       - Large corpora: guides/streaming.md

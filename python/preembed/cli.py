@@ -27,6 +27,7 @@ from ._config import load_function, read_config
 from .compare import compare as compare_retrieval
 from .compare import load_queries
 from .text import PreembedError, _token_count, score_chunks
+from .web import require_html_extractor
 from .pipeline import (
     KEEP_POLICIES,
     KeepPolicy,
@@ -199,6 +200,16 @@ def _add_pipeline_args(parser: argparse.ArgumentParser, source: bool = True) -> 
         help=(
             "leading YAML/TOML frontmatter: keep only its title, description, and "
             "summary as text, strip it, or keep it as is (default: text)"
+        ),
+    )
+    parser.add_argument(
+        "--html-extractor",
+        choices=("trafilatura", "resiliparse"),
+        default=None,
+        help=(
+            "keep only the main content of .html/.htm/.xhtml files before cleaning "
+            '(experimental; requires `pip install "preembed[trafilatura]"` or '
+            '"preembed[resiliparse]"); default: clean the whole page'
         ),
     )
     parser.add_argument(
@@ -436,6 +447,11 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "config":
         return _run_config_dump(args, pipeline)
+    if pipeline.html_extractor is not None:
+        try:
+            require_html_extractor(pipeline.html_extractor)
+        except ImportError as exc:
+            return _usage_error(str(exc))
     # check always scores (its low-quality threshold needs scores); export follows
     # the config unless --min-score needs scores; compare ranks unscored chunks.
     if args.command == "check" or (
@@ -494,6 +510,8 @@ def _flag_settings(args: argparse.Namespace) -> dict[str, Any]:
         overrides["group"] = load_function(args.group, "--group")
     if args.frontmatter is not None:
         overrides["frontmatter"] = args.frontmatter
+    if args.html_extractor is not None:
+        overrides["html_extractor"] = args.html_extractor
     if args.score_preset is not None:
         overrides["score_config"] = _SCORE_PRESETS[args.score_preset]()
     if args.workers is not None:

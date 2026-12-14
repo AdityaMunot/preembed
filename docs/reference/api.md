@@ -102,3 +102,15 @@ from preembed.progress import TqdmProgress, tqdm_progress
 ::: preembed.progress.tqdm_progress
 
 ::: preembed.progress.TqdmProgress
+
+## Web page extraction
+
+Import these from `preembed.web`, not the package root. See [Web pages](../guides/web-pages.md).
+
+```python
+from preembed.web import clean_main_content, extract_main_content
+```
+
+::: preembed.web.clean_main_content
+
+::: preembed.web.extract_main_content

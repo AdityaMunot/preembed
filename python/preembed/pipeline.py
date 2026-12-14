@@ -33,6 +33,7 @@ from typing import Any, Protocol, cast
 
 from . import preembed_core as _core
 from ._config import VERSION_KEY, load_function, read_config, write_config
+from .web import HTML_EXTRACTORS, HTML_SUFFIXES, main_content_reader
 from .frontmatter import (
     HEAD_CHARS,
     MAX_HEADER_CHARS,
@@ -174,6 +175,10 @@ class Pipeline:
     # keeps no shingles, so the dedupe index uses far less memory.
     near_duplicate_threshold: float = 0.9
     near_duplicates: bool = True
+    # Experimental. "trafilatura" or "resiliparse" keeps only the main content of
+    # .html/.htm/.xhtml files (optional extras of the same names) before cleaning; None
+    # cleans the whole page. Raw text passed to run() is not affected.
+    html_extractor: str | None = None
 
     def to_config(self, *, strict: bool = True) -> dict[str, Any]:
         """Return the settings as a plain dict that from_config() accepts.
@@ -276,7 +281,7 @@ class Pipeline:
         if not isinstance(source, str):
             raise TypeError("Pipeline.run() expects raw text or a path string.")
         self._validate_config()
-        readers = self._readers()
+        readers = self._content_readers()
 
         report = _Progress(progress)
         metrics = PipelineMetrics()
@@ -470,7 +475,7 @@ class Pipeline:
         if batch_size <= 0:
             raise ValueError("batch_size must be greater than 0")
         self._validate_config()
-        readers = self._readers()
+        readers = self._content_readers()
 
         report = _Progress(progress)
         # Carried to the next yielded result, like pending warnings.
@@ -876,6 +881,18 @@ class Pipeline:
             readers[suffix.lower()] = reader
         return readers
 
+    def _content_readers(self) -> dict[str, Reader]:
+        """Readers for document content: ``_readers()`` with HTML main-content
+        extraction applied when ``html_extractor`` is set."""
+        readers = self._readers()
+        if self.html_extractor is not None:
+            for suffix in HTML_SUFFIXES:
+                if suffix in readers:
+                    readers[suffix] = main_content_reader(
+                        readers[suffix], self.html_extractor
+                    )
+        return readers
+
     def _needs_frontmatter(self) -> bool:
         # Only ranking and grouping read frontmatter before a document is processed.
         return self.group is not None or self.keep != "first"
@@ -976,6 +993,15 @@ class Pipeline:
             )
         if self.chunk_mode == "semantic" and self.tokenizer is not None:
             raise ValueError("chunk_mode='semantic' does not support a tokenizer")
+        if self.html_extractor is not None:
+            if self.html_extractor not in HTML_EXTRACTORS:
+                raise ValueError(
+                    f"html_extractor must be one of {', '.join(HTML_EXTRACTORS)} "
+                    f"or None, got {self.html_extractor!r}"
+                )
+            if not self.clean:
+                # Extracted text reaches the cleaner escaped; only cleaning decodes it.
+                raise ValueError("html_extractor requires clean=True")
         if self.frontmatter not in FRONTMATTER_MODES:
             raise ValueError(
                 f"frontmatter must be one of {', '.join(FRONTMATTER_MODES)}, "
