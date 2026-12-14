@@ -200,6 +200,10 @@ fn clean_pass(
                     continue;
                 }
                 Some(Markup::Close { name, end }) => {
+                    if let Some(recorder) = record.as_deref_mut() {
+                        // Element ends are boundaries the guard measures to.
+                        recorder.mark(end);
+                    }
                     if name == "pre" && pre_depth > 0 {
                         pre_depth -= 1;
                         if !keep_blocks {
@@ -558,6 +562,11 @@ impl VisibleText {
         self.total += visible_chars(emitted);
     }
 
+    /// Whether the recording pass reached a markup boundary at `position`.
+    fn reached(&self, position: usize) -> bool {
+        self.positions.binary_search(&position).is_ok()
+    }
+
     /// Visible characters emitted before `position`.
     fn before(&self, position: usize) -> usize {
         match self.positions.partition_point(|&mark| mark <= position) {
@@ -569,17 +578,25 @@ impl VisibleText {
     /// Whether the element spanning `[start, end)` holds at most half of the visible
     /// text, and at most half of that of the innermost enclosing `<article>` or `<main>`
     /// (`within`), so removing it for its attributes cannot drop the main content.
+    /// A boundary the pass never reached (a closing tag inside Markdown code, say) cannot
+    /// be measured, so the element is kept.
     fn minor_part(&self, start: usize, end: usize, within: Option<(usize, usize)>) -> bool {
+        if !self.reached(start) || !self.reached(end) {
+            return false;
+        }
         let part = (self.before(end) - self.before(start)) * 2;
         part <= self.total
             && within.is_none_or(|(outer_start, outer_end)| {
-                part <= self.before(outer_end) - self.before(outer_start)
+                self.reached(outer_start)
+                    && self.reached(outer_end)
+                    && part <= self.before(outer_end) - self.before(outer_start)
             })
     }
 }
 
-/// Non-whitespace characters of cleaned text, counting a character reference such as
-/// `&amp;` as one character and whitespace references such as `&nbsp;` as none.
+/// Non-whitespace characters of cleaned text, counting a character reference as the
+/// character it decodes to (`&amp;` as one, `&nbsp;` or `&#160;` as none), the way the
+/// Python side decodes references after cleaning.
 fn visible_chars(text: &str) -> usize {
     if text.is_ascii() && !text.contains('&') {
         return text
@@ -591,8 +608,8 @@ fn visible_chars(text: &str) -> usize {
     let mut rest = text;
     while let Some(character) = rest.chars().next() {
         if character == '&' {
-            if let Some(length) = reference_len(rest) {
-                count += usize::from(!is_space_reference(&rest[1..length - 1]));
+            if let Some((length, space)) = reference(rest) {
+                count += usize::from(!space);
                 rest = &rest[length..];
                 continue;
             }
@@ -603,30 +620,59 @@ fn visible_chars(text: &str) -> usize {
     count
 }
 
-/// Length of a character reference (`&name;` or `&#digits;`) at the start of `text`.
-fn reference_len(text: &str) -> Option<usize> {
-    let body = text.as_bytes().get(1..)?;
-    let end = body.iter().take(32).position(|&byte| byte == b';')?;
-    (end > 0
-        && body[..end]
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'#'))
-    .then_some(end + 2)
-}
+/// HTML5 named references that decode to whitespace; names are case-sensitive.
+const SPACE_REFERENCES: [&str; 16] = [
+    "MediumSpace;",
+    "NewLine;",
+    "NonBreakingSpace;",
+    "Tab;",
+    "ThickSpace;",
+    "ThinSpace;",
+    "VeryThinSpace;",
+    "emsp13;",
+    "emsp14;",
+    "emsp;",
+    "ensp;",
+    "hairsp;",
+    "nbsp;",
+    "numsp;",
+    "puncsp;",
+    "thinsp;",
+];
 
-fn is_space_reference(name: &str) -> bool {
-    let code = if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
-        u32::from_str_radix(hex, 16).ok()
-    } else if let Some(decimal) = name.strip_prefix('#') {
-        decimal.parse().ok()
-    } else {
-        return matches!(
-            name.to_ascii_lowercase().as_str(),
-            "nbsp" | "ensp" | "emsp" | "thinsp" | "nonbreakingspace" | "tab" | "newline"
-        );
-    };
-    code.and_then(char::from_u32)
-        .is_some_and(char::is_whitespace)
+/// Length of a character reference at the start of `text` (which starts with `&`) and
+/// whether it decodes to whitespace. Numeric references may omit the `;`, and `&nbsp`
+/// is decoded without one, as by Python's `html.unescape`.
+fn reference(text: &str) -> Option<(usize, bool)> {
+    let body = &text[1..];
+    if let Some(numeric) = body.strip_prefix('#') {
+        let (digits, radix, prefix) = match numeric.strip_prefix(['x', 'X']) {
+            Some(hex) => (hex, 16, 2),
+            None => (numeric, 10, 1),
+        };
+        let length = digits
+            .bytes()
+            .take_while(|byte| (*byte as char).is_digit(radix))
+            .count();
+        if length == 0 {
+            return None;
+        }
+        let space = u32::from_str_radix(&digits[..length.min(8)], radix)
+            .ok()
+            .and_then(char::from_u32)
+            .is_some_and(char::is_whitespace);
+        let semicolon = usize::from(digits[length..].starts_with(';'));
+        return Some((1 + prefix + length + semicolon, space));
+    }
+    if let Some(name) = SPACE_REFERENCES.iter().find(|name| body.starts_with(*name)) {
+        return Some((1 + name.len(), true));
+    }
+    if body.starts_with("nbsp") {
+        return Some((5, true));
+    }
+    let end = body.bytes().take(32).position(|byte| byte == b';')?;
+    (end > 0 && body[..end].bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .then_some((end + 2, false))
 }
 
 struct Tag {
@@ -1724,6 +1770,10 @@ mod tests {
             // Whitespace references and characters are not visible text.
             format!("{story}<p>{}</p>", "&nbsp; &#160;".repeat(100)),
             format!("{story}<p>{}</p>", "\u{a0}\u{3000}".repeat(100)),
+            format!(
+                "{story}<p>{}</p>",
+                "&hairsp;&ThickSpace;&nbsp &#xA0".repeat(100)
+            ),
             // A quoted `>` does not end a tag.
             format!("{story}<span title=\"a > {}\"></span>", "b".repeat(200)),
             // An unclosed <nav> hides nothing; a nested one is removed whole.
@@ -1741,6 +1791,14 @@ mod tests {
                 "{source:?}"
             );
         }
+    }
+
+    #[test]
+    fn attribute_guard_keeps_elements_whose_end_it_cannot_measure() {
+        // The balancing </div> is inside inline code, which the cleaner keeps as text.
+        let source = "<div class=\"sidebar\">The whole article explains `</div>` literally.</div>";
+
+        assert!(clean_text(source).contains("The whole article explains"));
     }
 
     #[test]
