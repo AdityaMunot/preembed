@@ -63,7 +63,7 @@ bench = [
     "html-text==0.7.1",
 ]
 lint = [
-    "ruff==0.17.6",
+    "ruff==0.17.7",
     "mypy>=1.9",
 ]
 langchain = [
