@@ -148,7 +148,21 @@ pub fn code_blocks(text: &str) -> Vec<(usize, usize, String)> {
 
 fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
     let mut lookups = Lookups::new(text);
+    clean_pass(text, keep_blocks, &mut lookups, None)
+}
+
+/// One cleaning pass. With `record`, elements matched only by their attributes are
+/// kept and the visible text the pass emits is recorded instead: the attribute guard
+/// measures visible text with the same parser that does the removing.
+fn clean_pass(
+    text: &str,
+    keep_blocks: bool,
+    lookups: &mut Lookups,
+    mut record: Option<&mut VisibleText>,
+) -> String {
     let mut output = String::with_capacity(text.len());
+    // Built by a recording pass the first time an attribute match needs checking.
+    let mut visible: Option<VisibleText> = None;
     let mut index = 0;
     // Depth of open <pre> elements. Only the outermost one in structured mode gets a
     // fence, inserted when it closes so it can be sized over the whole block.
@@ -167,13 +181,19 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
         if pre_depth == 0 {
             if let Some(end) = lookups.markdown_code_end(index) {
                 output.push_str(&text[index..end]);
+                if let Some(recorder) = record.as_deref_mut() {
+                    recorder.add(&text[index..end]);
+                }
                 index = end;
                 continue;
             }
         }
 
         if remaining.starts_with('<') {
-            match parse_markup(&mut lookups, index) {
+            if let Some(recorder) = record.as_deref_mut() {
+                recorder.mark(index);
+            }
+            match parse_markup(lookups, index) {
                 Some(Markup::Comment { end }) => {
                     output.push(' ');
                     index = end;
@@ -208,15 +228,17 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                     // Attributes are only classified for tags that could be removed: an
                     // unclosable tag falls back to text, and reparsing the attributes of
                     // every such candidate nested in quotes would be quadratic.
-                    while content_regions
-                        .last()
-                        .is_some_and(|&(_, stop)| stop <= index)
-                    {
-                        content_regions.pop();
-                    }
-                    if (name == "article" || name == "main") && !self_closing {
-                        if let Some(stop) = lookups.block_end(end, &name) {
-                            content_regions.push((index, stop));
+                    if record.is_none() {
+                        while content_regions
+                            .last()
+                            .is_some_and(|&(_, stop)| stop <= index)
+                        {
+                            content_regions.pop();
+                        }
+                        if (name == "article" || name == "main") && !self_closing {
+                            if let Some(stop) = lookups.block_end(end, &name) {
+                                content_regions.push((index, stop));
+                            }
                         }
                     }
                     let removable = NOISE_TAGS.contains(&name.as_str()) || lookups.closable(&name);
@@ -231,9 +253,14 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                         // (e.g. a `Page-ad-margins` or `has-sidebar` wrapper around the
                         // whole article). Raw bytes would count scripts and markup.
                         let allowed = kind == NoiseKind::Tag
-                            || block_end.is_some_and(|stop| {
-                                lookups.minor_part(index, stop, content_regions.last().copied())
-                            });
+                            || (record.is_none()
+                                && block_end.is_some_and(|stop| {
+                                    visible
+                                        .get_or_insert_with(|| {
+                                            VisibleText::record(text, keep_blocks, lookups)
+                                        })
+                                        .minor_part(index, stop, content_regions.last().copied())
+                                }));
                         if let (Some(stop), true) = (block_end, allowed) {
                             output.push_str(tag_separator(&name, keep_blocks));
                             index = stop;
@@ -283,6 +310,9 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
             }
         }
         output.push_str(&text[index..end]);
+        if let Some(recorder) = record.as_deref_mut() {
+            recorder.add(&text[index..end]);
+        }
         index = end;
     }
 
@@ -499,101 +529,104 @@ struct Lookups<'a> {
     tag_pre_depth: usize,
     blocks: Option<HashMap<String, NameTokens>>,
     code_runs: Option<CodeRuns>,
-    /// Visible text runs, built the first time an attribute match needs checking.
-    visible: Option<VisibleText>,
 }
 
-/// Non-whitespace bytes of text a reader would see: outside tags, comments, and the
-/// contents of always-noise elements. Runs are stored with prefix sums so the visible
-/// text between two tag boundaries is two binary searches.
+/// Visible text emitted by a recording cleaning pass: non-whitespace characters, with
+/// character references counted as the character they decode to. `positions` holds
+/// every markup start the pass reached, in order, and `counts` the visible characters
+/// emitted before it, so the visible text between two tag boundaries is a lookup.
+#[derive(Default)]
 struct VisibleText {
-    /// Start of each run, in order; every run ends before the next `<`.
-    starts: Vec<usize>,
-    /// Non-whitespace bytes in all runs before run `i` (one extra entry for the total).
-    before: Vec<usize>,
+    positions: Vec<usize>,
+    counts: Vec<usize>,
+    total: usize,
 }
 
 impl VisibleText {
-    fn new(text: &str) -> Self {
-        let bytes = text.as_bytes();
-        let mut starts = Vec::new();
-        let mut before = vec![0];
-        let mut position = 0;
-        while position < bytes.len() {
-            let next_lt = memchr::memchr(b'<', &bytes[position..])
-                .map_or(bytes.len(), |offset| position + offset);
-            let count = bytes[position..next_lt]
-                .iter()
-                .filter(|byte| !byte.is_ascii_whitespace())
-                .count();
-            if count > 0 {
-                starts.push(position);
-                before.push(before.last().copied().unwrap_or(0) + count);
-            }
-            if next_lt == bytes.len() {
-                break;
-            }
-            match Self::skip_markup(text, next_lt) {
-                Some(next) => position = next,
-                None => {
-                    // No `>` after this `<`, so none after any later one: the rest is
-                    // text, as the cleaner keeps it.
-                    let count = bytes[next_lt..]
-                        .iter()
-                        .filter(|byte| !byte.is_ascii_whitespace())
-                        .count();
-                    starts.push(next_lt);
-                    before.push(before.last().copied().unwrap_or(0) + count);
-                    break;
-                }
-            }
-        }
-        Self { starts, before }
+    fn record(text: &str, keep_blocks: bool, lookups: &mut Lookups) -> Self {
+        let mut visible = Self::default();
+        clean_pass(text, keep_blocks, lookups, Some(&mut visible));
+        visible
     }
 
-    /// Position after the markup starting at `lt`: a comment, a tag, or a noise element
-    /// with its contents, or None if no `>` follows. Searches only move forward, so
-    /// building is linear.
-    fn skip_markup(text: &str, lt: usize) -> Option<usize> {
-        let rest = &text[lt..];
-        if rest.starts_with("<!--") {
-            return Some(
-                rest.find("-->")
-                    .map_or(text.len(), |offset| lt + offset + 3),
-            );
+    fn mark(&mut self, position: usize) {
+        self.positions.push(position);
+        self.counts.push(self.total);
+    }
+
+    fn add(&mut self, emitted: &str) {
+        self.total += visible_chars(emitted);
+    }
+
+    /// Visible characters emitted before `position`.
+    fn before(&self, position: usize) -> usize {
+        match self.positions.partition_point(|&mark| mark <= position) {
+            0 => 0,
+            index => self.counts[index - 1],
         }
-        let gt = memchr::memchr(b'>', &rest.as_bytes()[1..])?;
-        let tag_end = lt + 1 + gt + 1;
-        let name = &rest[1..1 + tag_name_len(&rest[1..])];
-        let noise = NOISE_TAGS
+    }
+
+    /// Whether the element spanning `[start, end)` holds at most half of the visible
+    /// text, and at most half of that of the innermost enclosing `<article>` or `<main>`
+    /// (`within`), so removing it for its attributes cannot drop the main content.
+    fn minor_part(&self, start: usize, end: usize, within: Option<(usize, usize)>) -> bool {
+        let part = (self.before(end) - self.before(start)) * 2;
+        part <= self.total
+            && within.is_none_or(|(outer_start, outer_end)| {
+                part <= self.before(outer_end) - self.before(outer_start)
+            })
+    }
+}
+
+/// Non-whitespace characters of cleaned text, counting a character reference such as
+/// `&amp;` as one character and whitespace references such as `&nbsp;` as none.
+fn visible_chars(text: &str) -> usize {
+    if text.is_ascii() && !text.contains('&') {
+        return text
+            .bytes()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .count();
+    }
+    let mut count = 0;
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        if character == '&' {
+            if let Some(length) = reference_len(rest) {
+                count += usize::from(!is_space_reference(&rest[1..length - 1]));
+                rest = &rest[length..];
+                continue;
+            }
+        }
+        count += usize::from(!character.is_whitespace());
+        rest = &rest[character.len_utf8()..];
+    }
+    count
+}
+
+/// Length of a character reference (`&name;` or `&#digits;`) at the start of `text`.
+fn reference_len(text: &str) -> Option<usize> {
+    let body = text.as_bytes().get(1..)?;
+    let end = body.iter().take(32).position(|&byte| byte == b';')?;
+    (end > 0
+        && body[..end]
             .iter()
-            .find(|noise| name.eq_ignore_ascii_case(noise));
-        let self_closing = rest[..tag_end - lt - 1].trim_end().ends_with('/');
-        if let (Some(noise), false) = (noise, self_closing) {
-            return Some(
-                find_ascii_case_insensitive(text, tag_end, &format!("</{noise}")).map_or(
-                    text.len(),
-                    |close| {
-                        text[close..]
-                            .find('>')
-                            .map_or(text.len(), |offset| close + offset + 1)
-                    },
-                ),
-            );
-        }
-        Some(tag_end)
-    }
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'#'))
+    .then_some(end + 2)
+}
 
-    /// Visible bytes in runs starting in `[start, end)`.
-    fn between(&self, start: usize, end: usize) -> usize {
-        let first = self.starts.partition_point(|&run| run < start);
-        let last = self.starts.partition_point(|&run| run < end);
-        self.before[last] - self.before[first]
-    }
-
-    fn total(&self) -> usize {
-        self.before.last().copied().unwrap_or(0)
-    }
+fn is_space_reference(name: &str) -> bool {
+    let code = if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else if let Some(decimal) = name.strip_prefix('#') {
+        decimal.parse().ok()
+    } else {
+        return matches!(
+            name.to_ascii_lowercase().as_str(),
+            "nbsp" | "ensp" | "emsp" | "thinsp" | "nonbreakingspace" | "tab" | "newline"
+        );
+    };
+    code.and_then(char::from_u32)
+        .is_some_and(char::is_whitespace)
 }
 
 struct Tag {
@@ -735,21 +768,7 @@ impl<'a> Lookups<'a> {
             tag_pre_depth: 0,
             blocks: None,
             code_runs: None,
-            visible: None,
         }
-    }
-
-    /// Whether the element spanning `[start, end)` holds at most half of the document's
-    /// visible text, and at most half of that of the innermost enclosing `<article>` or
-    /// `<main>` (`within`), so removing it for its attributes cannot drop the main content.
-    fn minor_part(&mut self, start: usize, end: usize, within: Option<(usize, usize)>) -> bool {
-        let text = self.text;
-        let visible = self.visible.get_or_insert_with(|| VisibleText::new(text));
-        let part = visible.between(start, end) * 2;
-        part <= visible.total()
-            && within.is_none_or(|(outer_start, outer_end)| {
-                part <= visible.between(outer_start, outer_end)
-            })
     }
 
     /// Whether a closing tag named `name` can exist, i.e. `block_end` can find one: `<`,
@@ -1697,7 +1716,35 @@ mod tests {
     }
 
     #[test]
-    fn visible_text_index_is_linear_without_closing_brackets() {
+    fn attribute_guard_counts_text_the_way_the_cleaner_parses_it() {
+        let story = "<div class=\"sidebar-wrap\"><p>The story is the main text here.</p></div>";
+        let cases = [
+            // `<script>` in Markdown code is text, not the start of a script.
+            format!("Use `<script>` here.\n\n{story}"),
+            // Whitespace references and characters are not visible text.
+            format!("{story}<p>{}</p>", "&nbsp; &#160;".repeat(100)),
+            format!("{story}<p>{}</p>", "\u{a0}\u{3000}".repeat(100)),
+            // A quoted `>` does not end a tag.
+            format!("{story}<span title=\"a > {}\"></span>", "b".repeat(200)),
+            // An unclosed <nav> hides nothing; a nested one is removed whole.
+            format!("<nav>Menu {story}"),
+            format!(
+                "{story}<nav><nav>a</nav>{}</nav>",
+                "hidden menu link ".repeat(30)
+            ),
+        ];
+
+        for source in cases {
+            let cleaned = clean_text(&source);
+            assert!(
+                cleaned.contains("The story is the main text here."),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn attribute_guard_is_linear_without_closing_brackets() {
         let source = format!("<div class=\"ad\">x</div>{}", "<".repeat(1_000_000));
 
         assert_fast(&source, clean_text);

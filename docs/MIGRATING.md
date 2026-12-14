@@ -122,4 +122,4 @@ No code changes are needed.
 **Re-index HTML** sources; other formats are unchanged.
 
 - **Fewer HTML pages lose their article.** A layout wrapper whose class or id contains a boilerplate token (such as `Page-ad-margins` or `content-with-sidebar-wrp`) is no longer removed when it holds most of the page's, or its `<article>`'s, visible text. Pages that came out nearly empty now keep their article text.
-- **Unicode is normalized after tags are removed.** Full-width `＜` and `＞` stay text instead of forming tags, so documents containing them can keep text that was dropped before.
+- **Unicode is normalized after tags are removed.** Full-width `＜` and `＞` stay text instead of forming tags, so documents containing them can keep text that was dropped before. Full-width `｀` and `～` (and Greek varia) are no longer normalized to `` ` `` and `~`.

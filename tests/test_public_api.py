@@ -66,6 +66,14 @@ def test_clean_text_preserves_markdown_markers_as_text():
     assert clean_text("# Heading\n\n- item") == "# Heading - item"
 
 
+def test_full_width_backticks_do_not_break_a_code_fence():
+    source = "<pre>\uff40\uff40\uff40\n    x\n\uff40\uff40\uff40</pre>"
+
+    assert clean_text(source, preserve_structure=True) == (
+        "```\n\uff40\uff40\uff40\n    x\n\uff40\uff40\uff40\n```"
+    )
+
+
 def test_clean_text_requires_string():
     with pytest.raises(TypeError):
         clean_text(None)

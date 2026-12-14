@@ -11,7 +11,7 @@ description: How preembed strips HTML boilerplate, reduces frontmatter, and norm
 - drops elements whose class, id, `aria-label`, or role mark them as page chrome such as cookie banners, newsletters, share or related links, ads, or sidebars, and `<aside>` elements unless they are notes or warnings (see [Boilerplate elements](#boilerplate-elements));
 - keeps text that only looks like a tag (`a<b`, `List<T>`) and markdown code;
 - decodes HTML entities after tags are stripped, so `&lt;div&gt;` survives as text;
-- normalizes whitespace and Unicode (NFKC, applied after tags are removed, so full-width `＜` and `＞` stay text), keeping code indentation and paragraph boundaries.
+- normalizes whitespace and Unicode (NFKC, applied after tags are removed, so full-width `＜` and `＞` stay text; the three characters NFKC would turn into a backtick or tilde, such as full-width `｀` and `～`, are left as they are so they cannot open or close a code fence), keeping code indentation and paragraph boundaries.
 
 ## `clean_text`
 
@@ -51,7 +51,7 @@ An HTML element is dropped as boilerplate when its `class`, `id`, or `aria-label
 
 or when its `role` is `navigation`, `banner`, `contentinfo`, `search`, `dialog`, or `alertdialog`. Attribute values are compared in lowercase. An `<aside>` is dropped unless one of these tokens marks it as a callout: `note`, `notice`, `tip`, `tips`, `hint`, `info`, `important`, `warning`, `caution`, `danger`, `alert`, `callout`, `admonition`, `example`. `<html>`, `<body>`, `<main>`, and `<article>` are never dropped for their attributes.
 
-An element matched only by its attributes is dropped only when it holds at most half of the page's visible text, and at most half of the visible text of the `<article>` or `<main>` element it is in. Visible text counts non-whitespace characters outside tags, comments, and always-dropped blocks such as `<script>`, so a large `<head>` full of scripts does not count. A layout wrapper whose class happens to contain a token, such as `<div class="Page-ad-margins">` or `<div class="content-with-sidebar-wrp">` around the whole article, or a banner on an otherwise almost empty page, is kept:
+An element matched only by its attributes is dropped only when it holds at most half of the page's visible text, and at most half of the visible text of the `<article>` or `<main>` element it is in. Visible text is what the cleaner itself would output with attribute matches kept: non-whitespace characters, with `&amp;` counted as one character and `&nbsp;` as none. Tags, comments, and always-dropped blocks such as `<script>` do not count, so a large `<head>` full of scripts does not matter. A layout wrapper whose class happens to contain a token, such as `<div class="Page-ad-margins">` or `<div class="content-with-sidebar-wrp">` around the whole article, or a banner on an otherwise almost empty page, is kept:
 
 ```python
 from preembed import clean_text
