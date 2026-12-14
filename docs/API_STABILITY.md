@@ -10,11 +10,11 @@ preembed's public API is the names in `preembed.__all__`, the names in the `__al
 
 **Stable** names keep their signatures and meaning across minor releases; changes follow the deprecation policy below. **Experimental** names are new and may still change in a minor release without a deprecation period; the change is listed in the changelog.
 
-`tests/test_api_stability.py` checks that these tables match `preembed.__all__` and the `__all__` of the adapter modules and `preembed.progress`, so a new public name must be added here.
+`tests/test_api_stability.py` checks that these tables match `preembed.__all__` and the `__all__` of the adapter modules, `preembed.progress`, and `preembed.web`, so a new public name must be added here.
 
 | Name | Status | Since | Notes |
 |---|---|---|---|
-| `Pipeline` | stable | 0.1.0 | `run()`, `stream()`, and the `clean`, `chunk_size`, `overlap`, `dedupe`, `score`, `tokenizer` fields. The `keep`, `group`, `on_error`, `score_config`, `frontmatter`, `chunk_mode`, `readers`, `max_workers`, `near_duplicate_threshold`, and `near_duplicates` fields and the `to_config()`, `from_config()`, `save_config()`, `arun()`, and `astream()` methods are experimental. |
+| `Pipeline` | stable | 0.1.0 | `run()`, `stream()`, and the `clean`, `chunk_size`, `overlap`, `dedupe`, `score`, `tokenizer` fields. The `keep`, `group`, `on_error`, `score_config`, `frontmatter`, `chunk_mode`, `readers`, `max_workers`, `near_duplicate_threshold`, `near_duplicates`, and `html_extractor` fields and the `to_config()`, `from_config()`, `save_config()`, `arun()`, and `astream()` methods are experimental. |
 | `PipelineResult` | stable | 0.1.0 | `duplicates`, `superseded`, `errors`, and `metrics` are experimental. |
 | `PipelineStats` | stable | 0.1.0 | |
 | `PipelineMetrics` | experimental | 0.5.0 | Per-stage timings and chunk size distribution. |
@@ -60,6 +60,15 @@ Import from `preembed.progress`; tqdm is only imported when you call it (`pip in
 |---|---|---|---|
 | `tqdm_progress` | `preembed.progress` | experimental | 0.5.0 |
 | `TqdmProgress` | `preembed.progress` | experimental | 0.5.0 |
+
+### Web page extraction
+
+Import from `preembed.web`; the extractor is only imported when used (`pip install "preembed[trafilatura]"` or `"preembed[resiliparse]"`).
+
+| Name | Module | Status | Since |
+|---|---|---|---|
+| `extract_main_content` | `preembed.web` | experimental | Unreleased |
+| `HTML_EXTRACTORS` | `preembed.web` | experimental | Unreleased |
 
 ## Versioning and deprecation
 

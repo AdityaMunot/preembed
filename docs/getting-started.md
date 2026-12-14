@@ -15,6 +15,8 @@ Wheels are published for CPython 3.10 to 3.14 on Linux (glibc and musl, such as 
 | Extra | Adds |
 |---|---|
 | `preembed[tiktoken]` | tiktoken, to size chunks in OpenAI model tokens (`--tokenizer tiktoken:cl100k_base`, see [token mode](guides/chunking.md#token-mode)) |
+| `preembed[trafilatura]` | trafilatura, to keep only the main content of web pages (`html_extractor="trafilatura"`, see [web pages](guides/web-pages.md)) |
+| `preembed[resiliparse]` | resiliparse, a faster main-content extractor (`html_extractor="resiliparse"`; no musl wheels) |
 | `preembed[progress]` | `tqdm`, for `preembed.progress.tqdm_progress()` |
 | `preembed[yaml]` | PyYAML, for `.yaml` [config files](guides/configuration.md) |
 | `preembed[langchain]` | LangChain adapters, see [integrations](integrations.md) |

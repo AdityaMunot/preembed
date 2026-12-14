@@ -41,7 +41,7 @@ jobs:
         include:
           # One leg installs the optional extras so their tests run instead of skipping.
           - python-version: "3.12"
-            extras: ",tiktoken,progress,yaml"
+            extras: ",tiktoken,progress,yaml,trafilatura,resiliparse"
 
     steps:
       - uses: actions/checkout@v7

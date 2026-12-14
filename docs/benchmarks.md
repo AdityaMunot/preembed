@@ -24,6 +24,10 @@ On injected duplicates (about 43 documents of each kind, so read these as rough 
 
 The crewAI docs keep a copy of every page for each of 65 releases. Standard LangChain, LlamaIndex, and chonkie splitters produce about 65,000 chunks, 78% of top-5 BM25 results repeat a higher-ranked result, and 74 to 82% of queries find the current release's page in the top 5. Any dedupe fixes most of this on this test: a plain content hash or datasketch MinHash already reaches 99 to 100% version-aware hit@5, because the queries are the pages' own descriptions. What is distinctive about preembed: with `keep` and `group` selecting the latest version of each page it keeps 1,120 chunks with no redundant top-5 results in 1.7 s, and without them it keeps 1,886 chunks, fewer than hash (2,370) or MinHash (2,190 to 2,215) dedupe ([details](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#real-corpus-a-versioned-docs-folder)).
 
+## Web pages
+
+On 181 real news and blog pages with hand-labelled article text ([Zyte article extraction benchmark](https://github.com/scrapinghub/article-extraction-benchmark)), preembed's own cleaner reached F1 0.808 in 0.12 s: about 11x faster than BeautifulSoup `get_text` (F1 0.665) but about 2.7x slower than selectolax with tag dropping (F1 0.795). Main-content extractors are far more precise: with `html_extractor="trafilatura"` preembed reaches F1 0.957, and with `"resiliparse"` F1 0.897 at the default cleaner's speed ([details](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#web-pages-main-content-extraction), [guide](guides/web-pages.md)).
+
 ## Parallel documents
 
 With `max_workers=4`, a whole run on the 100 MiB synthetic corpus is about 20% faster (1.76 s to 1.40 s); dedupe and scoring stay sequential ([details](guides/parallel.md#how-much-faster)).

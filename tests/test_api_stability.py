@@ -11,7 +11,7 @@ from preembed._deprecation import deprecated
 STABILITY_DOC = Path(__file__).resolve().parents[1] / "docs" / "API_STABILITY.md"
 ROW = re.compile(r"^\|\s*`([A-Za-z_]\w*)`\s*\|\s*(stable|experimental)\s*\|")
 ADAPTER_ROW = re.compile(
-    r"^\|\s*`(\w+)`\s*\|\s*`(preembed\.(?:integrations\.\w+|progress))`\s*\|"
+    r"^\|\s*`(\w+)`\s*\|\s*`(preembed\.(?:integrations\.\w+|progress|web))`\s*\|"
     r"\s*(stable|experimental)\s*\|"
 )
 PACKAGE_DIR = Path(preembed.__file__).resolve().parent
@@ -48,6 +48,7 @@ def test_submodules_match_documented_table():
         "preembed.integrations.langchain",
         "preembed.integrations.llamaindex",
         "preembed.progress",
+        "preembed.web",
     }
     for module, names in documented.items():
         assert names == _module_all(module), module

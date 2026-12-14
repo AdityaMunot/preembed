@@ -48,6 +48,12 @@ updates:
       - dependency-name: chonkie
       - dependency-name: tiktoken
       - dependency-name: datasketch
+      - dependency-name: lxml
+      - dependency-name: selectolax
+      - dependency-name: resiliparse
+      - dependency-name: trafilatura
+      - dependency-name: readability-lxml
+      - dependency-name: html-text
     groups:
       python:
         patterns: ["*"]
