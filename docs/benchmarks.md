@@ -26,7 +26,7 @@ The crewAI docs keep a copy of every page for each of 65 releases. Standard Lang
 
 ## Web pages
 
-On 181 real news and blog pages with hand-labelled article text ([Zyte article extraction benchmark](https://github.com/scrapinghub/article-extraction-benchmark)), preembed's own cleaner reached F1 0.808 in 0.12 s: about 11x faster than BeautifulSoup `get_text` (F1 0.665) but about 2.7x slower than selectolax with tag dropping (F1 0.795). Main-content extractors are far more precise: with `html_extractor="trafilatura"` preembed reaches F1 0.957, and with `"resiliparse"` F1 0.897 at the default cleaner's speed ([details](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#web-pages-main-content-extraction), [guide](guides/web-pages.md)).
+On 181 real news and blog pages with hand-labelled article text ([Zyte article extraction benchmark](https://github.com/scrapinghub/article-extraction-benchmark)), preembed's own cleaner reached F1 0.808 in 0.12 s: about 11x faster than BeautifulSoup `get_text` (F1 0.665) but about 2.7x slower than selectolax with tag dropping (F1 0.795). Main-content extractors are far more precise: with `html_extractor="trafilatura"` preembed reaches F1 0.956, and with `"resiliparse"` F1 0.897 at the default cleaner's speed ([details](https://github.com/AdityaMunot/preembed/blob/main/benchmarks/README.md#web-pages-main-content-extraction), [guide](guides/web-pages.md)).
 
 ## Parallel documents
 

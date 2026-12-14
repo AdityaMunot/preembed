@@ -225,9 +225,9 @@ python benchmarks/web_extraction.py
 
 | extractor | seconds | MB/s | F1 | precision | recall | pages with < 50% of the article |
 |---|---:|---:|---:|---:|---:|---:|
-| preembed `clean_text` | 0.121 | 260 | 0.808 | 0.682 | 0.991 | 0 |
-| preembed + `html_extractor="resiliparse"` | 0.110 | 285 | 0.897 | 0.829 | 0.977 | 0 |
-| preembed + `html_extractor="trafilatura"` | 1.114 | 28 | 0.957 | 0.938 | 0.976 | 2 |
+| preembed `clean_text` | 0.122 | 257 | 0.808 | 0.682 | 0.991 | 0 |
+| preembed + `html_extractor="resiliparse"` | 0.109 | 287 | 0.897 | 0.828 | 0.977 | 0 |
+| preembed + `html_extractor="trafilatura"` | 1.119 | 28 | 0.956 | 0.937 | 0.975 | 2 |
 | BeautifulSoup 4.15.0 `get_text` (`html.parser`) | 1.328 | 24 | 0.665 | 0.499 | 0.994 | 0 |
 | BeautifulSoup 4.15.0 (lxml) + drop chrome tags | 1.117 | 28 | 0.787 | 0.652 | 0.994 | 0 |
 | selectolax 1.0.2 (Lexbor) + drop chrome tags | 0.044 | 716 | 0.795 | 0.662 | 0.994 | 0 |

@@ -11,9 +11,10 @@ Experimental: see docs/API_STABILITY.md.
 from __future__ import annotations
 
 from collections.abc import Callable
+from html import escape
 from pathlib import Path
 
-__all__ = ["HTML_EXTRACTORS", "extract_main_content"]
+__all__ = ["HTML_EXTRACTORS", "clean_main_content", "extract_main_content"]
 
 HTML_EXTRACTORS = ("trafilatura", "resiliparse")
 # Files whose content an extractor replaces; other suffixes are read as usual.
@@ -33,6 +34,30 @@ def extract_main_content(html: str, extractor: str = "trafilatura") -> str:
         raise TypeError("extract_main_content() expects a string.")
     content = _extractor(extractor)(html)
     return content if content and content.strip() else html
+
+
+def clean_main_content(html: str, extractor: str = "trafilatura") -> str:
+    """Extract the main content of a web page and clean it, as
+    ``Pipeline(html_extractor=extractor)`` does for HTML files.
+
+    The extracted text is cleaned as text, so a literal ``<script>`` in an article
+    stays; if nothing is found, the whole page is cleaned as HTML. Line and paragraph
+    breaks are kept, ready for ``chunk_text``.
+    """
+    from .text import clean_text
+
+    if not isinstance(html, str):
+        raise TypeError("clean_main_content() expects a string.")
+    content = _extractor(extractor)(html)
+    if content and content.strip():
+        return clean_text(_as_text(content), preserve_structure=True)
+    return clean_text(html, preserve_structure=True)
+
+
+def _as_text(content: str) -> str:
+    # Extracted text is decoded text, not HTML: escape it so the cleaner keeps markup
+    # characters as text. Cleaning decodes the references again.
+    return escape(content, quote=False)
 
 
 def _extractor(name: str) -> Callable[[str], str | None]:
@@ -82,7 +107,8 @@ def require_html_extractor(name: str) -> None:
 def main_content_reader(
     reader: Callable[[Path], str], extractor: str
 ) -> Callable[[Path], str]:
-    """Wrap a file reader so HTML files yield their main content."""
+    """Wrap a file reader so HTML files yield their main content, escaped for the
+    cleaner (which decodes it again). Only valid when the pipeline cleans."""
     extract = _extractor(extractor)
 
     def read(path: Path) -> str:
@@ -90,6 +116,8 @@ def main_content_reader(
         if not isinstance(html, str):
             return html  # the pipeline reports the reader's wrong return type
         content = extract(html)
-        return content if content and content.strip() else html
+        # The raw page is cleaned as HTML; extracted text is escaped so it is cleaned
+        # as text.
+        return _as_text(content) if content and content.strip() else html
 
     return read

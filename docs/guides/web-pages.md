@@ -15,8 +15,8 @@ On 181 real news and blog pages ([Zyte article extraction benchmark](https://git
 | Setting | Time for 181 pages (31.5 MB) | F1 | Precision | Recall |
 |---|---:|---:|---:|---:|
 | default (`html_extractor=None`) | 0.12 s | 0.808 | 0.682 | 0.991 |
-| `html_extractor="resiliparse"` | 0.11 s | 0.897 | 0.829 | 0.977 |
-| `html_extractor="trafilatura"` | 1.11 s | 0.957 | 0.938 | 0.976 |
+| `html_extractor="resiliparse"` | 0.11 s | 0.897 | 0.828 | 0.977 |
+| `html_extractor="trafilatura"` | 1.12 s | 0.956 | 0.937 | 0.975 |
 
 Precision is how much of the output is article text; recall is how much of the article is kept.
 
@@ -37,22 +37,22 @@ from preembed import Pipeline
 result = Pipeline(html_extractor="trafilatura").run("crawl/")
 ```
 
-The extractor applies to `.html`, `.htm` and `.xhtml` files, after their reader runs; other files are read as usual. If it finds no main content (an index page of links, for example), the whole page is cleaned instead. Raw text passed to `run()` is not extracted. `html_extractor` is saved by `to_config()`. `preembed compare` keeps reading the raw files for its baseline, so it shows what extraction and cleaning change together.
+The extractor applies to `.html`, `.htm` and `.xhtml` files, after their reader runs; other files are read as usual. It needs `clean=True`, since the extracted text is cleaned as text. If it finds no main content (an index page of links, for example), the whole page is cleaned instead. Raw text passed to `run()` is not extracted. `html_extractor` is saved by `to_config()`. `preembed compare` keeps reading the raw files for its baseline, so it shows what extraction and cleaning change together.
 
 ## Pages already in memory
 
 For an application that fetches pages itself, for example to answer a question from search results, extract and clean each page directly:
 
 ```python
-from preembed import chunk_text, clean_text, dedupe_chunks
-from preembed.web import extract_main_content
+from preembed import chunk_text, dedupe_chunks
+from preembed.web import clean_main_content
 
 pages = {"https://example.com/a": "<html>...</html>"}  # fetched by your application
 chunks = []
 for url, html in pages.items():
-    text = clean_text(extract_main_content(html, "trafilatura"), preserve_structure=True)
+    text = clean_main_content(html, "trafilatura")
     chunks += [(url, chunk) for chunk in chunk_text(text, chunk_size=256, overlap=32)]
 kept = dedupe_chunks([chunk for _, chunk in chunks])
 ```
 
-`extract_main_content(html, extractor="trafilatura")` returns the page unchanged when nothing is found, so `clean_text` can still clean it.
+`clean_main_content(html, extractor="trafilatura")` extracts the main content and cleans it as text, so a literal `<script>` in an article stays; when nothing is found it cleans the whole page as HTML. `extract_main_content(html, extractor)` returns the extracted text without cleaning it; do not pass that to `clean_text`, which would parse it as HTML again.

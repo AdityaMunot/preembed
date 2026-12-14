@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from preembed import Pipeline
 from preembed.cli import main
-from preembed.web import extract_main_content
+from preembed.web import clean_main_content, extract_main_content
 
 ARTICLE = "Refunds are issued within fourteen days of a return reaching the warehouse."
 PAGE = (
@@ -23,7 +23,11 @@ def fake_trafilatura(monkeypatch):
     def extract(html, **options):
         calls.append(html)
         assert options["output_format"] == "markdown"
-        return None if "no-article" in html else f"# Refunds\n\n{ARTICLE}"
+        if "no-article" in html:
+            return None
+        if "markup-article" in html:
+            return "# HTML tips\n\nPut <script> tags last & keep &amp; literal."
+        return f"# Refunds\n\n{ARTICLE}"
 
     module.extract = extract
     module.calls = calls
@@ -57,6 +61,22 @@ def test_html_extractor_falls_back_to_the_whole_page(tmp_path, fake_trafilatura)
     result = Pipeline(html_extractor="trafilatura").run(str(tmp_path))
 
     assert result.chunks == ["no-article: a list of links"]
+
+
+def test_extracted_text_is_cleaned_as_text(tmp_path, fake_trafilatura):
+    (tmp_path / "tips.html").write_text("<p>markup-article</p>", encoding="utf-8")
+    expected = "# HTML tips\n\nPut <script> tags last & keep &amp; literal."
+
+    result = Pipeline(html_extractor="trafilatura").run(str(tmp_path))
+
+    assert result.chunks == [expected]
+    assert clean_main_content("<p>markup-article</p>") == expected
+    assert clean_main_content("<p>no-article</p><script>x()</script>") == "no-article"
+
+
+def test_html_extractor_requires_cleaning():
+    with pytest.raises(ValueError, match="requires clean=True"):
+        Pipeline(html_extractor="trafilatura", clean=False).to_config()
 
 
 def test_raw_text_input_is_not_extracted(fake_trafilatura):

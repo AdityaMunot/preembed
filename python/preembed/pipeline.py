@@ -993,14 +993,15 @@ class Pipeline:
             )
         if self.chunk_mode == "semantic" and self.tokenizer is not None:
             raise ValueError("chunk_mode='semantic' does not support a tokenizer")
-        if (
-            self.html_extractor is not None
-            and self.html_extractor not in HTML_EXTRACTORS
-        ):
-            raise ValueError(
-                f"html_extractor must be one of {', '.join(HTML_EXTRACTORS)} or None, "
-                f"got {self.html_extractor!r}"
-            )
+        if self.html_extractor is not None:
+            if self.html_extractor not in HTML_EXTRACTORS:
+                raise ValueError(
+                    f"html_extractor must be one of {', '.join(HTML_EXTRACTORS)} "
+                    f"or None, got {self.html_extractor!r}"
+                )
+            if not self.clean:
+                # Extracted text reaches the cleaner escaped; only cleaning decodes it.
+                raise ValueError("html_extractor requires clean=True")
         if self.frontmatter not in FRONTMATTER_MODES:
             raise ValueError(
                 f"frontmatter must be one of {', '.join(FRONTMATTER_MODES)}, "

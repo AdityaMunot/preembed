@@ -69,6 +69,7 @@ Import from `preembed.web`; the extractor is only imported when used (`pip insta
 |---|---|---|---|
 | `extract_main_content` | `preembed.web` | experimental | Unreleased |
 | `HTML_EXTRACTORS` | `preembed.web` | experimental | Unreleased |
+| `clean_main_content` | `preembed.web` | experimental | Unreleased |
 
 ## Versioning and deprecation
 

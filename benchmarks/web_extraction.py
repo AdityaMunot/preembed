@@ -92,7 +92,7 @@ def extractors() -> dict[str, tuple[str, Extractor]]:
     import preembed
 
     rows["preembed `clean_text`"] = ("preembed", preembed.clean_text)
-    from preembed.web import extract_main_content, require_html_extractor
+    from preembed.web import clean_main_content, require_html_extractor
 
     for name in ("trafilatura", "resiliparse"):
         try:
@@ -101,9 +101,7 @@ def extractors() -> dict[str, tuple[str, Extractor]]:
             continue
         rows[f"preembed + `html_extractor={name!r}`"] = (
             name,
-            lambda html, name=name: preembed.clean_text(
-                extract_main_content(html, name), preserve_structure=True
-            ),
+            lambda html, name=name: clean_main_content(html, name),
         )
     try:
         from bs4 import BeautifulSoup
