@@ -55,8 +55,23 @@ def test_clean_text_normalizes_unicode():
     assert clean_text("ＡＢＣ") == "ABC"
 
 
+def test_full_width_brackets_stay_text_and_are_normalized_after_cleaning():
+    # NFKC runs after tags are stripped, so full-width brackets cannot form markup.
+    source = "<p>Use ＜script＞ tags \u00a0 with ｃａｒｅ</p><script>x()</script>"
+
+    assert clean_text(source) == "Use <script> tags with care"
+
+
 def test_clean_text_preserves_markdown_markers_as_text():
     assert clean_text("# Heading\n\n- item") == "# Heading - item"
+
+
+def test_full_width_backticks_do_not_break_a_code_fence():
+    source = "<pre>\uff40\uff40\uff40\n    x\n\uff40\uff40\uff40</pre>"
+
+    assert clean_text(source, preserve_structure=True) == (
+        "```\n\uff40\uff40\uff40\n    x\n\uff40\uff40\uff40\n```"
+    )
 
 
 def test_clean_text_requires_string():

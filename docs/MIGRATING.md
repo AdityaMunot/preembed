@@ -116,3 +116,10 @@ No code changes are needed.
 - `preembed check --report PATH` and `preembed export -o PATH` exit with code 2 when PATH is the input file (under any name, such as a hardlink) or a file inside the SOURCE folder with a suffix preembed reads (`.md`, `.json`, `.html`, ...), which later runs would ingest. Write reports outside SOURCE, or into a hidden folder such as `SOURCE/.reports/`; `export` may still write `.jsonl` inside SOURCE.
 
 - Also new, with defaults that keep 0.4 behavior: `ScoreConfig` (with `code()`, `legal()`, `medical()` presets and `--score-preset`), `Chunk.code_language` and `ChunkMetadata.code_language`, `Pipeline(readers=...)`, `chunk_mode="semantic"`, `max_workers`, `arun()` / `astream()`, and config files (`to_config()`, `from_config()`, `--config`).
+
+## 0.5 to 0.6
+
+**Re-index HTML** sources; other formats are unchanged.
+
+- **Fewer HTML pages lose their article.** A layout wrapper whose class or id contains a boilerplate token (such as `Page-ad-margins` or `content-with-sidebar-wrp`) is no longer removed when it holds most of the page's, or its `<article>`'s, visible text. Pages that came out nearly empty now keep their article text.
+- **Unicode is normalized after tags are removed.** Full-width `＜` and `＞` stay text instead of forming tags, so documents containing them can keep text that was dropped before. Full-width `｀` and `～` (and Greek varia) are no longer normalized to `` ` `` and `~`.

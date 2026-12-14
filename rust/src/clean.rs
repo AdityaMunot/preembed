@@ -148,7 +148,21 @@ pub fn code_blocks(text: &str) -> Vec<(usize, usize, String)> {
 
 fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
     let mut lookups = Lookups::new(text);
+    clean_pass(text, keep_blocks, &mut lookups, None)
+}
+
+/// One cleaning pass. With `record`, elements matched only by their attributes are
+/// kept and the visible text the pass emits is recorded instead: the attribute guard
+/// measures visible text with the same parser that does the removing.
+fn clean_pass(
+    text: &str,
+    keep_blocks: bool,
+    lookups: &mut Lookups,
+    mut record: Option<&mut VisibleText>,
+) -> String {
     let mut output = String::with_capacity(text.len());
+    // Built by a recording pass the first time an attribute match needs checking.
+    let mut visible: Option<VisibleText> = None;
     let mut index = 0;
     // Depth of open <pre> elements. Only the outermost one in structured mode gets a
     // fence, inserted when it closes so it can be sized over the whole block.
@@ -157,6 +171,8 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
     let mut pre_open: Option<(usize, usize)> = None;
     // Language of the outermost <pre>, from its class or the first classed <code> in it.
     let mut pre_language: Option<String> = None;
+    // Spans of the open <article> and <main> elements, innermost last.
+    let mut content_regions: Vec<(usize, usize)> = Vec::new();
 
     while index < text.len() {
         let remaining = &text[index..];
@@ -165,19 +181,29 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
         if pre_depth == 0 {
             if let Some(end) = lookups.markdown_code_end(index) {
                 output.push_str(&text[index..end]);
+                if let Some(recorder) = record.as_deref_mut() {
+                    recorder.add(&text[index..end]);
+                }
                 index = end;
                 continue;
             }
         }
 
         if remaining.starts_with('<') {
-            match parse_markup(&mut lookups, index) {
+            if let Some(recorder) = record.as_deref_mut() {
+                recorder.mark(index);
+            }
+            match parse_markup(lookups, index) {
                 Some(Markup::Comment { end }) => {
                     output.push(' ');
                     index = end;
                     continue;
                 }
                 Some(Markup::Close { name, end }) => {
+                    if let Some(recorder) = record.as_deref_mut() {
+                        // Element ends are boundaries the guard measures to.
+                        recorder.mark(end);
+                    }
                     if name == "pre" && pre_depth > 0 {
                         pre_depth -= 1;
                         if !keep_blocks {
@@ -206,6 +232,19 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                     // Attributes are only classified for tags that could be removed: an
                     // unclosable tag falls back to text, and reparsing the attributes of
                     // every such candidate nested in quotes would be quadratic.
+                    if record.is_none() {
+                        while content_regions
+                            .last()
+                            .is_some_and(|&(_, stop)| stop <= index)
+                        {
+                            content_regions.pop();
+                        }
+                        if (name == "article" || name == "main") && !self_closing {
+                            if let Some(stop) = lookups.block_end(end, &name) {
+                                content_regions.push((index, stop));
+                            }
+                        }
+                    }
                     let removable = NOISE_TAGS.contains(&name.as_str()) || lookups.closable(&name);
                     let kind = removable.then(|| noise_kind(inner, &name, self_closing));
                     if let Some(kind) = kind.flatten() {
@@ -214,10 +253,18 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
                         // blocks hide nothing.
                         let block_end = close
                             .or_else(|| SCRIPT_TAGS.contains(&name.as_str()).then_some(text.len()));
-                        // An attribute match never removes most of the page (e.g. a
-                        // `has-sidebar` wrapper around the whole article).
+                        // An attribute match never removes most of the page's visible text
+                        // (e.g. a `Page-ad-margins` or `has-sidebar` wrapper around the
+                        // whole article). Raw bytes would count scripts and markup.
                         let allowed = kind == NoiseKind::Tag
-                            || block_end.is_some_and(|stop| (stop - index) * 2 <= text.len());
+                            || (record.is_none()
+                                && block_end.is_some_and(|stop| {
+                                    visible
+                                        .get_or_insert_with(|| {
+                                            VisibleText::record(text, keep_blocks, lookups)
+                                        })
+                                        .minor_part(index, stop, content_regions.last().copied())
+                                }));
                         if let (Some(stop), true) = (block_end, allowed) {
                             output.push_str(tag_separator(&name, keep_blocks));
                             index = stop;
@@ -267,6 +314,9 @@ fn strip_html_noise(text: &str, keep_blocks: bool) -> String {
             }
         }
         output.push_str(&text[index..end]);
+        if let Some(recorder) = record.as_deref_mut() {
+            recorder.add(&text[index..end]);
+        }
         index = end;
     }
 
@@ -483,6 +533,149 @@ struct Lookups<'a> {
     tag_pre_depth: usize,
     blocks: Option<HashMap<String, NameTokens>>,
     code_runs: Option<CodeRuns>,
+}
+
+/// Visible text emitted by a recording cleaning pass: non-whitespace characters, with
+/// character references counted as the character they decode to. `positions` holds
+/// every markup start the pass reached, in order, and `counts` the visible characters
+/// emitted before it, so the visible text between two tag boundaries is a lookup.
+#[derive(Default)]
+struct VisibleText {
+    positions: Vec<usize>,
+    counts: Vec<usize>,
+    total: usize,
+}
+
+impl VisibleText {
+    fn record(text: &str, keep_blocks: bool, lookups: &mut Lookups) -> Self {
+        let mut visible = Self::default();
+        clean_pass(text, keep_blocks, lookups, Some(&mut visible));
+        visible
+    }
+
+    fn mark(&mut self, position: usize) {
+        self.positions.push(position);
+        self.counts.push(self.total);
+    }
+
+    fn add(&mut self, emitted: &str) {
+        self.total += visible_chars(emitted);
+    }
+
+    /// Whether the recording pass reached a markup boundary at `position`.
+    fn reached(&self, position: usize) -> bool {
+        self.positions.binary_search(&position).is_ok()
+    }
+
+    /// Visible characters emitted before `position`.
+    fn before(&self, position: usize) -> usize {
+        match self.positions.partition_point(|&mark| mark <= position) {
+            0 => 0,
+            index => self.counts[index - 1],
+        }
+    }
+
+    /// Whether the element spanning `[start, end)` holds at most half of the visible
+    /// text, and at most half of that of the innermost enclosing `<article>` or `<main>`
+    /// (`within`), so removing it for its attributes cannot drop the main content.
+    /// A boundary the pass never reached (a closing tag inside Markdown code, say) cannot
+    /// be measured, so the element is kept.
+    fn minor_part(&self, start: usize, end: usize, within: Option<(usize, usize)>) -> bool {
+        if !self.reached(start) || !self.reached(end) {
+            return false;
+        }
+        let part = (self.before(end) - self.before(start)) * 2;
+        part <= self.total
+            && within.is_none_or(|(outer_start, outer_end)| {
+                self.reached(outer_start)
+                    && self.reached(outer_end)
+                    && part <= self.before(outer_end) - self.before(outer_start)
+            })
+    }
+}
+
+/// Non-whitespace characters of cleaned text, counting a character reference as the
+/// character it decodes to (`&amp;` as one, `&nbsp;` or `&#160;` as none), the way the
+/// Python side decodes references after cleaning.
+fn visible_chars(text: &str) -> usize {
+    if text.is_ascii() && !text.contains('&') {
+        return text
+            .bytes()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .count();
+    }
+    let mut count = 0;
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        if character == '&' {
+            if let Some((length, space)) = reference(rest) {
+                count += usize::from(!space);
+                rest = &rest[length..];
+                continue;
+            }
+        }
+        count += usize::from(!character.is_whitespace());
+        rest = &rest[character.len_utf8()..];
+    }
+    count
+}
+
+/// HTML5 named references that decode to whitespace; names are case-sensitive.
+const SPACE_REFERENCES: [&str; 16] = [
+    "MediumSpace;",
+    "NewLine;",
+    "NonBreakingSpace;",
+    "Tab;",
+    "ThickSpace;",
+    "ThinSpace;",
+    "VeryThinSpace;",
+    "emsp13;",
+    "emsp14;",
+    "emsp;",
+    "ensp;",
+    "hairsp;",
+    "nbsp;",
+    "numsp;",
+    "puncsp;",
+    "thinsp;",
+];
+
+/// Length of a character reference at the start of `text` (which starts with `&`) and
+/// whether it decodes to whitespace. Numeric references may omit the `;`, and `&nbsp`
+/// is decoded without one, as by Python's `html.unescape`.
+fn reference(text: &str) -> Option<(usize, bool)> {
+    let body = &text[1..];
+    if let Some(numeric) = body.strip_prefix('#') {
+        let (digits, radix, prefix) = match numeric.strip_prefix(['x', 'X']) {
+            Some(hex) => (hex, 16, 2),
+            None => (numeric, 10, 1),
+        };
+        let length = digits
+            .bytes()
+            .take_while(|byte| (*byte as char).is_digit(radix))
+            .count();
+        if length == 0 {
+            return None;
+        }
+        // Leading zeros do not change the value; longer values are out of range.
+        let value = digits[..length].trim_start_matches('0');
+        let space = value.len() <= 8
+            && u32::from_str_radix(if value.is_empty() { "0" } else { value }, radix)
+                .ok()
+                .and_then(char::from_u32)
+                .is_some_and(char::is_whitespace);
+        let semicolon = usize::from(digits[length..].starts_with(';'));
+        return Some((1 + prefix + length + semicolon, space));
+    }
+    if let Some(name) = SPACE_REFERENCES.iter().find(|name| body.starts_with(*name)) {
+        return Some((1 + name.len(), true));
+    }
+    if body.starts_with("nbsp") {
+        return Some((5, true));
+    }
+    let end = body.bytes().take(32).position(|byte| byte == b';')?;
+    (end > 0 && body[..end].bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        .then_some((end + 2, false))
 }
 
 struct Tag {
@@ -1537,6 +1730,89 @@ mod tests {
             clean_text(source),
             "The whole article lives in this wrapper."
         );
+    }
+
+    #[test]
+    fn attribute_match_compares_visible_text_not_markup() {
+        // Scripts in <head> outweigh the article in bytes, not in visible text.
+        let source = format!(
+            "<html><head><script>{}</script></head><body><div class=\"Page-ad-margins\">\
+             <p>The article body is the visible text of this page.</p></div>\
+             <div class=\"ad\">Buy now</div></body></html>",
+            "x".repeat(10_000)
+        );
+
+        assert_eq!(
+            clean_text(&source),
+            "The article body is the visible text of this page."
+        );
+    }
+
+    #[test]
+    fn attribute_match_never_removes_most_of_an_article() {
+        // Site chrome outside the <article> outweighs the article body.
+        let source = format!(
+            "<ul>{}</ul><article><h1>Title</h1>\
+             <div class=\"content-with-sidebar-wrp\"><p>Body of the story here.</p></div>\
+             <div class=\"share\">Share</div></article>",
+            "<li>Trending link text</li>".repeat(20)
+        );
+
+        let cleaned = clean_text(&source);
+
+        assert!(cleaned.contains("Body of the story here."), "{cleaned}");
+        assert!(!cleaned.contains("Share"), "{cleaned}");
+    }
+
+    #[test]
+    fn attribute_guard_counts_text_the_way_the_cleaner_parses_it() {
+        let story = "<div class=\"sidebar-wrap\"><p>The story is the main text here.</p></div>";
+        let cases = [
+            // `<script>` in Markdown code is text, not the start of a script.
+            format!("Use `<script>` here.\n\n{story}"),
+            // Whitespace references and characters are not visible text.
+            format!("{story}<p>{}</p>", "&nbsp; &#160;".repeat(100)),
+            format!("{story}<p>{}</p>", "\u{a0}\u{3000}".repeat(100)),
+            format!(
+                "{story}<p>{}</p>",
+                "&hairsp;&ThickSpace;&nbsp &#xA0".repeat(100)
+            ),
+            format!(
+                "{story}<p>{}</p>",
+                "&#000000000160;&#x00000000A0;".repeat(100)
+            ),
+            // A quoted `>` does not end a tag.
+            format!("{story}<span title=\"a > {}\"></span>", "b".repeat(200)),
+            // An unclosed <nav> hides nothing; a nested one is removed whole.
+            format!("<nav>Menu {story}"),
+            format!(
+                "{story}<nav><nav>a</nav>{}</nav>",
+                "hidden menu link ".repeat(30)
+            ),
+        ];
+
+        for source in cases {
+            let cleaned = clean_text(&source);
+            assert!(
+                cleaned.contains("The story is the main text here."),
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn attribute_guard_keeps_elements_whose_end_it_cannot_measure() {
+        // The balancing </div> is inside inline code, which the cleaner keeps as text.
+        let source = "<div class=\"sidebar\">The whole article explains `</div>` literally.</div>";
+
+        assert!(clean_text(source).contains("The whole article explains"));
+    }
+
+    #[test]
+    fn attribute_guard_is_linear_without_closing_brackets() {
+        let source = format!("<div class=\"ad\">x</div>{}", "<".repeat(1_000_000));
+
+        assert_fast(&source, clean_text);
     }
 
     #[test]

@@ -4,6 +4,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Fixed
+- HTML cleaning no longer drops the whole article when a layout wrapper's class contains a boilerplate token (`Page-ad-margins`, `non-ad-column`, `content-with-sidebar-wrp`, `modal-enabled`). An element matched by its attributes is now removed only if it holds at most half of the page's visible text and of its enclosing `<article>` or `<main>`, measured by a second cleaning pass that keeps attribute matches; the check used to compare raw bytes, which counted scripts and markup. Cleaning pages that contain attribute matches costs one extra pass (about 8% slower on the synthetic benchmark). On 181 real news and blog pages ([Zyte article extraction benchmark](https://github.com/scrapinghub/article-extraction-benchmark)), 16 pages lost their whole article before; none do now, and article recall rose from 0.90 to 0.99.
+- Full-width brackets (`＜script＞`) in text no longer turn into tags and hide the rest of the document: Unicode NFKC normalization now runs after tags are removed instead of before. The three characters NFKC maps to a backtick or tilde (full-width `｀` and `～`, Greek varia) are no longer normalized, so they cannot break a code fence. This also makes `clean_text` about 2x faster on web pages, which are mostly scripts and markup (0.26 s to 0.12 s for those 181 pages, 31.5 MB).
+
 ## [0.5.0] - 2026-12-13
 
 ### Added
