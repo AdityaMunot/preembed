@@ -208,7 +208,7 @@ jobs:
 
       # rust-version in rust/Cargo.toml. Only the library is built: dev-dependencies such
       # as proptest may need a newer compiler for the test suite.
-      - uses: dtolnay/rust-toolchain@1.85
+      - uses: dtolnay/rust-toolchain@1.120
 
       - name: Build the library with the minimum supported Rust
         working-directory: rust
